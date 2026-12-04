@@ -1,0 +1,112 @@
+---
+title: LLMs para quem projeta sistemas
+description: Tokens, janela de contexto, amostragem, latência e custo, os conceitos que mudam a arquitetura de qualquer sistema que chama um modelo de linguagem.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Para quem projeta sistemas, um LLM é uma dependência **lenta, cara, probabilística e com memória limitada**. A unidade de tudo é o **token**: ele define custo, latência e o quanto cabe na **janela de contexto**. O modelo não guarda estado entre chamadas; tudo que ele "sabe" sobre a conversa precisa ser reenviado. Projetar bem é tratar essas propriedades como restrições, do mesmo jeito que se trata latência de rede ou limites de um banco.
+</TLDR>
+
+## Conceitos essenciais
+
+| Conceito | O que é | Por que importa no design |
+|---|---|---|
+| **Token** | Pedaço de texto (em média, ¾ de uma palavra em inglês; um pouco menos em português) | Custo e latência são cobrados e medidos por token |
+| **Janela de contexto** | Máximo de tokens de entrada e saída numa chamada | Limita histórico, documentos e ferramentas por chamada |
+| **Sem estado** | Cada chamada é independente | Histórico e memória são responsabilidade da aplicação |
+| **Amostragem** | O próximo token é sorteado entre os prováveis; temperatura controla a aleatoriedade | Respostas variam; testes precisam lidar com isso |
+| **Prefill e decode** | Ler a entrada é paralelo e rápido; gerar a saída é sequencial, token a token | Saídas longas custam mais tempo que entradas longas |
+| **Corte de conhecimento** | O modelo só sabe o que viu no treino | Dados atuais ou privados vêm por contexto (RAG, ferramentas) |
+
+## O fluxo de uma chamada
+
+```mermaid
+sequenceDiagram
+    participant A as Aplicação
+    participant M as Modelo
+    A->>M: system prompt + histórico + documentos + pergunta
+    Note over M: prefill: lê toda a entrada
+    M-->>A: primeiro token (TTFT)
+    M-->>A: tokens seguintes em streaming
+    M-->>A: fim (motivo: completo, limite, ferramenta)
+```
+
+## Latência e custo
+
+<Formula
+  name="Latência aproximada de uma chamada"
+  expr="latência ≈ TTFT + tokens de saída ÷ velocidade de geração"
+  terms={[
+    { sym: 'TTFT', desc: 'tempo até o primeiro token; cresce com o tamanho da entrada' },
+    { sym: 'velocidade', desc: 'tokens gerados por segundo, que varia com o modelo e a carga' },
+  ]}
+/>
+
+Consequências práticas:
+
+- **Streaming** melhora muito a percepção do usuário: ele começa a ler após o TTFT.
+- **Saída curta** é a maior alavanca de latência. Peça formatos objetivos.
+- **Modelos menores** são mais rápidos e baratos; use o maior só onde a qualidade exige.
+- **Cache de prompt** (prefixo repetido entre chamadas) reduz custo e TTFT de entradas longas e estáveis.
+- Custo por chamada = tokens de entrada × preço de entrada + tokens de saída × preço de saída. Tokens de saída costumam custar várias vezes mais.
+
+## Não determinismo
+
+A mesma entrada pode gerar saídas diferentes. Em vez de esperar igualdade exata:
+
+- Valide **estrutura** (JSON contra um esquema) e **propriedades** (contém o campo, respeita o limite).
+- Meça qualidade com **conjuntos de avaliação** e taxas, não com um caso de teste isolado.
+- Temperatura baixa reduz a variação, mas não a elimina.
+
+<Tradeoffs
+  pros={[
+    'Resolve tarefas de linguagem que antes exigiam regras frágeis ou pessoas.',
+    'Uma única interface para classificar, extrair, resumir, gerar e raciocinar.',
+    'Capacidade melhora a cada geração de modelos sem mudar a aplicação.',
+  ]}
+  cons={[
+    'Latência de segundos e custo variável por chamada.',
+    'Saídas probabilísticas, que podem estar erradas com confiança.',
+    'Limites de contexto e de taxa a gerenciar como qualquer recurso escasso.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Tarefas com entrada em linguagem natural e tolerância a pequenas variações.',
+    'Extração e classificação em textos não estruturados.',
+    'Assistentes e automações com validação e supervisão.',
+  ]}
+  avoid={[
+    'Cálculos exatos, regras determinísticas ou consultas que um banco resolve.',
+    'Caminhos com orçamento de latência de milissegundos.',
+  ]}
+/>
+
+<Pitfall title="Tratar o LLM como uma função pura e rápida">
+Chamar um modelo dentro de um laço síncrono, sem timeout, sem retry com backoff e sem limite de concorrência, derruba a aplicação no primeiro pico ou limite de taxa. Aplique os mesmos padrões de resiliência de qualquer dependência externa lenta.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que mais pesa na latência de uma chamada a um LLM?', a: 'O número de tokens de saída, porque a geração é sequencial. A entrada afeta principalmente o tempo até o primeiro token.' },
+    { q: 'Por que LLMs são chamados de "sem estado"?', a: 'Porque cada chamada é independente: o histórico da conversa precisa ser reenviado pela aplicação a cada vez.' },
+    { q: 'Como testar um sistema com saídas não determinísticas?', a: 'Validando estrutura e propriedades da saída e medindo qualidade em conjuntos de avaliação, com taxas de acerto.' },
+    { q: 'O que é cache de prompt?', a: 'Reaproveitar o processamento de um prefixo de entrada repetido entre chamadas, reduzindo custo e tempo até o primeiro token.' },
+  ]}
+/>
+
+<Related slugs={['ai/prompt-patterns', 'ai/rag', 'ai/llm-in-production', 'reliability/resilience-patterns']} />
+
+## Para aprofundar
+
+- Ashish Vaswani et al., [*Attention Is All You Need*](https://arxiv.org/abs/1706.03762) (2017).
+- Anthropic, [*Documentação da API e guias de modelos*](https://docs.anthropic.com/).
+- Chip Huyen, *AI Engineering* (O'Reilly, 2025).

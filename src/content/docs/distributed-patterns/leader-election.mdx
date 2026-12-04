@@ -1,0 +1,100 @@
+---
+title: Eleição de líder e consenso
+description: Como um grupo de nós escolhe um único coordenador e concorda sobre valores, mesmo com falhas e partições.
+level: advanced
+sidebar:
+  order: 5
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Muitas tarefas precisam de **um único responsável** por vez: um job agendado, o primário de um banco, o dono de uma partição. **Eleição de líder** garante isso; **consenso** (Raft, Paxos) é o mecanismo que faz um grupo concordar mesmo com nós caindo. A regra de ouro é a **maioria**: só quem tem o voto de mais da metade lidera, e por isso dois líderes nunca têm maioria ao mesmo tempo.
+</TLDR>
+
+## Formas de eleger
+
+| Abordagem | Como | Quando |
+|---|---|---|
+| **Lock com lease num store de consenso** | Quem obtém a chave `/lider` no etcd, Consul ou ZooKeeper lidera enquanto renova o lease | O mais comum em aplicações |
+| **Lease num banco** | Uma linha com dono e validade, atualizada de forma condicional | Simples, quando já há um banco confiável |
+| **Consenso embutido (Raft)** | Os próprios nós votam e replicam um log | Bancos e stores distribuídos (etcd, CockroachDB, Kafka KRaft) |
+| **Primitiva da plataforma** | Leases do Kubernetes | Controladores e operadores |
+
+## Raft em uma página
+
+```mermaid
+stateDiagram-v2
+    state "Líder" as Lider
+    [*] --> Seguidor
+    Seguidor --> Candidato: timeout sem ouvir o líder
+    Candidato --> Lider: votos da maioria
+    Candidato --> Seguidor: outro líder com termo maior
+    Lider --> Seguidor: descobre termo maior
+```
+
+- O tempo é dividido em **termos** numerados. Cada termo tem no máximo um líder.
+- Um seguidor que não recebe heartbeat dentro de um **timeout aleatório** vira candidato e pede votos.
+- Cada nó vota uma vez por termo. Com maioria, o candidato vira líder.
+- O líder replica entradas de log; uma entrada é **confirmada** quando a maioria a gravou.
+
+<Formula
+  name="Tolerância a falhas com maioria"
+  expr="nós necessários = 2f + 1"
+  terms={[{ sym: 'f', desc: 'número de nós que podem falhar ao mesmo tempo' }]}
+/>
+
+Três nós toleram uma falha; cinco toleram duas. Quatro nós toleram só uma, como três, por isso clusters de consenso usam números ímpares.
+
+## Fencing tokens
+
+Um líder pode pausar (GC longo, VM congelada), perder o lease sem perceber e voltar escrevendo como se ainda liderasse. A proteção é um **fencing token**: um número que cresce a cada nova eleição (o termo). O recurso protegido rejeita escritas com token menor que o último visto.
+
+<Tradeoffs
+  pros={[
+    'Garante um único responsável por tarefa ou partição.',
+    'Failover automático quando o líder cai.',
+    'Consenso dá consistência forte com tolerância a falhas.',
+  ]}
+  cons={[
+    'Escritas pagam a latência de uma maioria; entre regiões, isso é caro.',
+    'Sem maioria (partição), o grupo minoritário para de aceitar escritas.',
+    'Implementar consenso do zero é notoriamente difícil.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Jobs que não podem rodar em duplicidade.',
+    'Primário único de banco ou dono de partição.',
+    'Metadados críticos de cluster (configuração, membros).',
+  ]}
+  avoid={[
+    'Quando o trabalho pode ser particionado sem coordenação.',
+    'Implementar seu próprio algoritmo: use etcd, ZooKeeper, Consul ou a primitiva da plataforma.',
+  ]}
+/>
+
+<Pitfall title="Dois líderes por relógio ou pausa">
+Lease baseado em relógio local supõe que os relógios andam juntos e que o processo não para. Uma pausa de GC maior que o lease cria dois líderes. Use fencing tokens em todo recurso que o líder altera.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que exigir maioria evita dois líderes?', a: 'Porque duas maiorias do mesmo grupo sempre têm pelo menos um nó em comum, e cada nó vota uma única vez por termo.' },
+    { q: 'Quantos nós são necessários para tolerar duas falhas?', a: 'Cinco (2f + 1 com f = 2).' },
+    { q: 'Para que serve um fencing token?', a: 'Para que o recurso rejeite escritas de um líder antigo que voltou de uma pausa achando que ainda lidera.' },
+    { q: 'Por que o timeout de eleição no Raft é aleatório?', a: 'Para evitar que vários seguidores virem candidatos ao mesmo tempo e dividam os votos indefinidamente.' },
+  ]}
+/>
+
+<Related slugs={['data/replication', 'reliability/resilience-patterns', 'data/cap-pacelc', 'architecture/service-discovery']} />
+
+## Para aprofundar
+
+- Diego Ongaro e John Ousterhout, [*In Search of an Understandable Consensus Algorithm (Raft)*](https://raft.github.io/raft.pdf) (USENIX ATC, 2014).
+- Leslie Lamport, *Paxos Made Simple* (2001).
+- Martin Kleppmann, [*How to do distributed locking*](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html) (2016), sobre fencing tokens.
+- Microsoft, [*Leader Election pattern*](https://learn.microsoft.com/azure/architecture/patterns/leader-election) (Azure Architecture Center).

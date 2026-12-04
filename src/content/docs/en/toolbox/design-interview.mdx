@@ -1,0 +1,78 @@
+---
+title: A playbook for design problems
+description: A step-by-step guide to running a System Design discussion, in interviews or real architecture reviews.
+level: fundamental
+sidebar:
+  order: 4
+---
+
+import { TLDR, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Good design starts by **understanding the problem**, not by drawing boxes. The playbook below works in 45-minute interviews and in architecture documents: requirements, numbers, interface, high-level design, deep dive into the hard parts and, finally, risks and evolution. At every step, **state assumptions and trade-offs out loud.**
+</TLDR>
+
+## The six steps
+
+```mermaid
+flowchart LR
+    R["1. Requirements"] --> E["2. Estimates"] --> A["3. API and data"] --> H["4. High level"] --> D["5. Deep dive"] --> W["6. Risks and evolution"]
+```
+
+| Step | Questions | Interview time |
+|---|---|---|
+| **1. Requirements** | Who uses it? What are the 3 core functions? What is out of scope? Non-functional requirements: latency, availability, consistency, compliance | 5 min |
+| **2. Estimates** | Users, average and peak req/s, read/write ratio, data volume | 5 min |
+| **3. API and data** | Which endpoints or events? Which entities and how are they accessed? | 5 min |
+| **4. High level** | Clients, edge, services, storage, queues, caches. The path of one read and one write | 10 min |
+| **5. Deep dive** | The hardest part: the bottleneck, the piece needing consistency, the peak case | 15 min |
+| **6. Risks and evolution** | Single points of failure, observability, what changes at 10x scale | 5 min |
+
+## Non-functional requirements that change the design
+
+| Requirement | Question to ask | Typical effect |
+|---|---|---|
+| Consistency | Can users see data a few seconds stale? | Drives replicas, caching and synchrony |
+| Latency | What p99 is acceptable? | Caching, geographic proximity, async work |
+| Availability | How much downtime is tolerable? | Redundancy, multi-zone, multi-region |
+| Durability | Is losing a record acceptable? | Synchronous replication, backups |
+| Scale | What growth is expected? | Partition now or later |
+| Cost | Is there a budget limit? | Simplicity, serverless, storage tiers |
+
+## Usual deep-dive topics
+
+- **Write bottleneck**: partitioning, queues, batch aggregation.
+- **Very hot reads**: layered caches, CDN, replicas.
+- **Consistency across services**: saga, outbox, idempotency.
+- **Counters and rankings**: approximate aggregation, sharded counters.
+- **Real time**: WebSockets, pub/sub, fan-out on write or on read.
+- **Global uniqueness**: ID generation, idempotency keys.
+
+## How to communicate
+
+- Draw the **end-to-end flow of a request** before detailing components.
+- For each choice, say **what you gain and what you pay**.
+- Prefer the simple option and say when you would switch to something more complex ("with 10x writes, I would partition by customer").
+- Close with known risks; nobody expects a flawless design.
+
+<Pitfall title="Starting from the technology">
+Answering "Kafka, Kubernetes and Cassandra" before knowing the volume and the consistency requirements shows vocabulary, not reasoning. Tools come as a consequence of requirements, never as the starting point.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the first step of any design problem?', a: 'Clarifying functional and non-functional requirements and defining what is out of scope.' },
+    { q: 'Why estimate before drawing?', a: 'The order of magnitude decides the architecture: one database or sharding, caching or not, synchronous or asynchronous.' },
+    { q: 'What should the high-level diagram show?', a: 'The main components and the full path of one read and one write.' },
+    { q: 'How do you close a design discussion?', a: 'By pointing out risks, single points of failure, observability and how the design evolves with more scale.' },
+  ]}
+/>
+
+<Related slugs={['toolbox/estimation', 'toolbox/latency-numbers', 'toolbox/availability', 'architecture/monolith-microservices']} />
+
+## Further reading
+
+- Martin Kleppmann, *Designing Data-Intensive Applications* (2017; 2nd ed., 2025).
+- Michael Nygard, *Documenting Architecture Decisions* (2011), on ADRs.

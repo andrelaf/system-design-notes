@@ -1,0 +1,109 @@
+---
+title: Estruturas probabilísticas
+description: Bloom filter, HyperLogLog e Count-Min Sketch, que trocam um pouco de precisão por uma economia enorme de memória.
+level: advanced
+sidebar:
+  order: 8
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Algumas perguntas não precisam de resposta exata: "este item **talvez** exista?", "quantos visitantes **únicos**, aproximadamente?", "quais itens são **mais frequentes**?". Estruturas probabilísticas respondem isso com memória fixa e pequena, mesmo para bilhões de itens, com um erro conhecido e controlável.
+</TLDR>
+
+## Visão geral
+
+| Estrutura | Pergunta | Erro | Memória típica |
+|---|---|---|---|
+| **Bloom filter** | Este item pertence ao conjunto? | Falsos positivos, nunca falsos negativos | ~1,2 byte por item para 1% de erro |
+| **HyperLogLog** | Quantos itens distintos? | ~0,8% com 16 KB | Fixa, independente da quantidade |
+| **Count-Min Sketch** | Quantas vezes este item apareceu? | Superestima, nunca subestima | Fixa, definida pelo erro aceito |
+
+## Bloom filter
+
+Um vetor de bits e *k* funções de hash. Para inserir, liga os *k* bits apontados pelos hashes. Para consultar, verifica se os *k* bits estão ligados: se algum estiver desligado, o item **com certeza não está** no conjunto; se todos estiverem, **provavelmente está**.
+
+```mermaid
+flowchart LR
+    X["'ana@ex.com'"] --> H1["hash₁ → 3"]
+    X --> H2["hash₂ → 7"]
+    X --> H3["hash₃ → 12"]
+    H1 --> B["bits: 0 0 0 1 0 0 0 1 0 0 0 0 1 0"]
+    H2 --> B
+    H3 --> B
+```
+
+<Formula
+  name="Tamanho para uma taxa de falso positivo"
+  expr="m ≈ −n × ln(p) ÷ (ln 2)²"
+  terms={[
+    { sym: 'm', desc: 'número de bits' },
+    { sym: 'n', desc: 'itens esperados' },
+    { sym: 'p', desc: 'taxa de falso positivo desejada' },
+  ]}
+/>
+
+Com 100 milhões de itens e 1% de erro, são cerca de 120 MB, contra vários GB para guardar as chaves.
+
+Usos clássicos: bancos LSM (Cassandra, RocksDB) evitam ler arquivos que não têm a chave; CDNs evitam cachear itens vistos uma única vez; verificação rápida de "nome de usuário já existe" antes de consultar o banco.
+
+## HyperLogLog
+
+Conta elementos distintos observando o padrão de zeros à esquerda dos hashes: quanto mais itens diferentes, maior a chance de aparecer um hash com muitos zeros iniciais. Divide o fluxo em registradores e combina as estimativas.
+
+- Redis (`PFADD`, `PFCOUNT`) usa 12 KB por contador com erro em torno de 0,81%.
+- Contadores podem ser **unidos**: visitantes únicos de vários dias ou servidores somam sem contar duas vezes.
+
+## Count-Min Sketch
+
+Uma matriz de contadores com uma função de hash por linha. Cada item incrementa um contador em cada linha; a estimativa é o **menor** dos valores lidos, porque colisões só somam. Útil para detectar itens quentes (hot keys, IPs abusivos, termos em alta) em fluxos enormes.
+
+<Tradeoffs
+  pros={[
+    'Memória fixa e pequena, mesmo para bilhões de itens.',
+    'Operações em tempo constante.',
+    'Combináveis entre servidores e janelas de tempo (HLL, CMS).',
+  ]}
+  cons={[
+    'Respostas aproximadas, com erro probabilístico.',
+    'Bloom filter clássico não permite remover itens.',
+    'Não permitem listar os itens guardados.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Evitar consultas caras para itens que certamente não existem.',
+    'Métricas de cardinalidade (visitantes únicos) em alto volume.',
+    'Detecção de itens frequentes em fluxos contínuos.',
+  ]}
+  avoid={[
+    'Quando a resposta precisa ser exata, como saldo e cobrança.',
+    'Conjuntos pequenos, em que uma estrutura exata cabe na memória.',
+  ]}
+/>
+
+<Pitfall title="Bloom filter que enche demais">
+A taxa de falso positivo vale para o número de itens planejado. Inserir o dobro faz o erro disparar, e o filtro passa a responder "talvez" para quase tudo. Dimensione com folga e recrie o filtro quando o volume crescer.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Que tipo de erro um Bloom filter pode cometer?', a: 'Falsos positivos: dizer que um item talvez esteja no conjunto quando não está. Nunca falsos negativos.' },
+    { q: 'Por que bancos LSM usam Bloom filters?', a: 'Para evitar ler do disco arquivos que certamente não contêm a chave procurada.' },
+    { q: 'O que o HyperLogLog estima?', a: 'O número de elementos distintos de um conjunto, com memória fixa e erro de cerca de 1%.' },
+    { q: 'Por que o Count-Min Sketch nunca subestima?', a: 'Porque colisões de hash só somam contagens de outros itens; por isso a estimativa usa o menor contador entre as linhas.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'data/caching', 'data/sharding', 'toolbox/estimation']} />
+
+## Para aprofundar
+
+- Burton Bloom, *Space/Time Trade-offs in Hash Coding with Allowable Errors* (Communications of the ACM, 1970).
+- Philippe Flajolet et al., [*HyperLogLog: the analysis of a near-optimal cardinality estimation algorithm*](https://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf) (2007).
+- Graham Cormode e S. Muthukrishnan, *An Improved Data Stream Summary: The Count-Min Sketch and its Applications* (2005).
+- Documentação do Redis, [*HyperLogLog*](https://redis.io/docs/latest/develop/data-types/probabilistic/hyperloglogs/).

@@ -1,0 +1,81 @@
+---
+title: Glossary
+description: Short definitions of the terms used in the notes, each linked to the note that goes deeper.
+level: fundamental
+sidebar:
+  order: 5
+---
+
+import { Glossary } from '../../../../components';
+
+One- or two-sentence definitions for quick lookup. Use the filter or the letters to navigate.
+
+<Glossary
+  terms={[
+    { term: 'ACID', def: 'Atomicity, consistency, isolation and durability: the classic transaction guarantees of relational databases.', see: 'data/acid-base' },
+    { term: 'API Gateway', def: 'A single entry point for external clients that centralizes authentication, limits, routing and versioning.', see: 'architecture/api-gateway' },
+    { term: 'Backpressure', def: 'A mechanism by which an overloaded component signals senders to slow down instead of piling up work until it fails.', see: 'communication/messaging' },
+    { term: 'BASE', def: 'Basically available, soft state, eventual consistency: the model of many distributed systems that favor availability.', see: 'data/acid-base' },
+    { term: 'BFF (Backend for Frontend)', def: 'A back end dedicated to one specific front end, composing and adapting data for that experience.', see: 'architecture/bff' },
+    { term: 'Blast radius', def: 'The share of users or systems affected when something fails or a change goes wrong.', see: 'reliability/cell-based-architecture' },
+    { term: 'Blue-green', def: 'A deployment strategy with two full environments, where traffic flips from one to the other and can flip back instantly.', see: 'delivery/deployment-strategies' },
+    { term: 'Bounded context', def: 'A boundary within which a domain model and its terms have a single meaning.', see: 'architecture/monolith-microservices' },
+    { term: 'Bulkhead', def: 'Isolating resources (pools, queues, instances) so that one part failing does not exhaust the others.', see: 'reliability/bulkhead' },
+    { term: 'Cache-aside', def: 'A pattern where the application checks the cache, reads from the source on a miss and writes the result to the cache.', see: 'data/caching' },
+    { term: 'Canary', def: 'Releasing a new version to a small share of traffic, widened as metrics confirm its health.', see: 'delivery/deployment-strategies' },
+    { term: 'CAP', def: 'The theorem stating that during a network partition a distributed system must choose between consistency and availability.', see: 'data/cap-pacelc' },
+    { term: 'Cell', def: 'A complete, isolated copy of a service stack serving a subset of customers, limiting blast radius.', see: 'reliability/cell-based-architecture' },
+    { term: 'Circuit breaker', def: 'A switch that stops calling a dependency after repeated failures, giving it time to recover.', see: 'reliability/resilience-patterns' },
+    { term: 'Consistent hashing', def: 'Ring-based hashing that spreads keys across nodes so adding or removing a node moves few keys.', see: 'data/sharding' },
+    { term: 'Consumer group', def: 'A set of consumers sharing a topic\'s partitions, each partition read by one group member.', see: 'communication/event-streaming' },
+    { term: 'Conway\'s Law', def: 'The observation that a system\'s architecture tends to mirror the organization\'s communication structure.', see: 'architecture/monolith-microservices' },
+    { term: 'CQRS', def: 'Separating the model that handles commands (writes) from models optimized for queries (reads).', see: 'distributed-patterns/cqrs' },
+    { term: 'Dead letter queue', def: 'A queue for messages that failed repeatedly, kept for analysis without blocking the main flow.', see: 'communication/messaging' },
+    { term: 'Deadlock', def: 'Two or more tasks waiting on each other indefinitely.', see: 'foundations/concurrency' },
+    { term: 'Eventual consistency', def: 'The guarantee that, without new writes, all replicas eventually converge to the same value.', see: 'data/consistency-models' },
+    { term: 'Event sourcing', def: 'Storing the history of events as the source of truth and deriving current state from it.', see: 'distributed-patterns/event-sourcing' },
+    { term: 'Expand and contract', def: 'Schema changes in compatible steps (add, migrate, remove) to keep rollback possible.', see: 'delivery/deployment-strategies' },
+    { term: 'Feature flag', def: 'A configuration switch that turns a feature on or off without a new deploy.', see: 'delivery/deployment-strategies' },
+    { term: 'Hot key', def: 'A key accessed far more than others, overloading the partition or cache node that holds it.', see: 'data/sharding' },
+    { term: 'Idempotency', def: 'The property of an operation that has the same effect whether run once or many times.', see: 'communication/sync-apis' },
+    { term: 'IOPS', def: 'Input/output operations per second that a storage device sustains.', see: 'foundations/storage' },
+    { term: 'Isolation level', def: 'How much interference is allowed between concurrent transactions, from read uncommitted to serializable.', see: 'data/acid-base' },
+    { term: 'Leader election', def: 'How cluster nodes choose a single coordinator, usually with consensus and leases.', see: 'data/replication' },
+    { term: 'Lease', def: 'Temporary ownership of a resource or role that expires unless renewed, avoiding locks held forever.', see: 'reliability/resilience-patterns' },
+    { term: 'Little\'s Law', def: 'L = λ × W: items in the system equal the arrival rate times the average time spent.', see: 'performance/littles-law' },
+    { term: 'Load shedding', def: 'Deliberately rejecting part of the requests under overload to keep serving the rest well.', see: 'reliability/resilience-patterns' },
+    { term: 'LSM-tree', def: 'A structure that buffers writes in memory and flushes them to sorted, immutable files, optimizing writes.', see: 'data/databases-indexing' },
+    { term: 'mTLS', def: 'TLS where both client and server present certificates, authenticating both sides.', see: 'architecture/service-mesh' },
+    { term: 'MTTR', def: 'Mean time to recover from a failure; one of the biggest levers on availability.', see: 'toolbox/availability' },
+    { term: 'Offset', def: 'A message\'s position within a log partition; consumers store their offset to know where to resume.', see: 'communication/event-streaming' },
+    { term: 'Outbox', def: 'Writing the event to a table in the same transaction as the data and publishing it later, avoiding inconsistent dual writes.', see: 'distributed-patterns/saga' },
+    { term: 'PACELC', def: 'An extension of CAP: under partition, choose availability or consistency; otherwise, latency or consistency.', see: 'data/cap-pacelc' },
+    { term: 'Partitioning (sharding)', def: 'Splitting data across several nodes by a key, to scale storage and writes.', see: 'data/sharding' },
+    { term: 'Quorum', def: 'The minimum number of replicas that must confirm a read or write; with R + W > N, reads see the latest write.', see: 'data/replication' },
+    { term: 'RAID', def: 'Combining disks into one logical volume for performance, redundancy or both.', see: 'foundations/storage' },
+    { term: 'Rate limiting', def: 'Capping requests per client or key over a time window, protecting the system from abuse and spikes.', see: 'architecture/api-gateway' },
+    { term: 'RED', def: 'Rate, errors and duration: the essential metrics for request-driven services.', see: 'reliability/observability' },
+    { term: 'Replication', def: 'Keeping copies of data on several nodes to tolerate failures and spread reads.', see: 'data/replication' },
+    { term: 'Retry with backoff', def: 'Repeating a failed call after growing, randomized waits so as not to overload the dependency.', see: 'reliability/resilience-patterns' },
+    { term: 'RPO', def: 'The maximum amount of data, measured in time, you accept losing in a disaster.', see: 'reliability/spof-disaster-recovery' },
+    { term: 'RTO', def: 'The maximum acceptable time to restore service after a disaster.', see: 'reliability/spof-disaster-recovery' },
+    { term: 'Saga', def: 'A sequence of local transactions with compensating actions, keeping consistency across services without distributed transactions.', see: 'distributed-patterns/saga' },
+    { term: 'Scale Cube', def: 'A model with three scaling axes: clone (X), split by function (Y) and partition by data (Z).', see: 'performance/scalability' },
+    { term: 'Service mesh', def: 'A layer of proxies and a control plane handling security, resilience and telemetry between services.', see: 'architecture/service-mesh' },
+    { term: 'SLI, SLO and SLA', def: 'The measured indicator, the internal target on it and the contractual commitment to customers, respectively.', see: 'reliability/observability' },
+    { term: 'SPOF', def: 'Single point of failure: a component whose loss takes down the whole system.', see: 'reliability/spof-disaster-recovery' },
+    { term: 'Tail latency', def: 'Latency at high percentiles (p99, p99.9), which hits many users when a request depends on several calls.', see: 'performance/queueing-theory' },
+    { term: 'Thundering herd', def: 'Many clients waking up or retrying at once, overloading a resource that just came back.', see: 'data/caching' },
+    { term: 'Timeout', def: 'The maximum wait for a response, preventing a slow dependency from holding resources indefinitely.', see: 'reliability/resilience-patterns' },
+    { term: 'USE', def: 'Utilization, saturation and errors: a method for analyzing resources such as CPU, disk and network.', see: 'reliability/observability' },
+    { term: 'USL', def: 'Universal Scalability Law: models how contention and coherence limit the gain from adding resources.', see: 'performance/scalability' },
+    { term: 'Write-ahead log (WAL)', def: 'A sequential record of changes written before applying them, ensuring durability and recovery.', see: 'data/databases-indexing' },
+    { term: 'Agent', def: 'A system where an LLM decides, in a loop, which tools to use and which steps to take until a task is done.', see: 'ai/agent-patterns' },
+    { term: 'Embedding', def: 'A numeric vector representing the meaning of a text; similar texts end up close together in vector space.', see: 'ai/rag' },
+    { term: 'Context window', def: 'The maximum number of tokens an LLM processes per call, input and output combined.', see: 'ai/llm-fundamentals' },
+    { term: 'MCP (Model Context Protocol)', def: 'An open protocol that standardizes how tools and data sources are exposed to LLM applications.', see: 'ai/agent-patterns' },
+    { term: 'Prompt injection', def: 'Malicious instructions hidden in external content that try to make the model disobey the rules of the application.', see: 'ai/prompt-patterns' },
+    { term: 'RAG', def: 'Retrieval-augmented generation: fetching relevant passages from a knowledge base and putting them in the prompt so the model answers from them.', see: 'ai/rag' },
+    { term: 'Token', def: 'The unit of text an LLM processes; cost, latency and context limits are measured in tokens.', see: 'ai/llm-fundamentals' },
+  ]}
+/>

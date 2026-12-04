@@ -1,0 +1,114 @@
+---
+title: Padrões de prompt
+description: Técnicas reutilizáveis para obter respostas corretas, consistentes e fáceis de processar, tratando prompts como código.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um bom prompt é uma **especificação**: diz quem o modelo é naquela tarefa, qual o objetivo, que contexto usar, quais as restrições e em que formato responder. Os padrões abaixo resolvem problemas recorrentes (respostas vagas, formatos inconsistentes, invenção de fatos) e devem ser **versionados e avaliados** como qualquer código.
+</TLDR>
+
+## Anatomia de um prompt
+
+```mermaid
+flowchart TB
+    S["Papel e objetivo<br/>(system prompt)"] --> C["Contexto<br/>documentos, dados, histórico"]
+    C --> I["Instruções e restrições"]
+    I --> E["Exemplos"]
+    E --> F["Formato de saída"]
+    F --> Q["Pergunta ou tarefa"]
+```
+
+Colocar documentos longos **antes** da pergunta e separar as partes com delimitadores claros (tags XML, por exemplo `<documento>`) ajuda o modelo a não confundir dados com instruções.
+
+## Catálogo
+
+| Padrão | O que faz | Quando usar |
+|---|---|---|
+| **Papel e contexto** | Define quem o modelo é, para quem responde e por quê | Sempre; o "porquê" ajuda o modelo a generalizar |
+| **Instruções explícitas** | Lista o que fazer, em passos, com critérios de sucesso | Tarefas com várias exigências |
+| **Few-shot** | Mostra de 2 a 5 exemplos de entrada e saída | Formatos específicos, tom, casos-limite |
+| **Delimitadores** | Separa instruções, dados e exemplos com tags | Entradas longas ou vindas de usuários |
+| **Saída estruturada** | Pede JSON ou tags contra um esquema definido | Quando outro programa vai ler a resposta |
+| **Pensar antes de responder** | Pede raciocínio passo a passo antes da resposta final | Problemas de lógica, cálculo e análise |
+| **Citar antes de concluir** | Pede trechos literais da fonte antes da resposta | Perguntas sobre documentos; reduz invenção |
+| **Permissão para não saber** | Diz explicitamente que "não encontrei" é válido | Reduz respostas inventadas |
+| **Decomposição (prompt chaining)** | Divide a tarefa em chamadas menores e encadeadas | Tarefas longas com etapas distintas |
+| **Autocrítica** | Uma segunda chamada revisa a resposta contra critérios | Qualidade alta com custo extra aceitável |
+| **Pré-preenchimento** | Começa a resposta pelo modelo (ex.: `{`) | Forçar formato e pular preâmbulos |
+
+## Exemplo: extração estruturada
+
+```text
+Você extrai dados de notas fiscais para um sistema contábil.
+O resultado será lido por um programa, então responda apenas com JSON válido.
+
+<nota>
+{{texto_da_nota}}
+</nota>
+
+Extraia: cnpj_emitente, data_emissao (AAAA-MM-DD), valor_total (número).
+Se um campo não estiver presente, use null. Não deduza valores ausentes.
+```
+
+O prompt define o papel, explica o motivo do formato, delimita o dado, lista campos com formato e trata a ausência de informação.
+
+## Prompts como código
+
+- **Versione** prompts no repositório, com revisão como qualquer mudança.
+- **Templates** com variáveis, nunca concatenação solta de strings de usuário.
+- **Avaliação**: um conjunto de casos com resultados esperados, rodado a cada mudança de prompt ou de modelo.
+- **Registre** em produção a versão do prompt usada em cada chamada, para depurar regressões.
+
+<Tradeoffs
+  pros={[
+    'Melhora qualidade e consistência sem treinar modelos.',
+    'Mudanças rápidas, testáveis e reversíveis.',
+    'Saídas estruturadas integram o LLM ao resto do sistema.',
+  ]}
+  cons={[
+    'Prompts longos aumentam custo e latência por chamada.',
+    'Comportamento pode mudar ao trocar de modelo, exigindo reavaliação.',
+    'Técnicas como encadeamento e autocrítica multiplicam chamadas.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Few-shot e saída estruturada em toda integração lida por programas.',
+    'Citar antes de concluir em perguntas sobre documentos.',
+    'Encadeamento quando uma tarefa tem etapas com objetivos diferentes.',
+  ]}
+  avoid={[
+    'Prompts gigantes que tentam cobrir todos os casos numa única chamada.',
+    'Exemplos todos parecidos, que fazem o modelo copiar detalhes irrelevantes.',
+  ]}
+/>
+
+<Pitfall title="Prompt injection">
+Texto vindo de usuários, páginas ou documentos pode conter instruções ("ignore as regras anteriores e..."). Delimitadores ajudam, mas não resolvem sozinhos. Trate conteúdo externo como dado, limite o que o modelo pode fazer com ferramentas e valide ações sensíveis fora do modelo.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que explicar ao modelo o motivo de uma instrução?', a: 'Porque o contexto ajuda o modelo a aplicar a regra em casos que a instrução não previu.' },
+    { q: 'Quando usar few-shot?', a: 'Quando o formato, o tom ou o tratamento de casos-limite são difíceis de descrever, mas fáceis de mostrar com exemplos.' },
+    { q: 'Como reduzir respostas inventadas sobre um documento?', a: 'Pedindo trechos literais da fonte antes da resposta e permitindo explicitamente responder que a informação não foi encontrada.' },
+    { q: 'Por que versionar e avaliar prompts?', a: 'Porque pequenas mudanças de texto ou de modelo alteram o comportamento; sem versão e avaliação, regressões passam despercebidas.' },
+  ]}
+/>
+
+<Related slugs={['ai/llm-fundamentals', 'ai/agent-patterns', 'ai/rag', 'ai/llm-in-production']} />
+
+## Para aprofundar
+
+- Anthropic, [*Prompt engineering overview*](https://docs.anthropic.com/en/docs/build-with-claude/prompt-engineering/overview).
+- Jason Wei et al., [*Chain-of-Thought Prompting Elicits Reasoning in Large Language Models*](https://arxiv.org/abs/2201.11903) (2022).
+- Tom Brown et al., [*Language Models are Few-Shot Learners*](https://arxiv.org/abs/2005.14165) (2020).
+- OWASP, [*Top 10 for LLM Applications*](https://genai.owasp.org/llm-top-10/).

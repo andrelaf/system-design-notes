@@ -1,0 +1,102 @@
+---
+title: Disponibilidade e os "noves"
+description: Quanto tempo fora do ar cada meta permite, como dependências em série e em paralelo combinam e por que mais noves custam caro.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Formula, AvailabilityCalculator, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Disponibilidade é a fração do tempo em que o sistema atende corretamente. Cada "nove" a mais divide o tempo de indisponibilidade permitido por dez, e o custo para alcançá-lo costuma multiplicar. **Dependências em série multiplicam disponibilidades** (o sistema fica pior que a pior peça); **redundância em paralelo** compensa, se as falhas forem realmente independentes.
+</TLDR>
+
+## Tabela dos noves
+
+| Disponibilidade | Por ano | Por mês (30 dias) | Por semana |
+|---|---|---|---|
+| 99% | 3,65 dias | 7,2 h | 1,7 h |
+| 99,5% | 1,83 dia | 3,6 h | 50 min |
+| 99,9% | 8,8 h | 43 min | 10 min |
+| 99,95% | 4,4 h | 22 min | 5 min |
+| 99,99% | 53 min | 4,3 min | 1 min |
+| 99,999% | 5,3 min | 26 s | 6 s |
+
+Com 99,99%, um único incidente de 10 minutos estoura a meta do mês. Nesse nível, nenhuma recuperação pode depender de uma pessoa acordar e entrar no computador.
+
+## Composição
+
+```mermaid
+flowchart LR
+    subgraph S["Em série: todos precisam funcionar"]
+        direction LR
+        A["API 99,9%"] --> B["Banco 99,9%"] --> C["Pagamento 99,9%"]
+    end
+    subgraph P["Em paralelo: basta um"]
+        direction TB
+        R1["Réplica 99%"]
+        R2["Réplica 99%"]
+    end
+```
+
+<Formula
+  name="Em série"
+  expr="A = A₁ × A₂ × … × Aₙ"
+  terms={[{ sym: 'Aᵢ', desc: 'disponibilidade de cada dependência obrigatória' }]}
+/>
+
+<Formula
+  name="Em paralelo (falhas independentes)"
+  expr="A = 1 − (1 − A₁) × (1 − A₂) × … × (1 − Aₙ)"
+  terms={[{ sym: '1 − Aᵢ', desc: 'probabilidade de aquela réplica estar fora' }]}
+/>
+
+Exemplos:
+
+- Três dependências de 99,9% em série: 0,999³ ≈ **99,7%**, ou cerca de 2,2 h fora por mês.
+- Duas réplicas de 99% em paralelo: 1 − 0,01² = **99,99%**.
+
+## Calculadora
+
+<AvailabilityCalculator />
+
+## Como ganhar noves
+
+- **Remover dependências síncronas** do caminho crítico (filas, cache, degradação).
+- **Redundância em domínios de falha diferentes**: zonas, regiões, fornecedores.
+- **Detecção e recuperação automáticas**: o MTTR domina a conta em sistemas maduros.
+- **Mudanças seguras**: a maior parte das quedas vem de deploys e configurações.
+
+<Formula
+  name="Disponibilidade por falhas e reparos"
+  expr="A = MTBF ÷ (MTBF + MTTR)"
+  terms={[
+    { sym: 'MTBF', desc: 'tempo médio entre falhas' },
+    { sym: 'MTTR', desc: 'tempo médio para recuperar' },
+  ]}
+/>
+
+Reduzir o MTTR de 1 hora para 5 minutos melhora a disponibilidade tanto quanto tornar as falhas 12 vezes mais raras, e costuma ser bem mais barato.
+
+<Pitfall title="Réplicas que falham juntas">
+Duas réplicas na mesma zona, com a mesma configuração e atualizadas no mesmo deploy, não são independentes. A fórmula do paralelo promete 99,99%, mas uma configuração errada derruba as duas ao mesmo tempo. Redundância só vale com isolamento real.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Quanto tempo de indisponibilidade por mês 99,9% permite?', a: 'Cerca de 43 minutos (0,1% de 30 dias).' },
+    { q: 'Qual a disponibilidade de 4 dependências de 99,9% em série?', a: '0,999⁴ ≈ 99,6%, pior que qualquer uma delas isoladamente.' },
+    { q: 'Por que reduzir MTTR costuma ser mais eficiente que aumentar MTBF?', a: 'Porque falhas são inevitáveis, e detectar e recuperar rápido é mais barato do que tornar cada componente mais confiável.' },
+    { q: 'Quando a fórmula de redundância em paralelo engana?', a: 'Quando as réplicas compartilham causas de falha: mesma zona, mesma configuração, mesmo deploy ou mesma dependência.' },
+  ]}
+/>
+
+<Related slugs={['reliability/spof-disaster-recovery', 'reliability/observability', 'reliability/cell-based-architecture', 'toolbox/estimation']} />
+
+## Para aprofundar
+
+- Betsy Beyer et al., *Site Reliability Engineering* (Google, 2016), capítulos sobre risco e SLOs (disponível online).
+- AWS, *Availability and Beyond: Understanding and Improving the Resilience of Distributed Systems* (whitepaper, 2023).

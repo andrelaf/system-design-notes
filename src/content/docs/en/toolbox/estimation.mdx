@@ -1,0 +1,89 @@
+---
+title: Capacity estimates
+description: How to go from "millions of users" to requests per second, storage and bandwidth in a few minutes, with explicit assumptions.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Formula, CapacityCalculator, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Napkin estimates tell you **which order of magnitude** the system must handle: tens, thousands or millions of requests per second; gigabytes or petabytes. A 2x error does not matter; a 100x error changes the architecture. The method never changes: **state assumptions, round boldly and check whether the result makes sense.**
+</TLDR>
+
+## Shortcuts worth memorizing
+
+| Fact | Rounded value |
+|---|---|
+| Seconds in a day | 86,400 ≈ **10⁵** |
+| Seconds in a month | ≈ 2.6 million ≈ **2.5 × 10⁶** |
+| Seconds in a year | ≈ 31.5 million ≈ **3 × 10⁷** |
+| 1 million requests per day | ≈ **12 req/s** |
+| 1 billion requests per day | ≈ **12 thousand req/s** |
+| 1 KB × 1 million | 1 GB |
+| 1 MB × 1 million | 1 TB |
+
+## The method in five steps
+
+1. **Users**: how many daily actives (DAU)? What share is concurrent at peak?
+2. **Actions**: how many reads and writes does each user do per day?
+3. **Traffic**: daily total ÷ 10⁵ = average per second. Multiply by a **peak factor** (2x to 10x, depending on usage patterns).
+4. **Storage**: writes per day × size of each × retention × replicas.
+5. **Bandwidth**: requests per second × response size.
+
+<Formula
+  name="Average traffic"
+  expr="req/s ≈ DAU × actions per user ÷ 86,400"
+  terms={[
+    { sym: 'DAU', desc: 'daily active users' },
+    { sym: '86,400', desc: 'seconds in a day (round to 10⁵ in your head)' },
+  ]}
+/>
+
+## Example: a URL shortener
+
+Assumptions: 100 million new links per month, reads 100 times more frequent than writes, 500 bytes per record, 5-year retention.
+
+| Quantity | Math | Result |
+|---|---|---|
+| Writes/s | 10⁸ ÷ 2.5 × 10⁶ | ≈ 40/s |
+| Reads/s | 40 × 100 | ≈ 4,000/s (~12 thousand/s peak with factor 3) |
+| Records in 5 years | 10⁸ × 12 × 5 | 6 billion |
+| Storage | 6 × 10⁹ × 500 B | 3 TB (9 TB with 3 replicas) |
+| Key space | 62⁷ (base62, 7 characters) | ≈ 3.5 trillion: plenty |
+
+Conclusion: writes are small, reads dominate. A cache in front of the database solves most of it; 3 TB fits a single database, no sharding on day one.
+
+## Calculator
+
+<CapacityCalculator />
+
+## Sanity checks
+
+- Does the result fit on one machine? A modern server handles thousands to tens of thousands of simple req/s and stores tens of TB.
+- Real peaks can be far above average: events, campaigns, lunchtime.
+- Reads and writes scale differently; estimate both separately.
+- Metadata, indexes and logs often double raw storage.
+
+<Pitfall title="False precision">
+Computing "3,472.8 req/s" from made-up assumptions gives an impression of rigor that is not there. Round to one significant figure and spend the time discussing assumptions, which is where the error lives.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'How many req/s is 1 billion requests per day?', a: 'About 12 thousand per second on average (10⁹ ÷ 86,400). At peak, multiply by a factor of 2 to 10.' },
+    { q: 'How much space do 1 billion 1 KB records take?', a: '1 TB of raw data, before indexes and replicas.' },
+    { q: 'Why estimate reads and writes separately?', a: 'They scale with different techniques: reads with caches and replicas; writes with partitioning and queues.' },
+    { q: 'What is the goal of a napkin estimate?', a: 'Finding the order of magnitude to make architecture decisions, such as whether you need sharding, caching or a CDN.' },
+  ]}
+/>
+
+<Related slugs={['toolbox/latency-numbers', 'performance/littles-law', 'performance/scalability', 'data/sharding']} />
+
+## Further reading
+
+- Jeff Dean, *Designs, Lessons and Advice from Building Large Distributed Systems* (LADIS, 2009).
+- Enrico Fermi and "Fermi problems": estimating with explicit assumptions and orders of magnitude.

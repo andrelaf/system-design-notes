@@ -1,0 +1,96 @@
+---
+title: Consumidor idempotente e Inbox
+description: Como processar mensagens entregues mais de uma vez sem duplicar efeitos, o par natural do outbox.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Brokers garantem, na prática, entrega **pelo menos uma vez**: retries, rebalanceamentos e falhas fazem a mesma mensagem chegar de novo. Um **consumidor idempotente** registra quais mensagens já processou e ignora repetições. O **padrão Inbox** faz isso gravando o ID da mensagem **na mesma transação** que o efeito de negócio, o que fecha a conta com o outbox do lado do produtor.
+</TLDR>
+
+## O problema
+
+O consumidor recebe "pagamento aprovado", credita o saldo e cai antes de confirmar a mensagem. O broker reentrega, e o saldo é creditado duas vezes. Entrega "exatamente uma vez" de ponta a ponta não existe sem a ajuda da aplicação.
+
+## Como funciona
+
+```mermaid
+sequenceDiagram
+    participant B as Broker
+    participant C as Consumidor
+    participant D as Banco
+    B->>C: mensagem id=42
+    C->>D: BEGIN
+    C->>D: INSERT inbox(id=42)
+    Note over C,D: falha por chave duplicada se 42 já foi processada
+    C->>D: UPDATE saldo
+    C->>D: COMMIT
+    C->>B: ack
+```
+
+1. Cada mensagem carrega um **ID único** definido pelo produtor (não pelo broker).
+2. O consumidor abre uma transação, insere o ID numa tabela `inbox` com chave única e aplica o efeito.
+3. Se o ID já existir, a inserção falha: a mensagem é duplicada, e o consumidor apenas confirma.
+4. Depois do commit, confirma a mensagem no broker. Se cair antes do ack, a reentrega cai no passo 3.
+
+## Alternativas à tabela inbox
+
+| Técnica | Quando serve |
+|---|---|
+| **Operação naturalmente idempotente** | `SET status = 'pago'` repetido não muda nada; `saldo = saldo + 10` muda |
+| **Update condicional por versão** | `UPDATE ... WHERE versao = 7`: a repetição não encontra a linha |
+| **Chave de idempotência no destino** | APIs de pagamento que aceitam um cabeçalho de idempotência |
+| **Upsert por chave de negócio** | Projeções e réplicas de leitura |
+
+## Limpeza
+
+A tabela inbox cresce sem parar. Guarde os IDs pelo tempo máximo em que uma reentrega é plausível (retenção do tópico mais folga) e apague os mais antigos em lote.
+
+<Tradeoffs
+  pros={[
+    'Efeitos aplicados uma única vez, mesmo com reentregas.',
+    'Combina com outbox para consistência de ponta a ponta.',
+    'Implementação simples com uma chave única no banco.',
+  ]}
+  cons={[
+    'Exige que o efeito e o registro estejam no mesmo banco transacional.',
+    'Uma escrita extra por mensagem e uma tabela para limpar.',
+    'Não resolve efeitos externos (e-mail, chamadas HTTP) sem idempotência no destino.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Qualquer consumidor cujo efeito não seja naturalmente idempotente.',
+    'Fluxos financeiros, de estoque e de contadores.',
+  ]}
+  avoid={[
+    'Quando a operação já é idempotente por natureza, e a tabela só adiciona custo.',
+  ]}
+/>
+
+<Pitfall title="ID gerado pelo broker ou no consumo">
+Se o ID muda a cada reentrega (offset diferente após republicação, UUID gerado ao consumir), a deduplicação nunca encontra repetições. O ID precisa nascer com o evento, no produtor.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que consumidores precisam ser idempotentes?', a: 'Porque brokers entregam pelo menos uma vez: falhas e rebalanceamentos causam reentregas da mesma mensagem.' },
+    { q: 'Por que gravar o ID da mensagem na mesma transação do efeito?', a: 'Para que os dois aconteçam juntos ou nenhum aconteça. Se estiverem separados, uma falha entre eles gera duplicação ou perda.' },
+    { q: 'Como outbox e inbox se complementam?', a: 'O outbox garante que todo evento gravado seja publicado ao menos uma vez; o inbox garante que cada evento seja aplicado no máximo uma vez. Juntos, dão efeito exatamente uma vez.' },
+    { q: 'Quanto tempo guardar os IDs processados?', a: 'Pelo período máximo em que uma reentrega é possível, como a retenção do tópico mais uma folga.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/saga', 'communication/messaging', 'communication/event-streaming', 'communication/sync-apis']} />
+
+## Para aprofundar
+
+- Chris Richardson, [*Pattern: Idempotent Consumer*](https://microservices.io/patterns/communication-style/idempotent-consumer.html) e [*Transactional outbox*](https://microservices.io/patterns/data/transactional-outbox.html) (microservices.io).
+- Gregor Hohpe e Bobby Woolf, *Enterprise Integration Patterns* (2003), padrão Idempotent Receiver.

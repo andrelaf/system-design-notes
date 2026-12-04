@@ -1,0 +1,104 @@
+---
+title: RAG, geração com recuperação
+description: Como dar a um LLM acesso a dados privados e atuais buscando trechos relevantes e colocando-os no contexto.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**RAG** (Retrieval-Augmented Generation) busca os trechos mais relevantes de uma base de conhecimento e os coloca no prompt, para que o modelo responda com base neles. É a forma mais comum de usar dados privados e atualizados sem treinar modelos. A qualidade da resposta depende mais da **recuperação** (achar os trechos certos) do que da geração.
+</TLDR>
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    subgraph IDX["Indexação (offline)"]
+        direction LR
+        D["Documentos"] --> CH["Divisão em trechos"] --> EM["Embeddings"] --> VS[("Índice vetorial<br/>+ índice textual")]
+    end
+    subgraph QRY["Consulta (online)"]
+        direction LR
+        Q["Pergunta"] --> R["Busca híbrida"] --> RR["Reranking"] --> P["Prompt com trechos"] --> L["LLM"] --> A["Resposta com fontes"]
+    end
+    VS -.-> R
+```
+
+## As etapas que decidem a qualidade
+
+| Etapa | Decisões | Dica |
+|---|---|---|
+| **Divisão (chunking)** | Tamanho, sobreposição, respeitar seções | Trechos de algumas centenas de tokens, cortados em limites naturais (títulos, parágrafos) |
+| **Contexto do trecho** | Incluir título, seção e resumo do documento no trecho | Um trecho isolado ("o prazo é 30 dias") perde o sentido sem o contexto |
+| **Embeddings** | Modelo, dimensão, idioma | Avalie com perguntas reais do seu domínio |
+| **Busca** | Vetorial, textual (BM25) ou híbrida | Híbrida combina significado com termos exatos (códigos, nomes) |
+| **Filtros** | Permissões, data, tipo de documento | Aplique antes da busca; nunca recupere o que o usuário não pode ver |
+| **Reranking** | Reordenar os candidatos com um modelo mais preciso | Busque 50 a 100, reordene, mande os 5 a 20 melhores |
+| **Geração** | Instruções para usar só o contexto e citar fontes | Permita "não encontrei" |
+
+## Avaliação
+
+Avalie recuperação e geração **separadamente**:
+
+- **Recuperação**: para cada pergunta de teste, o trecho correto está entre os primeiros *k*? (recall@k)
+- **Fidelidade**: a resposta se apoia nos trechos, sem inventar?
+- **Relevância**: a resposta atende à pergunta?
+
+Monte um conjunto de perguntas reais com as respostas e as fontes esperadas, e rode-o a cada mudança de chunking, embeddings ou prompt.
+
+## Alternativas e complementos
+
+- **Contexto longo**: se a base inteira cabe na janela de contexto (com cache de prompt), às vezes dispensa a recuperação.
+- **Ferramentas de busca**: um agente decide quando e como buscar, com várias consultas.
+- **Fine-tuning**: ensina estilo e formato, mas não é bom para fatos que mudam.
+
+<Tradeoffs
+  pros={[
+    'Respostas baseadas em dados privados e atuais, sem treinar modelos.',
+    'Fontes citáveis, que permitem verificar a resposta.',
+    'Atualizar o conhecimento é reindexar documentos.',
+  ]}
+  cons={[
+    'Mais componentes: pipeline de ingestão, índice, reranker.',
+    'Recuperação ruim leva a respostas erradas com aparência confiável.',
+    'Permissões e atualização dos índices exigem cuidado.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Assistentes sobre documentação, políticas, tickets e bases internas.',
+    'Bases grandes demais para caber no contexto.',
+    'Quando é preciso citar fontes.',
+  ]}
+  avoid={[
+    'Perguntas que exigem agregação sobre todos os dados (use consultas estruturadas).',
+    'Bases pequenas e estáveis que cabem no contexto com cache.',
+  ]}
+/>
+
+<Pitfall title="Vazamento por falta de controle de acesso">
+Indexar todos os documentos num único índice e filtrar só na interface faz o modelo receber, e às vezes repetir, conteúdo que o usuário não poderia ver. Guarde as permissões junto de cada trecho e filtre na própria busca.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual etapa mais influencia a qualidade de um sistema RAG?', a: 'A recuperação: se os trechos certos não chegam ao prompt, o modelo não tem como responder corretamente.' },
+    { q: 'Por que usar busca híbrida?', a: 'Porque a busca vetorial capta significado, mas falha em termos exatos como códigos e nomes, que a busca textual encontra bem.' },
+    { q: 'Para que serve o reranking?', a: 'Para reordenar muitos candidatos com um modelo mais preciso e enviar ao LLM apenas os mais relevantes.' },
+    { q: 'Como avaliar um sistema RAG?', a: 'Separadamente: recall da recuperação para perguntas de teste e, na geração, fidelidade às fontes e relevância da resposta.' },
+  ]}
+/>
+
+<Related slugs={['ai/llm-fundamentals', 'ai/prompt-patterns', 'ai/agent-patterns', 'data/databases-indexing']} />
+
+## Para aprofundar
+
+- Patrick Lewis et al., [*Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks*](https://arxiv.org/abs/2005.11401) (2020).
+- Anthropic, [*Introducing Contextual Retrieval*](https://www.anthropic.com/news/contextual-retrieval) (2024).
+- Nelson Liu et al., [*Lost in the Middle: How Language Models Use Long Contexts*](https://arxiv.org/abs/2307.03172) (2023).

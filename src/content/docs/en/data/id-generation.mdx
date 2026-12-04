@@ -1,0 +1,91 @@
+---
+title: Generating unique IDs
+description: Auto-increment, UUID, UUIDv7, ULID and Snowflake-style IDs, compared by uniqueness, ordering and database impact.
+level: intermediate
+sidebar:
+  order: 9
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+On a single database, auto-increment works. With several nodes, regions or offline clients, IDs must be generated **without coordination** and still be **unique**. The choice also affects performance: **time-ordered** IDs keep B-tree indexes compact, while random IDs scatter writes across the whole index.
+</TLDR>
+
+## Comparison
+
+| Strategy | Size | Time-ordered | Coordination | Notes |
+|---|---|---|---|---|
+| **Auto-increment** | 64 bits | Yes | Central database | Simple; leaks business volume; a bottleneck with sharding |
+| **Pre-allocated ranges** | 64 bits | Roughly | Occasional | Each node grabs a block of 1,000 IDs at a time |
+| **UUIDv4** | 128 bits | No | None | Random; fragments B-tree indexes |
+| **UUIDv7** | 128 bits | Yes (ms) | None | Standardized in RFC 9562; time prefix + random |
+| **ULID** | 128 bits | Yes (ms) | None | 26-character base32 text, sortable |
+| **Snowflake** | 64 bits | Yes (ms) | Unique machine ID | Fits a `BIGINT`; depends on clocks and node IDs |
+
+## Snowflake
+
+```mermaid
+flowchart LR
+    A["1 bit<br/>sign"] --- B["41 bits<br/>milliseconds since an epoch"] --- C["10 bits<br/>node ID"] --- D["12 bits<br/>sequence"]
+```
+
+- 41 bits of milliseconds give about 69 years from the chosen epoch.
+- 10 bits identify up to 1,024 generators.
+- 12 bits allow 4,096 IDs per millisecond per generator.
+
+The tricky parts are **assigning node IDs** (via config, a coordinator or a lease) and the **clock moving backwards** (NTP adjustments): the generator must wait or refuse until the clock passes the last value used.
+
+## Why ordering matters
+
+B-tree indexes keep keys in order. Increasing IDs always land at the end of the index, on full, cache-hot pages. Random IDs land on random pages, causing page splits, more I/O and bigger indexes. On large tables, switching from UUIDv4 to UUIDv7 often cuts write cost significantly.
+
+In range-partitioned databases the effect flips: increasing IDs send every write to the last partition. In that case, partition by hash or by another key.
+
+<Tradeoffs
+  pros={[
+    'Local generation, with no database round trip, on any node or client.',
+    'Time-ordered IDs help indexes and pagination.',
+    'Opaque IDs do not reveal business volume.',
+  ]}
+  cons={[
+    '128 bits take twice the space of a BIGINT in every index and foreign key.',
+    'Snowflake depends on well-managed clocks and node IDs.',
+    'IDs with embedded time reveal when the record was created.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'UUIDv7 or ULID as the modern default for distributed primary keys.',
+    'Snowflake when the ID must fit in 64 bits.',
+    'Auto-increment on a single database, for internal IDs that are not exposed.',
+  ]}
+  avoid={[
+    'UUIDv4 as the primary key of large, write-heavy tables.',
+    'Auto-increment exposed in public URLs (allows enumerating records).',
+  ]}
+/>
+
+<Pitfall title="A clock that moves backwards">
+NTP adjustments or VM migration can move the clock back a few milliseconds. A time-based generator that ignores this may emit duplicate IDs. Store the last timestamp used and never generate an ID with a lower value.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why does UUIDv4 hurt B-tree indexes?', a: 'Random values land at random positions in the index, causing page splits, more I/O and worse cache use.' },
+    { q: 'What makes up a Snowflake ID?', a: 'A millisecond timestamp, a generator identifier and a per-millisecond sequence, all in 64 bits.' },
+    { q: 'What is UUIDv7\'s advantage over UUIDv4?', a: 'It starts with a timestamp, so it is time-ordered and keeps indexes compact, without coordination.' },
+    { q: 'Why not expose auto-increment IDs in public URLs?', a: 'They allow enumerating records and reveal business volume.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'data/sharding', 'distributed-patterns/leader-election', 'toolbox/estimation']} />
+
+## Further reading
+
+- IETF, [*RFC 9562: Universally Unique IDentifiers (UUIDs)*](https://www.rfc-editor.org/rfc/rfc9562) (2024), which defines UUIDv7.
+- Twitter Engineering, *Announcing Snowflake* (2010).
+- [ULID specification](https://github.com/ulid/spec).

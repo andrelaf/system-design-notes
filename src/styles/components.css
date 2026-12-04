@@ -128,17 +128,17 @@
 }
 .sdn-formula-terms {
 	display: grid;
-	gap: 0.3rem;
+	grid-template-columns: minmax(3.5rem, max-content) 1fr;
+	gap: 0.3rem 1rem;
 	margin: 1rem 0 0;
 	padding-top: 0.85rem;
 	border-top: 1px dashed var(--sdn-border);
 }
 .sdn-formula-terms div {
-	display: grid;
-	grid-template-columns: 3.5rem 1fr;
-	gap: 0.5rem;
+	display: contents;
 }
 .sdn-formula-terms dt {
+	white-space: nowrap;
 	font-family: var(--sl-font-mono);
 	color: var(--sl-color-accent);
 }
@@ -347,3 +347,87 @@
 }
 .sdn-track--soon .sdn-track-n,
 .sdn-track--soon .sdn-track-title { color: var(--sl-color-gray-3); }
+
+/* Glossary --------------------------------------------------------------- */
+.sdn-glossary-filter {
+	display: grid;
+	gap: 0.4rem;
+	margin: 1.5rem 0 1rem;
+}
+.sdn-glossary-filter input {
+	padding: 0.6rem 0.8rem;
+	border: 1px solid var(--sl-color-gray-4);
+	border-radius: var(--sdn-radius-sm);
+	background: var(--sl-color-black);
+	color: var(--sl-color-white);
+	font: inherit;
+}
+.sdn-glossary-filter input:focus-visible {
+	outline: 2px solid var(--sl-color-accent);
+	outline-offset: 1px;
+}
+.sdn-glossary-letters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.35rem;
+	margin-bottom: 1rem;
+}
+.sdn-glossary-letters a {
+	min-width: 2rem;
+	padding: 0.2rem 0.45rem;
+	border: 1px solid var(--sdn-border);
+	border-radius: var(--sdn-radius-sm);
+	font-family: var(--sl-font-mono);
+	font-size: var(--sl-text-sm);
+	text-align: center;
+	text-decoration: none;
+	color: var(--sl-color-gray-2);
+}
+.sdn-glossary-letters a:hover {
+	border-color: var(--sl-color-accent);
+	color: var(--sl-color-accent-high);
+}
+.sdn-glossary-group h2 {
+	margin: 2rem 0 0.5rem;
+	font-family: var(--sl-font-mono);
+	font-size: var(--sl-text-xl);
+	color: var(--sl-color-accent-high);
+	scroll-margin-top: calc(var(--sl-nav-height) + 1rem);
+}
+.sdn-glossary dl {
+	margin: 0;
+	border-top: 1px solid var(--sdn-border);
+}
+.sdn-glossary-item {
+	display: grid;
+	grid-template-columns: minmax(9rem, 14rem) 1fr;
+	gap: 0.5rem 1.25rem;
+	padding: 0.75rem 0;
+	border-bottom: 1px solid var(--sdn-border);
+}
+.sdn-glossary-item[hidden],
+.sdn-glossary-group[hidden] {
+	display: none;
+}
+.sdn-glossary dt {
+	font-weight: 600;
+	color: var(--sl-color-white);
+}
+.sdn-glossary dd {
+	margin: 0;
+	line-height: 1.6;
+	color: var(--sl-color-gray-2);
+}
+.sdn-glossary dd a {
+	white-space: nowrap;
+	color: var(--sl-color-accent-high);
+}
+.sdn-glossary-empty {
+	color: var(--sl-color-gray-3);
+}
+@media (max-width: 40rem) {
+	.sdn-glossary-item {
+		grid-template-columns: 1fr;
+		gap: 0.25rem;
+	}
+}

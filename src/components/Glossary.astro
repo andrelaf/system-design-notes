@@ -1,0 +1,84 @@
+---
+/**
+ * Filterable glossary. Terms are sorted alphabetically and grouped by first letter.
+ * `see` points to a note slug such as `data/sharding`.
+ */
+import { noteHref } from './i18n';
+
+interface Term {
+	term: string;
+	def: string;
+	see?: string;
+}
+interface Props {
+	terms: Term[];
+}
+
+const lang = Astro.locals.starlightRoute?.lang ?? 'pt-BR';
+const en = lang.startsWith('en');
+const s = en
+	? { filter: 'Filter terms', placeholder: 'Type a term, e.g. quorum', empty: 'No term matches this filter.', see: 'Note' }
+	: { filter: 'Filtrar termos', placeholder: 'Digite um termo, ex.: quórum', empty: 'Nenhum termo corresponde ao filtro.', see: 'Nota' };
+
+const collator = new Intl.Collator(lang, { sensitivity: 'base' });
+const sorted = [...Astro.props.terms].sort((a, b) => collator.compare(a.term, b.term));
+const groups = new Map<string, Term[]>();
+for (const t of sorted) {
+	const letter = t.term.normalize('NFD').replace(/[̀-ͯ]/g, '')[0].toUpperCase();
+	const key = /[A-Z]/.test(letter) ? letter : '#';
+	groups.set(key, [...(groups.get(key) ?? []), t]);
+}
+---
+<div class="sdn-glossary not-content" data-glossary>
+	<label class="sdn-glossary-filter">
+		<span class="sdn-label">{s.filter}</span>
+		<input type="search" placeholder={s.placeholder} autocomplete="off" />
+	</label>
+	<nav class="sdn-glossary-letters" aria-label={s.filter}>
+		{[...groups.keys()].map((k) => <a href={`#g-${k}`}>{k}</a>)}
+	</nav>
+	{[...groups.entries()].map(([k, items]) => (
+		<section class="sdn-glossary-group" data-group>
+			<h2 id={`g-${k}`}>{k}</h2>
+			<dl>
+				{items.map((t) => (
+					<div class="sdn-glossary-item" data-text={`${t.term} ${t.def}`.toLowerCase()}>
+						<dt>{t.term}</dt>
+						<dd>
+							{t.def}
+							{t.see && (
+								<>
+									{' '}
+									<a href={noteHref(t.see, lang)}>{s.see} →</a>
+								</>
+							)}
+						</dd>
+					</div>
+				))}
+			</dl>
+		</section>
+	))}
+	<p class="sdn-glossary-empty" hidden>{s.empty}</p>
+</div>
+
+<script>
+	const fold = (v: string) => v.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+	for (const root of document.querySelectorAll<HTMLElement>('[data-glossary]')) {
+		const input = root.querySelector('input')!;
+		const items = [...root.querySelectorAll<HTMLElement>('.sdn-glossary-item')];
+		for (const item of items) item.dataset.text = fold(item.dataset.text ?? '');
+		const groups = [...root.querySelectorAll<HTMLElement>('[data-group]')];
+		const empty = root.querySelector<HTMLElement>('.sdn-glossary-empty')!;
+		input.addEventListener('input', () => {
+			const q = fold(input.value.trim());
+			for (const item of items) item.hidden = q !== '' && !item.dataset.text!.includes(q);
+			let visible = 0;
+			for (const g of groups) {
+				const any = [...g.querySelectorAll<HTMLElement>('.sdn-glossary-item')].some((i) => !i.hidden);
+				g.hidden = !any;
+				if (any) visible++;
+			}
+			empty.hidden = visible > 0;
+		});
+	}
+</script>

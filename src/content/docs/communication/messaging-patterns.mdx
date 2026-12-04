@@ -1,0 +1,97 @@
+---
+title: Competing consumers e Claim Check
+description: Dois padrões práticos de mensageria, para escalar o processamento de uma fila e para trafegar cargas grandes sem sobrecarregar o broker.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Com **competing consumers**, várias instâncias leem a mesma fila e cada mensagem é processada por apenas uma delas: a vazão cresce adicionando consumidores. Com **claim check**, uma carga grande vai para um armazenamento de objetos e a mensagem leva só a referência, mantendo o broker leve e rápido.
+</TLDR>
+
+## Competing consumers
+
+```mermaid
+flowchart LR
+    P["Produtores"] --> Q[["Fila"]]
+    Q --> C1["Consumidor 1"]
+    Q --> C2["Consumidor 2"]
+    Q --> C3["Consumidor 3"]
+```
+
+- A fila entrega cada mensagem a **um** consumidor; os demais pegam as próximas.
+- Escalar é adicionar consumidores, inclusive por autoescala baseada no **tamanho da fila** ou na **idade da mensagem mais antiga**.
+- Mensagens não confirmadas dentro do prazo (visibility timeout) voltam para a fila e são entregues a outro consumidor.
+
+Cuidados:
+
+- **Ordem** se perde entre consumidores. Se a ordem importa por entidade, particione por chave (como partições do Kafka ou grupos de mensagens FIFO).
+- **Duplicatas** acontecem quando o prazo expira antes do fim do processamento: o consumidor precisa ser idempotente.
+- **Mensagens envenenadas**, que sempre falham, devem ir para uma DLQ após algumas tentativas.
+
+## Claim Check
+
+```mermaid
+sequenceDiagram
+    participant P as Produtor
+    participant S as Armazenamento de objetos
+    participant Q as Fila
+    participant C as Consumidor
+    P->>S: PUT relatorio-123.parquet (200 MB)
+    P->>Q: { ref: "relatorio-123.parquet" }
+    Q->>C: { ref: ... }
+    C->>S: GET relatorio-123.parquet
+```
+
+Brokers têm limites de tamanho de mensagem (de 256 KB a alguns MB) e ficam lentos e caros com cargas grandes. O produtor grava o conteúdo num armazenamento de objetos e publica apenas a referência (o "tíquete"). O consumidor busca o conteúdo quando precisar.
+
+Cuidados: defina **quem apaga** o objeto (política de ciclo de vida ou o último consumidor), proteja o acesso (URL assinada com validade) e trate o caso de o objeto ainda não estar visível quando a mensagem chega.
+
+<Tradeoffs
+  pros={[
+    'Competing consumers: vazão elástica e tolerância à falha de consumidores.',
+    'Claim check: broker leve, mensagens rápidas, cargas de qualquer tamanho.',
+    'Os dois combinam bem com autoescala e processamento em lote.',
+  ]}
+  cons={[
+    'Competing consumers: perde ordem global e exige idempotência.',
+    'Claim check: duas operações e duas falhas possíveis por mensagem.',
+    'Claim check: ciclo de vida e segurança dos objetos para gerenciar.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Competing consumers: tarefas independentes em volume variável (e-mails, imagens, relatórios).',
+    'Claim check: arquivos, documentos e lotes grandes trafegando entre serviços.',
+  ]}
+  avoid={[
+    'Competing consumers quando a ordem global de todas as mensagens importa.',
+    'Claim check para cargas pequenas, em que a ida ao armazenamento só adiciona latência.',
+  ]}
+/>
+
+<Pitfall title="Visibility timeout menor que o processamento">
+Se o processamento leva 2 minutos e o prazo de visibilidade é de 30 segundos, a mensagem volta para a fila e outro consumidor começa o mesmo trabalho, repetidamente. Ajuste o prazo ao percentil alto do processamento ou estenda-o periodicamente durante o trabalho.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Como escalar o processamento de uma fila com competing consumers?', a: 'Adicionando instâncias consumidoras, idealmente por autoescala baseada no tamanho da fila ou na idade da mensagem mais antiga.' },
+    { q: 'O que se perde com competing consumers?', a: 'A ordem global de processamento. Para manter ordem por entidade, particione as mensagens por chave.' },
+    { q: 'Qual problema o claim check resolve?', a: 'Mensagens grandes demais para o broker: o conteúdo vai para um armazenamento de objetos e a mensagem leva só a referência.' },
+    { q: 'O que acontece se o visibility timeout for curto demais?', a: 'A mensagem reaparece na fila durante o processamento e é processada em duplicidade por outro consumidor.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'distributed-patterns/idempotent-consumer', 'communication/event-streaming', 'foundations/storage']} />
+
+## Para aprofundar
+
+- Microsoft, [*Competing Consumers pattern*](https://learn.microsoft.com/azure/architecture/patterns/competing-consumers) e [*Claim-Check pattern*](https://learn.microsoft.com/azure/architecture/patterns/claim-check) (Azure Architecture Center).
+- Gregor Hohpe e Bobby Woolf, *Enterprise Integration Patterns* (2003), padrões Competing Consumers e Claim Check.

@@ -9,7 +9,7 @@ const s = en
 	? { title: "Little's Law calculator", rate: 'Arrival rate (req/s)', lat: 'Average time in system (ms)', per: 'Concurrency per instance', inflight: 'Requests in flight (L)', inst: 'Instances needed', note: 'Add headroom on top: queues explode as utilization approaches 100%.' }
 	: { title: 'Calculadora da Lei de Little', rate: 'Taxa de chegada (req/s)', lat: 'Tempo médio no sistema (ms)', per: 'Concorrência por instância', inflight: 'Requisições em voo (L)', inst: 'Instâncias necessárias', note: 'Some uma folga: filas explodem quando a utilização se aproxima de 100%.' };
 ---
-<form class="sdn-calc not-content" data-locale={en ? 'en' : 'pt-BR'} onsubmit="return false">
+<form class="sdn-calc not-content" data-calc="little" data-locale={en ? 'en' : 'pt-BR'} onsubmit="return false">
 	<p class="sdn-label">{s.title}</p>
 	<div class="sdn-calc-inputs">
 		<label>{s.rate}<input name="rate" type="number" min="0" step="any" value="240" inputmode="decimal" /></label>
@@ -24,7 +24,7 @@ const s = en
 </form>
 
 <script>
-	for (const form of document.querySelectorAll<HTMLFormElement>('.sdn-calc')) {
+	for (const form of document.querySelectorAll<HTMLFormElement>('.sdn-calc[data-calc="little"]')) {
 		const fmt = new Intl.NumberFormat(form.dataset.locale, { maximumFractionDigits: 1 });
 		const num = (name: string) => Number((form.elements.namedItem(name) as HTMLInputElement).value) || 0;
 		const out = (name: string) => form.elements.namedItem(name) as HTMLOutputElement;

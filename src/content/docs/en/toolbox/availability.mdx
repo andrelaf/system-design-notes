@@ -1,0 +1,102 @@
+---
+title: Availability and the "nines"
+description: How much downtime each target allows, how serial and parallel dependencies combine, and why more nines cost so much.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Formula, AvailabilityCalculator, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Availability is the fraction of time the system serves correctly. Each extra "nine" divides the allowed downtime by ten, and the cost of reaching it usually multiplies. **Serial dependencies multiply availabilities** (the system ends up worse than its worst part); **parallel redundancy** compensates, if failures are truly independent.
+</TLDR>
+
+## The nines table
+
+| Availability | Per year | Per month (30 days) | Per week |
+|---|---|---|---|
+| 99% | 3.65 days | 7.2 h | 1.7 h |
+| 99.5% | 1.83 days | 3.6 h | 50 min |
+| 99.9% | 8.8 h | 43 min | 10 min |
+| 99.95% | 4.4 h | 22 min | 5 min |
+| 99.99% | 53 min | 4.3 min | 1 min |
+| 99.999% | 5.3 min | 26 s | 6 s |
+
+At 99.99%, a single 10-minute incident blows the month's budget. At that level, no recovery can depend on a person waking up and logging in.
+
+## Composition
+
+```mermaid
+flowchart LR
+    subgraph S["In series: all must work"]
+        direction LR
+        A["API 99.9%"] --> B["Database 99.9%"] --> C["Payments 99.9%"]
+    end
+    subgraph P["In parallel: one is enough"]
+        direction TB
+        R1["Replica 99%"]
+        R2["Replica 99%"]
+    end
+```
+
+<Formula
+  name="In series"
+  expr="A = A₁ × A₂ × … × Aₙ"
+  terms={[{ sym: 'Aᵢ', desc: 'availability of each required dependency' }]}
+/>
+
+<Formula
+  name="In parallel (independent failures)"
+  expr="A = 1 − (1 − A₁) × (1 − A₂) × … × (1 − Aₙ)"
+  terms={[{ sym: '1 − Aᵢ', desc: 'probability that replica is down' }]}
+/>
+
+Examples:
+
+- Three 99.9% dependencies in series: 0.999³ ≈ **99.7%**, about 2.2 h down per month.
+- Two 99% replicas in parallel: 1 − 0.01² = **99.99%**.
+
+## Calculator
+
+<AvailabilityCalculator />
+
+## How to earn nines
+
+- **Remove synchronous dependencies** from the critical path (queues, caching, degradation).
+- **Redundancy across failure domains**: zones, regions, vendors.
+- **Automatic detection and recovery**: MTTR dominates the math in mature systems.
+- **Safe changes**: most outages come from deploys and configuration.
+
+<Formula
+  name="Availability from failures and repairs"
+  expr="A = MTBF ÷ (MTBF + MTTR)"
+  terms={[
+    { sym: 'MTBF', desc: 'mean time between failures' },
+    { sym: 'MTTR', desc: 'mean time to recover' },
+  ]}
+/>
+
+Cutting MTTR from 1 hour to 5 minutes improves availability as much as making failures 12 times rarer, and it is usually much cheaper.
+
+<Pitfall title="Replicas that fail together">
+Two replicas in the same zone, with the same configuration and updated in the same deploy, are not independent. The parallel formula promises 99.99%, but one bad config takes both down at once. Redundancy only counts with real isolation.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'How much monthly downtime does 99.9% allow?', a: 'About 43 minutes (0.1% of 30 days).' },
+    { q: 'What is the availability of 4 dependencies at 99.9% in series?', a: '0.999⁴ ≈ 99.6%, worse than any of them alone.' },
+    { q: 'Why is reducing MTTR often more effective than raising MTBF?', a: 'Failures are inevitable, and detecting and recovering fast is cheaper than making every component more reliable.' },
+    { q: 'When does the parallel redundancy formula mislead?', a: 'When replicas share causes of failure: same zone, same configuration, same deploy or same dependency.' },
+  ]}
+/>
+
+<Related slugs={['reliability/spof-disaster-recovery', 'reliability/observability', 'reliability/cell-based-architecture', 'toolbox/estimation']} />
+
+## Further reading
+
+- Betsy Beyer et al., *Site Reliability Engineering* (Google, 2016), chapters on risk and SLOs (available online).
+- AWS, *Availability and Beyond: Understanding and Improving the Resilience of Distributed Systems* (whitepaper, 2023).

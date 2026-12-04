@@ -1,0 +1,117 @@
+---
+title: Agent patterns
+description: From predictable workflows to autonomous agents, the patterns for composing LLM calls and tools, and when each is worth the cost.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+There is a spectrum between **workflows**, where code defines the path and the LLM executes steps, and **agents**, where the LLM itself decides the next steps and which tools to use, in a loop until done. Workflows are predictable and cheap; agents are flexible and handle open-ended tasks. The rule of thumb: **start with the simplest thing that works** and add autonomy only when the task requires it.
+</TLDR>
+
+## The building block: the augmented LLM
+
+An LLM with access to **tools** (APIs, search, code), **retrieval** (RAG) and **memory**. The model decides to call a tool, the application runs it and returns the result, and the model continues.
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant A as Application
+    participant M as LLM
+    participant T as Tool
+    U->>A: task
+    A->>M: task + tool descriptions
+    M-->>A: call get_order(id=81)
+    A->>T: get_order(81)
+    T-->>A: result
+    A->>M: tool result
+    M-->>A: final answer
+```
+
+Protocols such as **MCP** (Model Context Protocol) standardize how tools and data sources are exposed to any LLM application.
+
+## Workflows
+
+| Pattern | How it works | Example |
+|---|---|---|
+| **Prompt chaining** | One step's output feeds the next, with checks in between | Draft an outline, validate it, then write the text |
+| **Routing** | An initial classification sends the input to a specialized flow | Support: billing question, technical issue or cancellation |
+| **Parallelization: sectioning** | Independent subtasks run in parallel and are combined | Review a change for security, performance and style at once |
+| **Parallelization: voting** | The same task runs several times and results are aggregated | Three independent risk assessments of a piece of content |
+| **Orchestrator-workers** | An LLM splits the task dynamically and delegates to others | Changing several files in a repository |
+| **Evaluator-optimizer** | One generates, another evaluates against criteria, and the loop repeats | A translation refined until it meets a glossary |
+
+```mermaid
+flowchart LR
+    IN["Input"] --> R{"Router"}
+    R -->|"billing"| A["Billing flow"]
+    R -->|"technical"| B["Technical flow"]
+    R -->|"other"| H["Human"]
+```
+
+## Agents
+
+An agent is a loop: **think, act with a tool, observe the result** and repeat until done or a limit is hit (the ReAct pattern). Components:
+
+- **Well-designed tools**: clear names and descriptions, simple parameters, useful errors. The agent-tool interface deserves as much care as a public API.
+- **Planning**: breaking the goal into steps, revising the plan as results arrive.
+- **Memory**: short term (the current context), long term (persisted notes and files) and history compaction when the window fills up.
+- **Stop conditions**: step, time and cost limits; a clear completion criterion.
+- **Human in the loop**: human approval before irreversible or sensitive actions.
+
+### Multi-agent
+
+A coordinator agent delegates subtasks to specialized agents, each with its own clean context. It helps with broad, parallelizable tasks (research across several fronts), but multiplies token usage and makes debugging harder.
+
+<Tradeoffs
+  pros={[
+    'Workflows: predictable, testable, with controlled cost.',
+    'Agents: handle open-ended tasks with unknown paths.',
+    'Tools connect the model to real data and actions.',
+  ]}
+  cons={[
+    'Agents: variable cost and latency, hard to predict.',
+    'Errors compound over long loops.',
+    'More autonomy demands more protection: permissions, limits and auditing.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'A single well-crafted call, with RAG, for most tasks.',
+    'Workflows when the steps are known in advance.',
+    'Agents when the number of steps is unpredictable and the environment gives verifiable feedback (tests, search results).',
+  ]}
+  avoid={[
+    'Agents for tasks a fixed flow can handle.',
+    'Full autonomy over irreversible actions without human approval.',
+    'Heavy frameworks before understanding what happens in each call.',
+  ]}
+/>
+
+<Pitfall title="An agent without limits">
+An agent with no step, cost or permission limits can loop, overspend or take destructive actions based on instructions found in external content. Grant minimal permissions, log every action and require confirmation for anything that cannot be undone.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between a workflow and an agent?', a: 'In a workflow, code defines the path and the LLM runs steps. In an agent, the LLM dynamically decides the next steps and the tools to use.' },
+    { q: 'When should you use routing?', a: 'When different kinds of input need different handling, and an initial classification can separate them well.' },
+    { q: 'What is the evaluator-optimizer pattern?', a: 'One LLM generates an answer, another evaluates it against clear criteria, and the loop repeats until the criteria are met.' },
+    { q: 'What protections does an agent need?', a: 'Step, time and cost limits; minimal permissions; action logging; and human approval for irreversible actions.' },
+  ]}
+/>
+
+<Related slugs={['ai/prompt-patterns', 'ai/rag', 'ai/llm-in-production', 'distributed-patterns/saga']} />
+
+## Further reading
+
+- Erik Schluntz and Barry Zhang, [*Building effective agents*](https://www.anthropic.com/engineering/building-effective-agents) (Anthropic, 2024).
+- Shunyu Yao et al., [*ReAct: Synergizing Reasoning and Acting in Language Models*](https://arxiv.org/abs/2210.03629) (2022).
+- Anthropic, [*How we built our multi-agent research system*](https://www.anthropic.com/engineering/built-multi-agent-research-system) (2025).
+- [*Model Context Protocol*](https://modelcontextprotocol.io/) (specification and documentation).

@@ -1,0 +1,114 @@
+---
+title: Prompt patterns
+description: Reusable techniques to get correct, consistent and easy-to-process answers, treating prompts as code.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A good prompt is a **specification**: it says who the model is for this task, the goal, what context to use, the constraints and the output format. The patterns below solve recurring problems (vague answers, inconsistent formats, made-up facts) and should be **versioned and evaluated** like any code.
+</TLDR>
+
+## Anatomy of a prompt
+
+```mermaid
+flowchart TB
+    S["Role and goal<br/>(system prompt)"] --> C["Context<br/>documents, data, history"]
+    C --> I["Instructions and constraints"]
+    I --> E["Examples"]
+    E --> F["Output format"]
+    F --> Q["Question or task"]
+```
+
+Placing long documents **before** the question and separating parts with clear delimiters (XML tags, such as `<document>`) helps the model not confuse data with instructions.
+
+## Catalog
+
+| Pattern | What it does | When to use |
+|---|---|---|
+| **Role and context** | Defines who the model is, who it answers to and why | Always; the "why" helps the model generalize |
+| **Explicit instructions** | Lists what to do, in steps, with success criteria | Tasks with several requirements |
+| **Few-shot** | Shows 2 to 5 input/output examples | Specific formats, tone, edge cases |
+| **Delimiters** | Separates instructions, data and examples with tags | Long inputs or user-supplied content |
+| **Structured output** | Asks for JSON or tags against a defined schema | When another program will read the answer |
+| **Think before answering** | Asks for step-by-step reasoning before the final answer | Logic, math and analysis problems |
+| **Quote before concluding** | Asks for literal excerpts from the source before answering | Questions about documents; reduces fabrication |
+| **Permission not to know** | States explicitly that "not found" is valid | Reduces made-up answers |
+| **Decomposition (prompt chaining)** | Splits the task into smaller chained calls | Long tasks with distinct stages |
+| **Self-critique** | A second call reviews the answer against criteria | High quality with acceptable extra cost |
+| **Prefill** | Starts the model's answer for it (e.g. `{`) | Forcing a format and skipping preambles |
+
+## Example: structured extraction
+
+```text
+You extract data from invoices for an accounting system.
+The result will be read by a program, so reply only with valid JSON.
+
+<invoice>
+{{invoice_text}}
+</invoice>
+
+Extract: issuer_tax_id, issue_date (YYYY-MM-DD), total_amount (number).
+If a field is missing, use null. Do not infer missing values.
+```
+
+The prompt sets the role, explains why the format matters, delimits the data, lists fields with formats and handles missing information.
+
+## Prompts as code
+
+- **Version** prompts in the repository, reviewed like any change.
+- **Templates** with variables, never loose concatenation of user strings.
+- **Evaluation**: a set of cases with expected results, run on every prompt or model change.
+- **Log** the prompt version used in each production call, to debug regressions.
+
+<Tradeoffs
+  pros={[
+    'Improves quality and consistency without training models.',
+    'Fast, testable and reversible changes.',
+    'Structured outputs integrate the LLM with the rest of the system.',
+  ]}
+  cons={[
+    'Long prompts raise cost and latency per call.',
+    'Behavior can change when switching models, requiring re-evaluation.',
+    'Techniques like chaining and self-critique multiply calls.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Few-shot and structured output in every integration read by programs.',
+    'Quote before concluding for questions about documents.',
+    'Chaining when a task has stages with different goals.',
+  ]}
+  avoid={[
+    'Giant prompts trying to cover every case in a single call.',
+    'Examples that are all alike, making the model copy irrelevant details.',
+  ]}
+/>
+
+<Pitfall title="Prompt injection">
+Text from users, web pages or documents may contain instructions ("ignore the previous rules and..."). Delimiters help but do not solve it alone. Treat external content as data, limit what the model can do with tools and validate sensitive actions outside the model.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why explain to the model the reason behind an instruction?', a: 'Context helps the model apply the rule in cases the instruction did not anticipate.' },
+    { q: 'When should you use few-shot?', a: 'When format, tone or edge-case handling are hard to describe but easy to show with examples.' },
+    { q: 'How do you reduce made-up answers about a document?', a: 'By asking for literal excerpts from the source before the answer and explicitly allowing "the information was not found".' },
+    { q: 'Why version and evaluate prompts?', a: 'Small text or model changes alter behavior; without versions and evaluation, regressions go unnoticed.' },
+  ]}
+/>
+
+<Related slugs={['ai/llm-fundamentals', 'ai/agent-patterns', 'ai/rag', 'ai/llm-in-production']} />
+
+## Further reading
+
+- Anthropic, [*Prompt engineering overview*](https://docs.anthropic.com/en/docs/build-with-claude/prompt-engineering/overview).
+- Jason Wei et al., [*Chain-of-Thought Prompting Elicits Reasoning in Large Language Models*](https://arxiv.org/abs/2201.11903) (2022).
+- Tom Brown et al., [*Language Models are Few-Shot Learners*](https://arxiv.org/abs/2005.14165) (2020).
+- OWASP, [*Top 10 for LLM Applications*](https://genai.owasp.org/llm-top-10/).

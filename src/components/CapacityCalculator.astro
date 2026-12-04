@@ -1,0 +1,91 @@
+---
+/**
+ * Back-of-the-envelope capacity estimate: traffic and storage from user numbers.
+ */
+const lang = Astro.locals.starlightRoute?.lang ?? 'pt-BR';
+const en = lang.startsWith('en');
+const s = en
+	? {
+			title: 'Capacity estimate',
+			dau: 'Daily active users',
+			actions: 'Requests per user per day',
+			peak: 'Peak factor (peak ÷ average)',
+			writes: 'Share of writes (%)',
+			size: 'Size per write (KB)',
+			years: 'Retention (years)',
+			repl: 'Replication factor',
+			avg: 'Average req/s',
+			peakOut: 'Peak req/s',
+			wps: 'Writes/s (average)',
+			day: 'New data per day',
+			total: 'Total storage (with replicas)',
+			note: 'Orders of magnitude, not promises. Round generously and state your assumptions.',
+		}
+	: {
+			title: 'Estimativa de capacidade',
+			dau: 'Usuários ativos por dia',
+			actions: 'Requisições por usuário por dia',
+			peak: 'Fator de pico (pico ÷ média)',
+			writes: 'Fração de escritas (%)',
+			size: 'Tamanho por escrita (KB)',
+			years: 'Retenção (anos)',
+			repl: 'Fator de replicação',
+			avg: 'Req/s média',
+			peakOut: 'Req/s no pico',
+			wps: 'Escritas/s (média)',
+			day: 'Dados novos por dia',
+			total: 'Armazenamento total (com réplicas)',
+			note: 'Ordens de grandeza, não promessas. Arredonde com folga e declare suas premissas.',
+		};
+---
+<form class="sdn-calc not-content" data-calc="capacity" data-locale={en ? 'en' : 'pt-BR'} onsubmit="return false">
+	<p class="sdn-label">{s.title}</p>
+	<div class="sdn-calc-inputs">
+		<label>{s.dau}<input name="dau" type="number" min="0" step="any" value="2000000" inputmode="numeric" /></label>
+		<label>{s.actions}<input name="actions" type="number" min="0" step="any" value="30" inputmode="decimal" /></label>
+		<label>{s.peak}<input name="peak" type="number" min="1" step="any" value="3" inputmode="decimal" /></label>
+		<label>{s.writes}<input name="writes" type="number" min="0" max="100" step="any" value="10" inputmode="decimal" /></label>
+		<label>{s.size}<input name="size" type="number" min="0" step="any" value="2" inputmode="decimal" /></label>
+		<label>{s.years}<input name="years" type="number" min="0" step="any" value="3" inputmode="decimal" /></label>
+		<label>{s.repl}<input name="repl" type="number" min="1" step="1" value="3" inputmode="numeric" /></label>
+	</div>
+	<div class="sdn-calc-out" aria-live="polite">
+		<div><span>{s.avg}</span><output name="avg">-</output></div>
+		<div><span>{s.peakOut}</span><output name="peakOut">-</output></div>
+		<div><span>{s.wps}</span><output name="wps">-</output></div>
+		<div><span>{s.day}</span><output name="day">-</output></div>
+		<div><span>{s.total}</span><output name="total">-</output></div>
+	</div>
+	<p class="sdn-calc-note">{s.note}</p>
+</form>
+
+<script>
+	const UNITS = ['KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
+	for (const form of document.querySelectorAll<HTMLFormElement>('.sdn-calc[data-calc="capacity"]')) {
+		const locale = form.dataset.locale;
+		const fmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+		const num = (name: string) => Number((form.elements.namedItem(name) as HTMLInputElement).value) || 0;
+		const out = (name: string) => form.elements.namedItem(name) as HTMLOutputElement;
+		const bytes = (kb: number) => {
+			let i = 0;
+			while (kb >= 1000 && i < UNITS.length - 1) {
+				kb /= 1000;
+				i++;
+			}
+			return `${fmt.format(kb)} ${UNITS[i]}`;
+		};
+		const update = () => {
+			const perDay = num('dau') * num('actions');
+			const avg = perDay / 86400;
+			const writesPerDay = perDay * (num('writes') / 100);
+			const kbPerDay = writesPerDay * num('size');
+			out('avg').value = fmt.format(avg);
+			out('peakOut').value = fmt.format(avg * Math.max(1, num('peak')));
+			out('wps').value = fmt.format(writesPerDay / 86400);
+			out('day').value = bytes(kbPerDay);
+			out('total').value = bytes(kbPerDay * 365 * num('years') * Math.max(1, num('repl')));
+		};
+		form.addEventListener('input', update);
+		update();
+	}
+</script>

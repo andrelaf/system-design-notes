@@ -23,6 +23,7 @@ const TRACKS = [
 	{ dir: 'performance', pt: 'Performance e capacidade', en: 'Performance & capacity' },
 	{ dir: 'delivery', pt: 'Entrega', en: 'Delivery' },
 	{ dir: 'craft', pt: 'Engenharia e cultura', en: 'Engineering craft' },
+	{ dir: 'ai', pt: 'IA e LLMs', en: 'AI & LLMs' },
 	{ dir: 'toolbox', pt: 'Ferramentas', en: 'Toolbox' },
 ];
 

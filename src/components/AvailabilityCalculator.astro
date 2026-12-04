@@ -1,0 +1,75 @@
+---
+/**
+ * Composite availability: N components in series, each with R independent replicas.
+ */
+const lang = Astro.locals.starlightRoute?.lang ?? 'pt-BR';
+const en = lang.startsWith('en');
+const s = en
+	? {
+			title: 'Composite availability',
+			each: 'Availability of one instance (%)',
+			serial: 'Components in series (all required)',
+			replicas: 'Independent replicas per component',
+			comp: 'Availability per component',
+			total: 'System availability',
+			month: 'Downtime per month',
+			year: 'Downtime per year',
+			note: 'Assumes independent failures. Shared dependencies (same zone, same deploy, same config) break that assumption.',
+		}
+	: {
+			title: 'Disponibilidade composta',
+			each: 'Disponibilidade de uma instância (%)',
+			serial: 'Componentes em série (todos necessários)',
+			replicas: 'Réplicas independentes por componente',
+			comp: 'Disponibilidade por componente',
+			total: 'Disponibilidade do sistema',
+			month: 'Indisponibilidade por mês',
+			year: 'Indisponibilidade por ano',
+			note: 'Supõe falhas independentes. Dependências compartilhadas (mesma zona, mesmo deploy, mesma configuração) quebram essa premissa.',
+		};
+---
+<form class="sdn-calc not-content" data-calc="availability" data-locale={en ? 'en' : 'pt-BR'} onsubmit="return false">
+	<p class="sdn-label">{s.title}</p>
+	<div class="sdn-calc-inputs">
+		<label>{s.each}<input name="each" type="number" min="0" max="100" step="any" value="99.5" inputmode="decimal" /></label>
+		<label>{s.serial}<input name="serial" type="number" min="1" step="1" value="4" inputmode="numeric" /></label>
+		<label>{s.replicas}<input name="replicas" type="number" min="1" step="1" value="2" inputmode="numeric" /></label>
+	</div>
+	<div class="sdn-calc-out" aria-live="polite">
+		<div><span>{s.comp}</span><output name="comp">-</output></div>
+		<div><span>{s.total}</span><output name="total">-</output></div>
+		<div><span>{s.month}</span><output name="month">-</output></div>
+		<div><span>{s.year}</span><output name="year">-</output></div>
+	</div>
+	<p class="sdn-calc-note">{s.note}</p>
+</form>
+
+<script>
+	for (const form of document.querySelectorAll<HTMLFormElement>('.sdn-calc[data-calc="availability"]')) {
+		const locale = form.dataset.locale;
+		const pct = new Intl.NumberFormat(locale, { maximumFractionDigits: 4 });
+		const n1 = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+		const num = (name: string) => Number((form.elements.namedItem(name) as HTMLInputElement).value) || 0;
+		const out = (name: string) => form.elements.namedItem(name) as HTMLOutputElement;
+		const duration = (minutes: number) => {
+			if (minutes < 1) return `${n1.format(minutes * 60)} s`;
+			if (minutes < 120) return `${n1.format(minutes)} min`;
+			if (minutes < 60 * 48) return `${n1.format(minutes / 60)} h`;
+			return `${n1.format(minutes / 1440)} d`;
+		};
+		const update = () => {
+			const a = Math.min(100, Math.max(0, num('each'))) / 100;
+			const r = Math.max(1, Math.round(num('replicas')));
+			const n = Math.max(1, Math.round(num('serial')));
+			const comp = 1 - Math.pow(1 - a, r);
+			const total = Math.pow(comp, n);
+			const down = 1 - total;
+			out('comp').value = `${pct.format(comp * 100)}%`;
+			out('total').value = `${pct.format(total * 100)}%`;
+			out('month').value = duration(down * 30 * 1440);
+			out('year').value = duration(down * 365 * 1440);
+		};
+		form.addEventListener('input', update);
+		update();
+	}
+</script>

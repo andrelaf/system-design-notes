@@ -1,0 +1,97 @@
+---
+title: Competing consumers and Claim Check
+description: Two practical messaging patterns, for scaling the processing of a queue and for moving large payloads without overloading the broker.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+With **competing consumers**, several instances read the same queue and each message is processed by only one of them: throughput grows by adding consumers. With **claim check**, a large payload goes to object storage and the message carries only the reference, keeping the broker light and fast.
+</TLDR>
+
+## Competing consumers
+
+```mermaid
+flowchart LR
+    P["Producers"] --> Q[["Queue"]]
+    Q --> C1["Consumer 1"]
+    Q --> C2["Consumer 2"]
+    Q --> C3["Consumer 3"]
+```
+
+- The queue delivers each message to **one** consumer; the others take the next ones.
+- Scaling means adding consumers, including autoscaling on **queue depth** or the **age of the oldest message**.
+- Messages not acknowledged in time (visibility timeout) return to the queue and go to another consumer.
+
+Watch out for:
+
+- **Ordering** is lost across consumers. If order matters per entity, partition by key (like Kafka partitions or FIFO message groups).
+- **Duplicates** happen when the timeout expires before processing ends: the consumer must be idempotent.
+- **Poison messages**, which always fail, should go to a DLQ after a few attempts.
+
+## Claim Check
+
+```mermaid
+sequenceDiagram
+    participant P as Producer
+    participant S as Object storage
+    participant Q as Queue
+    participant C as Consumer
+    P->>S: PUT report-123.parquet (200 MB)
+    P->>Q: { ref: "report-123.parquet" }
+    Q->>C: { ref: ... }
+    C->>S: GET report-123.parquet
+```
+
+Brokers have message size limits (from 256 KB to a few MB) and get slow and expensive with large payloads. The producer stores the content in object storage and publishes only the reference (the "claim ticket"). The consumer fetches the content when it needs it.
+
+Watch out for: decide **who deletes** the object (lifecycle policy or the last consumer), protect access (signed URL with expiry) and handle the case where the object is not yet visible when the message arrives.
+
+<Tradeoffs
+  pros={[
+    'Competing consumers: elastic throughput and tolerance to consumer failures.',
+    'Claim check: a light broker, fast messages, payloads of any size.',
+    'Both combine well with autoscaling and batch processing.',
+  ]}
+  cons={[
+    'Competing consumers: loses global ordering and requires idempotency.',
+    'Claim check: two operations and two possible failures per message.',
+    'Claim check: object lifecycle and security to manage.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Competing consumers: independent tasks at variable volume (emails, images, reports).',
+    'Claim check: files, documents and large batches moving between services.',
+  ]}
+  avoid={[
+    'Competing consumers when global ordering of all messages matters.',
+    'Claim check for small payloads, where the trip to storage only adds latency.',
+  ]}
+/>
+
+<Pitfall title="A visibility timeout shorter than processing">
+If processing takes 2 minutes and the visibility timeout is 30 seconds, the message returns to the queue and another consumer starts the same work, over and over. Set the timeout to the high percentile of processing time or extend it periodically while working.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'How do you scale queue processing with competing consumers?', a: 'By adding consumer instances, ideally autoscaling on queue depth or the age of the oldest message.' },
+    { q: 'What do you lose with competing consumers?', a: 'Global processing order. To keep per-entity order, partition messages by key.' },
+    { q: 'What problem does claim check solve?', a: 'Messages too large for the broker: the content goes to object storage and the message carries only the reference.' },
+    { q: 'What happens if the visibility timeout is too short?', a: 'The message reappears in the queue during processing and gets processed twice by another consumer.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'distributed-patterns/idempotent-consumer', 'communication/event-streaming', 'foundations/storage']} />
+
+## Further reading
+
+- Microsoft, [*Competing Consumers pattern*](https://learn.microsoft.com/azure/architecture/patterns/competing-consumers) and [*Claim-Check pattern*](https://learn.microsoft.com/azure/architecture/patterns/claim-check) (Azure Architecture Center).
+- Gregor Hohpe and Bobby Woolf, *Enterprise Integration Patterns* (2003), Competing Consumers and Claim Check patterns.

@@ -1,0 +1,91 @@
+---
+title: Geração de IDs únicos
+description: Autoincremento, UUID, UUIDv7, ULID e IDs no estilo Snowflake, comparados por unicidade, ordenação e impacto no banco.
+level: intermediate
+sidebar:
+  order: 9
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Num banco único, um autoincremento resolve. Com vários nós, regiões ou clientes offline, IDs precisam ser gerados **sem coordenação** e continuar **únicos**. A escolha também afeta o desempenho: IDs **ordenados pelo tempo** mantêm os índices B-tree compactos, e IDs aleatórios espalham escritas por todo o índice.
+</TLDR>
+
+## Comparação
+
+| Estratégia | Tamanho | Ordenado pelo tempo | Coordenação | Observações |
+|---|---|---|---|---|
+| **Autoincremento** | 64 bits | Sim | Banco central | Simples; vaza volume de negócio; gargalo com sharding |
+| **Faixas pré-alocadas** | 64 bits | Aproximadamente | Ocasional | Cada nó pega um bloco de 1.000 IDs por vez |
+| **UUIDv4** | 128 bits | Não | Nenhuma | Aleatório; fragmenta índices B-tree |
+| **UUIDv7** | 128 bits | Sim (ms) | Nenhuma | Padronizado na RFC 9562; prefixo de tempo + aleatório |
+| **ULID** | 128 bits | Sim (ms) | Nenhuma | Texto base32 de 26 caracteres, ordenável |
+| **Snowflake** | 64 bits | Sim (ms) | ID de máquina único | Cabe num `BIGINT`; depende de relógio e de IDs de nó |
+
+## Snowflake
+
+```mermaid
+flowchart LR
+    A["1 bit<br/>sinal"] --- B["41 bits<br/>milissegundos desde uma época"] --- C["10 bits<br/>ID do nó"] --- D["12 bits<br/>sequência"]
+```
+
+- 41 bits de milissegundos dão cerca de 69 anos a partir da época escolhida.
+- 10 bits identificam até 1.024 geradores.
+- 12 bits permitem 4.096 IDs por milissegundo por gerador.
+
+O ponto delicado é a **atribuição de IDs de nó** (via configuração, coordenador ou lease) e o **relógio voltando no tempo** (por ajuste de NTP): o gerador precisa esperar ou recusar até o relógio passar do último valor usado.
+
+## Por que a ordenação importa
+
+Índices B-tree guardam chaves em ordem. IDs crescentes sempre entram no final do índice, com páginas cheias e quentes em cache. IDs aleatórios caem em páginas aleatórias, causando divisões de página, mais I/O e índices maiores. Em tabelas grandes, trocar UUIDv4 por UUIDv7 costuma reduzir bastante o custo de escrita.
+
+Em bancos particionados por intervalo, o efeito se inverte: IDs crescentes concentram todas as escritas na última partição. Nesses casos, prefira particionar por hash ou por outra chave.
+
+<Tradeoffs
+  pros={[
+    'Geração local, sem ida ao banco, em qualquer nó ou cliente.',
+    'IDs ordenados pelo tempo ajudam índices e paginação.',
+    'IDs opacos não revelam volume de negócio.',
+  ]}
+  cons={[
+    '128 bits ocupam o dobro de um BIGINT em cada índice e chave estrangeira.',
+    'Snowflake depende de relógios e de IDs de nó bem administrados.',
+    'IDs com tempo embutido revelam quando o registro foi criado.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'UUIDv7 ou ULID como padrão moderno para chaves primárias distribuídas.',
+    'Snowflake quando o ID precisa caber em 64 bits.',
+    'Autoincremento num banco único, para IDs internos não expostos.',
+  ]}
+  avoid={[
+    'UUIDv4 como chave primária de tabelas grandes com muitas escritas.',
+    'Autoincremento exposto em URLs públicas (permite enumerar registros).',
+  ]}
+/>
+
+<Pitfall title="Relógio que anda para trás">
+Ajustes de NTP ou migração de VM podem fazer o relógio voltar alguns milissegundos. Um gerador baseado em tempo que não trata isso pode emitir IDs repetidos. Guarde o último timestamp usado e nunca gere um ID com valor menor.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que UUIDv4 prejudica índices B-tree?', a: 'Porque valores aleatórios entram em posições aleatórias do índice, causando divisões de página, mais I/O e pior uso de cache.' },
+    { q: 'Como é composto um ID Snowflake?', a: 'Timestamp em milissegundos, identificador do gerador e uma sequência por milissegundo, tudo em 64 bits.' },
+    { q: 'Qual a vantagem do UUIDv7 sobre o UUIDv4?', a: 'Começa com um timestamp, então é ordenado pelo tempo e mantém índices compactos, sem exigir coordenação.' },
+    { q: 'Por que não expor autoincrementos em URLs públicas?', a: 'Permitem enumerar registros e revelam o volume do negócio.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'data/sharding', 'distributed-patterns/leader-election', 'toolbox/estimation']} />
+
+## Para aprofundar
+
+- IETF, [*RFC 9562: Universally Unique IDentifiers (UUIDs)*](https://www.rfc-editor.org/rfc/rfc9562) (2024), que define o UUIDv7.
+- Twitter Engineering, *Announcing Snowflake* (2010).
+- [Especificação do ULID](https://github.com/ulid/spec).

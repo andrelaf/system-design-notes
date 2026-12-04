@@ -1,0 +1,112 @@
+---
+title: LLMs for system designers
+description: Tokens, context windows, sampling, latency and cost, the concepts that reshape the architecture of any system calling a language model.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+For a system designer, an LLM is a **slow, expensive, probabilistic dependency with limited memory**. The unit of everything is the **token**: it sets cost, latency and how much fits in the **context window**. The model keeps no state between calls; everything it "knows" about the conversation must be sent again. Designing well means treating these properties as constraints, just like network latency or a database's limits.
+</TLDR>
+
+## Core concepts
+
+| Concept | What it is | Why it matters for design |
+|---|---|---|
+| **Token** | A piece of text (on average, ¾ of an English word) | Cost and latency are billed and measured per token |
+| **Context window** | The maximum input plus output tokens per call | Limits history, documents and tools per call |
+| **Stateless** | Each call is independent | History and memory are the application's job |
+| **Sampling** | The next token is drawn among likely ones; temperature controls randomness | Answers vary; tests must account for it |
+| **Prefill and decode** | Reading input is parallel and fast; generating output is sequential, token by token | Long outputs cost more time than long inputs |
+| **Knowledge cutoff** | The model only knows what it saw in training | Current or private data comes through context (RAG, tools) |
+
+## The flow of a call
+
+```mermaid
+sequenceDiagram
+    participant A as Application
+    participant M as Model
+    A->>M: system prompt + history + documents + question
+    Note over M: prefill: reads the whole input
+    M-->>A: first token (TTFT)
+    M-->>A: following tokens, streamed
+    M-->>A: end (reason: complete, limit, tool)
+```
+
+## Latency and cost
+
+<Formula
+  name="Approximate latency of a call"
+  expr="latency ≈ TTFT + output tokens ÷ generation speed"
+  terms={[
+    { sym: 'TTFT', desc: 'time to first token; grows with input size' },
+    { sym: 'speed', desc: 'tokens generated per second, varying with model and load' },
+  ]}
+/>
+
+Practical consequences:
+
+- **Streaming** greatly improves perceived speed: users start reading after the TTFT.
+- **Short output** is the biggest latency lever. Ask for concise formats.
+- **Smaller models** are faster and cheaper; use the largest only where quality demands it.
+- **Prompt caching** (a prefix repeated across calls) cuts cost and TTFT for long, stable inputs.
+- Cost per call = input tokens × input price + output tokens × output price. Output tokens usually cost several times more.
+
+## Non-determinism
+
+The same input can produce different outputs. Instead of expecting exact equality:
+
+- Validate **structure** (JSON against a schema) and **properties** (has the field, respects the limit).
+- Measure quality with **evaluation sets** and rates, not a single test case.
+- Low temperature reduces variation but does not eliminate it.
+
+<Tradeoffs
+  pros={[
+    'Solves language tasks that used to require brittle rules or people.',
+    'One interface to classify, extract, summarize, generate and reason.',
+    'Capability improves with each model generation without changing the application.',
+  ]}
+  cons={[
+    'Seconds of latency and variable cost per call.',
+    'Probabilistic outputs that can be confidently wrong.',
+    'Context and rate limits to manage like any scarce resource.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Tasks with natural-language input and tolerance for small variations.',
+    'Extraction and classification over unstructured text.',
+    'Assistants and automations with validation and oversight.',
+  ]}
+  avoid={[
+    'Exact calculations, deterministic rules or queries a database can answer.',
+    'Paths with a millisecond latency budget.',
+  ]}
+/>
+
+<Pitfall title="Treating the LLM as a fast, pure function">
+Calling a model inside a synchronous loop, with no timeout, no backoff and no concurrency cap, brings the application down at the first spike or rate limit. Apply the same resilience patterns as any slow external dependency.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What weighs most on the latency of an LLM call?', a: 'The number of output tokens, because generation is sequential. Input mainly affects time to first token.' },
+    { q: 'Why are LLMs called "stateless"?', a: 'Each call is independent: the application must resend the conversation history every time.' },
+    { q: 'How do you test a system with non-deterministic outputs?', a: 'By validating output structure and properties and measuring quality on evaluation sets, as pass rates.' },
+    { q: 'What is prompt caching?', a: 'Reusing the processing of an input prefix repeated across calls, cutting cost and time to first token.' },
+  ]}
+/>
+
+<Related slugs={['ai/prompt-patterns', 'ai/rag', 'ai/llm-in-production', 'reliability/resilience-patterns']} />
+
+## Further reading
+
+- Ashish Vaswani et al., [*Attention Is All You Need*](https://arxiv.org/abs/1706.03762) (2017).
+- Anthropic, [*API documentation and model guides*](https://docs.anthropic.com/).
+- Chip Huyen, *AI Engineering* (O'Reilly, 2025).

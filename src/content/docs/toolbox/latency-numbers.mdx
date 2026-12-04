@@ -1,0 +1,84 @@
+---
+title: Números de latência
+description: Ordens de grandeza de memória, disco, rede e serviços comuns, para estimar onde o tempo de uma requisição vai.
+level: fundamental
+sidebar:
+  order: 3
+---
+
+import { TLDR, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Não é preciso decorar valores exatos, e sim **a distância entre as camadas**: memória é cerca de mil vezes mais rápida que um SSD, que é muito mais rápido que uma viagem de ida e volta entre continentes. Com isso em mente, fica fácil ver qual etapa domina uma requisição e onde vale otimizar.
+</TLDR>
+
+## Referência rápida
+
+Valores aproximados para hardware atual; servem como ordem de grandeza.
+
+| Operação | Tempo aproximado | Em escala humana (1 ns = 1 s) |
+|---|---|---|
+| Acesso ao cache L1 | 1 ns | 1 segundo |
+| Acesso ao cache L2 | 4 ns | 4 segundos |
+| Desvio de branch mal previsto | 5 ns | 5 segundos |
+| Lock/unlock de mutex sem disputa | 20 ns | 20 segundos |
+| Acesso à memória principal | 100 ns | quase 2 minutos |
+| Comprimir 1 KB | 1 µs | 17 minutos |
+| Ler 1 MB sequencial da memória | 10 a 50 µs | algumas horas |
+| Leitura aleatória em SSD NVMe | 20 a 100 µs | um dia |
+| Ida e volta na mesma zona de nuvem | 100 a 500 µs | alguns dias |
+| Ler 1 MB sequencial de SSD | 0,2 a 1 ms | uma semana |
+| Consulta simples a Redis na mesma zona | 0,2 a 1 ms | uma semana |
+| Escrita em disco de rede na nuvem (com fsync) | 1 a 3 ms | um mês |
+| Ida e volta entre zonas da mesma região | 1 a 2 ms | três semanas |
+| Busca (seek) em HDD | 5 a 10 ms | quatro meses |
+| Consulta indexada simples a um banco relacional | 1 a 10 ms | até quatro meses |
+| Ida e volta São Paulo ↔ Virgínia (EUA) | 110 a 130 ms | quatro anos |
+| Ida e volta São Paulo ↔ Europa | 180 a 220 ms | seis anos |
+| Nova conexão TLS intercontinental | 300 a 500 ms | mais de dez anos |
+
+## O que tirar da tabela
+
+- **Rede entre regiões domina tudo.** Uma chamada intercontinental custa mais que milhares de consultas locais a cache. Evite conversas síncronas entre regiões.
+- **Memória contra disco**: dados quentes em memória (cache, buffer pool) mudam a latência em ordens de grandeza.
+- **Sequencial contra aleatório**: discos, inclusive SSDs, leem muito melhor em sequência. Por isso logs, LSM-trees e Kafka escrevem em append.
+- **Conexões novas são caras**: reaproveite conexões e use pools.
+- **Chamadas em cadeia somam**: cinco serviços com 20 ms cada em série dão 100 ms, antes de contar a cauda.
+
+## Orçamento de latência
+
+Divida a meta de latência entre as etapas, como num orçamento financeiro:
+
+```mermaid
+flowchart LR
+    U["Meta: 200 ms no p99"] --> N["Rede do cliente<br/>80 ms"]
+    U --> G["Borda e gateway<br/>10 ms"]
+    U --> S["Serviço<br/>30 ms"]
+    U --> D["Banco e cache<br/>40 ms"]
+    U --> F["Folga<br/>40 ms"]
+```
+
+Se uma etapa estoura o orçamento, a discussão sobre onde otimizar fica objetiva.
+
+<Pitfall title="Média esconde a cauda">
+Um serviço com média de 10 ms pode ter p99 de 500 ms. Quando uma requisição faz chamadas a 50 serviços, a chance de pelo menos uma cair na cauda é alta. Projete e meça pelos percentis altos.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Quantas vezes, aproximadamente, a memória é mais rápida que uma leitura aleatória em SSD?', a: 'Cerca de mil vezes: 100 ns contra dezenas a centenas de microssegundos.' },
+    { q: 'Por que evitar chamadas síncronas entre regiões?', a: 'Porque cada ida e volta custa de 100 a 200 ms, mais que quase qualquer processamento local, e o custo se multiplica em cadeia.' },
+    { q: 'Por que sistemas como Kafka escrevem em append?', a: 'Porque escrita sequencial é muito mais rápida que escrita aleatória, em HDD e também em SSD.' },
+    { q: 'O que é um orçamento de latência?', a: 'Dividir a meta de latência total entre as etapas da requisição, para saber quanto cada uma pode gastar e onde otimizar.' },
+  ]}
+/>
+
+<Related slugs={['foundations/networking', 'foundations/storage', 'data/caching', 'toolbox/estimation']} />
+
+## Para aprofundar
+
+- Jeff Dean, *Numbers Everyone Should Know* (palestras do Google, a partir de 2009).
+- Jeffrey Dean e Luiz André Barroso, *The Tail at Scale* (Communications of the ACM, 2013).
+- Colin Scott, *Latency Numbers Every Programmer Should Know*, versão interativa por ano.

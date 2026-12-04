@@ -1,0 +1,78 @@
+---
+title: Roteiro para problemas de design
+description: Um passo a passo para conduzir uma discussão de System Design, em entrevistas ou em revisões reais de arquitetura.
+level: fundamental
+sidebar:
+  order: 4
+---
+
+import { TLDR, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um bom design começa por **entender o problema**, não por desenhar caixas. O roteiro abaixo funciona em entrevistas de 45 minutos e em documentos de arquitetura: requisitos, números, interface, desenho de alto nível, aprofundamento nos pontos difíceis e, por fim, riscos e evolução. Em cada etapa, **declare as premissas e os trade-offs em voz alta.**
+</TLDR>
+
+## Os seis passos
+
+```mermaid
+flowchart LR
+    R["1. Requisitos"] --> E["2. Estimativas"] --> A["3. API e dados"] --> H["4. Alto nível"] --> D["5. Aprofundar"] --> W["6. Riscos e evolução"]
+```
+
+| Passo | Perguntas | Tempo em entrevista |
+|---|---|---|
+| **1. Requisitos** | Quem usa? Quais as 3 funções essenciais? O que fica fora? Requisitos não funcionais: latência, disponibilidade, consistência, conformidade | 5 min |
+| **2. Estimativas** | Usuários, req/s média e de pico, proporção leitura/escrita, volume de dados | 5 min |
+| **3. API e dados** | Quais endpoints ou eventos? Quais entidades e como são acessadas? | 5 min |
+| **4. Alto nível** | Clientes, borda, serviços, armazenamento, filas, caches. O caminho de uma leitura e de uma escrita | 10 min |
+| **5. Aprofundar** | O ponto mais difícil: o gargalo, a parte que precisa de consistência, o caso de pico | 15 min |
+| **6. Riscos e evolução** | Pontos únicos de falha, observabilidade, o que muda com 10x de escala | 5 min |
+
+## Requisitos não funcionais que mudam o desenho
+
+| Requisito | Pergunta a fazer | Efeito típico |
+|---|---|---|
+| Consistência | O usuário pode ver dado antigo por alguns segundos? | Define réplicas, cache e sincronia |
+| Latência | Qual o p99 aceitável? | Cache, proximidade geográfica, trabalho assíncrono |
+| Disponibilidade | Quanto tempo fora é tolerável? | Redundância, multi-zona, multi-região |
+| Durabilidade | Perder um registro é aceitável? | Replicação síncrona, backups |
+| Escala | Qual o crescimento esperado? | Particionamento desde já ou depois |
+| Custo | Há limite de orçamento? | Simplicidade, serverless, tiers de armazenamento |
+
+## Pontos que costumam ser o "aprofundar"
+
+- **Gargalo de escrita**: particionamento, filas, agregação em lote.
+- **Leitura muito quente**: cache em camadas, CDN, réplicas.
+- **Consistência entre serviços**: saga, outbox, idempotência.
+- **Contadores e rankings**: agregação aproximada, sharding de contadores.
+- **Tempo real**: WebSockets, pub/sub, fan-out na escrita ou na leitura.
+- **Unicidade global**: geração de IDs, chaves de idempotência.
+
+## Como comunicar
+
+- Desenhe o **fluxo de uma requisição** de ponta a ponta antes de detalhar componentes.
+- Para cada escolha, diga **o que ganha e o que paga**.
+- Prefira o simples e diga quando trocaria por algo mais complexo ("com 10x de escrita, eu particionaria por cliente").
+- Feche com riscos conhecidos; ninguém espera um desenho sem falhas.
+
+<Pitfall title="Começar pela tecnologia">
+Responder "Kafka, Kubernetes e Cassandra" antes de saber o volume e os requisitos de consistência mostra repertório, não raciocínio. Ferramentas aparecem como consequência dos requisitos, nunca como ponto de partida.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual o primeiro passo de qualquer problema de design?', a: 'Esclarecer requisitos funcionais e não funcionais e definir o que fica fora do escopo.' },
+    { q: 'Por que fazer estimativas antes de desenhar?', a: 'Porque a ordem de grandeza decide a arquitetura: um banco único ou sharding, cache ou não, síncrono ou assíncrono.' },
+    { q: 'O que mostrar no desenho de alto nível?', a: 'Os componentes principais e o caminho completo de uma leitura e de uma escrita.' },
+    { q: 'Como encerrar uma discussão de design?', a: 'Apontando riscos, pontos únicos de falha, observabilidade e como o desenho evolui com mais escala.' },
+  ]}
+/>
+
+<Related slugs={['toolbox/estimation', 'toolbox/latency-numbers', 'toolbox/availability', 'architecture/monolith-microservices']} />
+
+## Para aprofundar
+
+- Martin Kleppmann, *Designing Data-Intensive Applications* (2017; 2ª ed., 2025).
+- Michael Nygard, *Documenting Architecture Decisions* (2011), sobre ADRs.

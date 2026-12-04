@@ -1,0 +1,101 @@
+---
+title: Hedged requests and tail latency
+description: Techniques to cut p99 when a request depends on many calls, including controlled duplicate requests.
+level: advanced
+sidebar:
+  order: 6
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+When a request depends on dozens of parallel calls, the **slowest one** sets the response time, and each server's tail becomes the user's everyday experience. **Hedged requests** send a second copy of a call if the first passes the 95th percentile, and use whichever answers first. With about 5% extra load, p99 can drop dramatically.
+</TLDR>
+
+## The amplification problem
+
+<Formula
+  name="Chance of at least one slow call"
+  expr="P(slow) = 1 − (1 − p)ⁿ"
+  terms={[
+    { sym: 'p', desc: 'share of slow calls on each server (e.g. 1% above p99)' },
+    { sym: 'n', desc: 'number of parallel calls the request needs' },
+  ]}
+/>
+
+With p = 1% and n = 100, the chance is 1 − 0.99¹⁰⁰ ≈ **63%**: most requests feel some server's tail. The causes are unavoidable: GC pauses, compactions, noisy neighbors, momentary queues.
+
+## Techniques
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as Replica A
+    participant B as Replica B
+    C->>A: request
+    Note over C: waits for p95 (e.g. 20 ms)
+    C->>B: copy (hedge)
+    B-->>C: response in 6 ms
+    C--xA: cancel
+```
+
+| Technique | How | Cost |
+|---|---|---|
+| **Hedged request** | Sends a copy to another replica after p95 without a response | ~5% more calls |
+| **Tied request** | Sends to two replicas; the first to start tells the other to cancel | Little extra load, needs server support |
+| **Percentile-based timeout** | Gives up and tries another replica at a time based on history | Retries, controlled by a budget |
+| **Partial responses** | Answers with whatever arrived in time (search, recommendations) | Slightly lower quality |
+| **Micro-partitions** | Many small partitions per server for fast rebalancing | More metadata |
+| **Slow-node ejection** | Removes replicas with abnormal latency from rotation (outlier detection) | Temporarily lower capacity |
+
+## Watch out
+
+- Hedge only **idempotent** operations, usually reads.
+- **Cap the extra load**: hedge only after p95 and with a budget (e.g. at most 5% copies). Under general overload, turn hedging off, or it makes things worse.
+- **Cancel** the losing call when the protocol allows, to free resources.
+
+<Tradeoffs
+  pros={[
+    'Greatly reduces p99 and p99.9 with little extra load.',
+    'Does not require eliminating every cause of slowness, only routing around it.',
+    'Simple to implement in the client or the mesh.',
+  ]}
+  cons={[
+    'Additional load on servers.',
+    'Unsuitable for non-idempotent writes.',
+    'Can amplify an overload without a budget.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'High fan-out reads (search, feeds, aggregators).',
+    'Services with equivalent replicas and a known long tail.',
+  ]}
+  avoid={[
+    'Writes and operations with side effects.',
+    'Already saturated systems, where the tail comes from lack of capacity.',
+  ]}
+/>
+
+<Pitfall title="Hedging without a budget during an incident">
+When a service slows down from overload, every call passes p95 and the client doubles traffic with copies, worsening the overload. Use a hedging budget, as with retries, and disable it when median latency also rises.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why does the tail matter more with high fan-out?', a: 'The request waits for the slowest call. With many calls, the chance that at least one hits the tail approaches 100%.' },
+    { q: 'When should a hedge fire the duplicate request?', a: 'After a delay close to p95 without a response, which limits copies to about 5% of calls.' },
+    { q: 'What is the difference between hedged and tied requests?', a: 'With hedging, the copy goes out after a delay. With tied requests, both go out together and the server that starts first cancels the other.' },
+    { q: 'Why hedge only reads?', a: 'The same operation may run twice, which is safe only if it is idempotent.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'performance/queueing-theory', 'toolbox/latency-numbers', 'architecture/service-mesh']} />
+
+## Further reading
+
+- Jeffrey Dean and Luiz André Barroso, [*The Tail at Scale*](https://research.google/pubs/the-tail-at-scale/) (Communications of the ACM, 2013).
+- Envoy documentation, [*Request hedging*](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/http/http_routing#request-hedging).

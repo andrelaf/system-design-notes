@@ -1,0 +1,104 @@
+---
+title: RAG, retrieval-augmented generation
+description: How to give an LLM access to private, current data by retrieving relevant passages and placing them in the context.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**RAG** (Retrieval-Augmented Generation) retrieves the most relevant passages from a knowledge base and puts them in the prompt, so the model answers based on them. It is the most common way to use private, up-to-date data without training models. Answer quality depends more on **retrieval** (finding the right passages) than on generation.
+</TLDR>
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph IDX["Indexing (offline)"]
+        direction LR
+        D["Documents"] --> CH["Chunking"] --> EM["Embeddings"] --> VS[("Vector index<br/>+ text index")]
+    end
+    subgraph QRY["Query (online)"]
+        direction LR
+        Q["Question"] --> R["Hybrid search"] --> RR["Reranking"] --> P["Prompt with passages"] --> L["LLM"] --> A["Answer with sources"]
+    end
+    VS -.-> R
+```
+
+## The stages that decide quality
+
+| Stage | Decisions | Tip |
+|---|---|---|
+| **Chunking** | Size, overlap, respecting sections | Chunks of a few hundred tokens, cut at natural boundaries (headings, paragraphs) |
+| **Chunk context** | Include the document's title, section and summary in the chunk | An isolated chunk ("the deadline is 30 days") loses meaning without context |
+| **Embeddings** | Model, dimension, language | Evaluate with real questions from your domain |
+| **Search** | Vector, text (BM25) or hybrid | Hybrid combines meaning with exact terms (codes, names) |
+| **Filters** | Permissions, date, document type | Apply before searching; never retrieve what the user cannot see |
+| **Reranking** | Reorder candidates with a more precise model | Fetch 50 to 100, rerank, send the best 5 to 20 |
+| **Generation** | Instructions to use only the context and cite sources | Allow "not found" |
+
+## Evaluation
+
+Evaluate retrieval and generation **separately**:
+
+- **Retrieval**: for each test question, is the right passage among the top *k*? (recall@k)
+- **Faithfulness**: does the answer rely on the passages, without inventing?
+- **Relevance**: does the answer address the question?
+
+Build a set of real questions with expected answers and sources, and run it on every chunking, embedding or prompt change.
+
+## Alternatives and complements
+
+- **Long context**: if the whole base fits in the context window (with prompt caching), retrieval may be unnecessary.
+- **Search tools**: an agent decides when and how to search, with several queries.
+- **Fine-tuning**: teaches style and format, but is not good for facts that change.
+
+<Tradeoffs
+  pros={[
+    'Answers grounded in private, current data without training models.',
+    'Citable sources that let users verify the answer.',
+    'Updating knowledge means reindexing documents.',
+  ]}
+  cons={[
+    'More components: ingestion pipeline, index, reranker.',
+    'Poor retrieval leads to wrong answers that look confident.',
+    'Permissions and index freshness need care.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Assistants over documentation, policies, tickets and internal knowledge.',
+    'Knowledge bases too large to fit in the context.',
+    'When sources must be cited.',
+  ]}
+  avoid={[
+    'Questions requiring aggregation over all the data (use structured queries).',
+    'Small, stable bases that fit in the context with caching.',
+  ]}
+/>
+
+<Pitfall title="Leaks from missing access control">
+Indexing every document in one index and filtering only in the UI makes the model receive, and sometimes repeat, content the user may not see. Store permissions with each chunk and filter in the search itself.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Which stage most influences the quality of a RAG system?', a: 'Retrieval: if the right passages do not reach the prompt, the model cannot answer correctly.' },
+    { q: 'Why use hybrid search?', a: 'Vector search captures meaning but misses exact terms like codes and names, which text search finds well.' },
+    { q: 'What is reranking for?', a: 'Reordering many candidates with a more precise model and sending only the most relevant to the LLM.' },
+    { q: 'How do you evaluate a RAG system?', a: 'Separately: retrieval recall on test questions and, for generation, faithfulness to sources and answer relevance.' },
+  ]}
+/>
+
+<Related slugs={['ai/llm-fundamentals', 'ai/prompt-patterns', 'ai/agent-patterns', 'data/databases-indexing']} />
+
+## Further reading
+
+- Patrick Lewis et al., [*Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks*](https://arxiv.org/abs/2005.11401) (2020).
+- Anthropic, [*Introducing Contextual Retrieval*](https://www.anthropic.com/news/contextual-retrieval) (2024).
+- Nelson Liu et al., [*Lost in the Middle: How Language Models Use Long Contexts*](https://arxiv.org/abs/2307.03172) (2023).

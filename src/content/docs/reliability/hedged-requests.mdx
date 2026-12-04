@@ -1,0 +1,101 @@
+---
+title: Hedged requests e latência de cauda
+description: Técnicas para cortar o p99 quando uma requisição depende de muitas chamadas, incluindo pedidos duplicados controlados.
+level: advanced
+sidebar:
+  order: 6
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quando uma requisição depende de dezenas de chamadas em paralelo, a **mais lenta** define o tempo de resposta, e a cauda de cada servidor vira a experiência comum do usuário. **Hedged requests** enviam uma segunda cópia da chamada se a primeira passar do percentil 95, e usam a que responder primeiro. Com cerca de 5% de carga extra, o p99 pode cair drasticamente.
+</TLDR>
+
+## O problema da amplificação
+
+<Formula
+  name="Chance de pelo menos uma chamada lenta"
+  expr="P(lenta) = 1 − (1 − p)ⁿ"
+  terms={[
+    { sym: 'p', desc: 'fração de chamadas lentas em cada servidor (ex.: 1% acima do p99)' },
+    { sym: 'n', desc: 'número de chamadas em paralelo que a requisição precisa' },
+  ]}
+/>
+
+Com p = 1% e n = 100, a chance é 1 − 0,99¹⁰⁰ ≈ **63%**: a maioria das requisições sente a cauda de algum servidor. As causas são inevitáveis: pausas de GC, compactações, vizinhos barulhentos, filas momentâneas.
+
+## Técnicas
+
+```mermaid
+sequenceDiagram
+    participant C as Cliente
+    participant A as Réplica A
+    participant B as Réplica B
+    C->>A: requisição
+    Note over C: espera o p95 (ex.: 20 ms)
+    C->>B: cópia (hedge)
+    B-->>C: resposta em 6 ms
+    C--xA: cancela
+```
+
+| Técnica | Como | Custo |
+|---|---|---|
+| **Hedged request** | Envia uma cópia para outra réplica após o p95 sem resposta | ~5% mais chamadas |
+| **Tied request** | Envia para duas réplicas; a primeira a começar avisa a outra para cancelar | Pouca carga extra, exige suporte no servidor |
+| **Timeout por percentil** | Desiste e tenta outra réplica num tempo baseado no histórico | Retries, controlados por orçamento |
+| **Respostas parciais** | Responde com o que chegou dentro do prazo (busca, recomendações) | Qualidade um pouco menor |
+| **Micro-partições** | Muitas partições pequenas por servidor para rebalancear rápido | Mais metadados |
+| **Ejeção de lentos** | Tira de rotação réplicas com latência anormal (outlier detection) | Capacidade temporariamente menor |
+
+## Cuidados
+
+- Só use hedging em operações **idempotentes**, normalmente leituras.
+- **Limite a carga extra**: hedge só depois do p95 e com orçamento (ex.: no máximo 5% de cópias). Sob sobrecarga geral, desligue o hedge, senão ele piora a situação.
+- **Cancele** a chamada perdedora, quando o protocolo permitir, para liberar recursos.
+
+<Tradeoffs
+  pros={[
+    'Reduz muito o p99 e o p99,9 com pouca carga extra.',
+    'Não exige eliminar todas as causas de lentidão, só contorná-las.',
+    'Simples de implementar no cliente ou na malha.',
+  ]}
+  cons={[
+    'Carga adicional nos servidores.',
+    'Inadequado para escritas não idempotentes.',
+    'Pode amplificar uma sobrecarga se não houver orçamento.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Leituras com fan-out alto (busca, feeds, agregadores).',
+    'Serviços com réplicas equivalentes e cauda longa conhecida.',
+  ]}
+  avoid={[
+    'Escritas e operações com efeito colateral.',
+    'Sistemas já saturados, em que a cauda vem de falta de capacidade.',
+  ]}
+/>
+
+<Pitfall title="Hedge sem orçamento durante um incidente">
+Quando um serviço fica lento por sobrecarga, todas as chamadas passam do p95 e o cliente dobra o tráfego com cópias, piorando a sobrecarga. Use um orçamento de hedge, como nos retries, e desative-o quando a latência mediana também subir.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que a cauda importa mais com fan-out alto?', a: 'Porque a requisição espera a chamada mais lenta. Com muitas chamadas, a chance de pelo menos uma cair na cauda se aproxima de 100%.' },
+    { q: 'Quando disparar o pedido duplicado num hedge?', a: 'Depois de um tempo próximo ao p95 sem resposta, o que limita as cópias a cerca de 5% das chamadas.' },
+    { q: 'Qual a diferença entre hedged e tied requests?', a: 'No hedge, a cópia sai após um atraso. No tied, as duas saem juntas e o servidor que começar primeiro cancela a outra.' },
+    { q: 'Por que hedging só para leituras?', a: 'Porque a mesma operação pode ser executada duas vezes, o que só é seguro se for idempotente.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'performance/queueing-theory', 'toolbox/latency-numbers', 'architecture/service-mesh']} />
+
+## Para aprofundar
+
+- Jeffrey Dean e Luiz André Barroso, [*The Tail at Scale*](https://research.google/pubs/the-tail-at-scale/) (Communications of the ACM, 2013).
+- Documentação do Envoy, [*Request hedging*](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/http/http_routing#request-hedging).

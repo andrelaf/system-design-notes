@@ -1,0 +1,109 @@
+---
+title: Probabilistic data structures
+description: Bloom filters, HyperLogLog and Count-Min Sketch, which trade a little accuracy for huge memory savings.
+level: advanced
+sidebar:
+  order: 8
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Some questions do not need exact answers: "does this item **maybe** exist?", "roughly how many **unique** visitors?", "which items are **most frequent**?". Probabilistic structures answer them with small, fixed memory, even for billions of items, with a known and tunable error.
+</TLDR>
+
+## Overview
+
+| Structure | Question | Error | Typical memory |
+|---|---|---|---|
+| **Bloom filter** | Is this item in the set? | False positives, never false negatives | ~1.2 bytes per item at 1% error |
+| **HyperLogLog** | How many distinct items? | ~0.8% with 16 KB | Fixed, regardless of count |
+| **Count-Min Sketch** | How many times did this item appear? | Overestimates, never underestimates | Fixed, set by the accepted error |
+
+## Bloom filter
+
+A bit array and *k* hash functions. To insert, set the *k* bits the hashes point to. To query, check whether all *k* bits are set: if any is unset, the item is **definitely not** in the set; if all are set, it **probably is**.
+
+```mermaid
+flowchart LR
+    X["'ana@ex.com'"] --> H1["hash₁ → 3"]
+    X --> H2["hash₂ → 7"]
+    X --> H3["hash₃ → 12"]
+    H1 --> B["bits: 0 0 0 1 0 0 0 1 0 0 0 0 1 0"]
+    H2 --> B
+    H3 --> B
+```
+
+<Formula
+  name="Size for a false positive rate"
+  expr="m ≈ −n × ln(p) ÷ (ln 2)²"
+  terms={[
+    { sym: 'm', desc: 'number of bits' },
+    { sym: 'n', desc: 'expected items' },
+    { sym: 'p', desc: 'desired false positive rate' },
+  ]}
+/>
+
+With 100 million items at 1% error, that is about 120 MB, versus several GB to store the keys.
+
+Classic uses: LSM databases (Cassandra, RocksDB) skip reading files that do not hold the key; CDNs avoid caching items seen only once; a quick "username already taken" check before hitting the database.
+
+## HyperLogLog
+
+Counts distinct elements by observing the leading zeros of hashes: the more distinct items, the more likely a hash with many leading zeros appears. It splits the stream into registers and combines the estimates.
+
+- Redis (`PFADD`, `PFCOUNT`) uses 12 KB per counter with about 0.81% error.
+- Counters can be **merged**: unique visitors across days or servers add up without double counting.
+
+## Count-Min Sketch
+
+A matrix of counters with one hash function per row. Each item increments one counter per row; the estimate is the **smallest** value read, because collisions only add. Useful for spotting hot items (hot keys, abusive IPs, trending terms) in huge streams.
+
+<Tradeoffs
+  pros={[
+    'Small, fixed memory, even for billions of items.',
+    'Constant-time operations.',
+    'Mergeable across servers and time windows (HLL, CMS).',
+  ]}
+  cons={[
+    'Approximate answers with probabilistic error.',
+    'A classic Bloom filter does not support deletions.',
+    'They cannot list the items stored.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Skipping expensive lookups for items that certainly do not exist.',
+    'Cardinality metrics (unique visitors) at high volume.',
+    'Detecting frequent items in continuous streams.',
+  ]}
+  avoid={[
+    'When the answer must be exact, such as balances and billing.',
+    'Small sets, where an exact structure fits in memory.',
+  ]}
+/>
+
+<Pitfall title="An overfilled Bloom filter">
+The false positive rate holds for the planned number of items. Inserting twice as many makes the error soar, and the filter starts answering "maybe" to almost everything. Size it with headroom and rebuild it as volume grows.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What kind of error can a Bloom filter make?', a: 'False positives: saying an item may be in the set when it is not. Never false negatives.' },
+    { q: 'Why do LSM databases use Bloom filters?', a: 'To avoid reading files from disk that certainly do not contain the key.' },
+    { q: 'What does HyperLogLog estimate?', a: 'The number of distinct elements in a set, with fixed memory and about 1% error.' },
+    { q: 'Why does a Count-Min Sketch never underestimate?', a: 'Hash collisions only add counts from other items; that is why the estimate takes the smallest counter across rows.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'data/caching', 'data/sharding', 'toolbox/estimation']} />
+
+## Further reading
+
+- Burton Bloom, *Space/Time Trade-offs in Hash Coding with Allowable Errors* (Communications of the ACM, 1970).
+- Philippe Flajolet et al., [*HyperLogLog: the analysis of a near-optimal cardinality estimation algorithm*](https://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf) (2007).
+- Graham Cormode and S. Muthukrishnan, *An Improved Data Stream Summary: The Count-Min Sketch and its Applications* (2005).
+- Redis documentation, [*HyperLogLog*](https://redis.io/docs/latest/develop/data-types/probabilistic/hyperloglogs/).

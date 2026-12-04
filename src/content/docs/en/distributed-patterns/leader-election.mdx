@@ -1,0 +1,99 @@
+---
+title: Leader election and consensus
+description: How a group of nodes picks a single coordinator and agrees on values, even with failures and partitions.
+level: advanced
+sidebar:
+  order: 5
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Many tasks need **a single owner** at a time: a scheduled job, a database primary, a partition owner. **Leader election** ensures that; **consensus** (Raft, Paxos) is the mechanism that lets a group agree even as nodes fail. The golden rule is the **majority**: only whoever holds votes from more than half leads, so two leaders can never both have a majority.
+</TLDR>
+
+## Ways to elect
+
+| Approach | How | When |
+|---|---|---|
+| **Lock with a lease in a consensus store** | Whoever gets the `/leader` key in etcd, Consul or ZooKeeper leads while renewing the lease | The most common choice in applications |
+| **Lease in a database** | A row with owner and expiry, updated conditionally | Simple, when a reliable database already exists |
+| **Built-in consensus (Raft)** | The nodes themselves vote and replicate a log | Databases and distributed stores (etcd, CockroachDB, Kafka KRaft) |
+| **Platform primitive** | Kubernetes leases | Controllers and operators |
+
+## Raft on one page
+
+```mermaid
+stateDiagram-v2
+    [*] --> Follower
+    Follower --> Candidate: timeout without hearing the leader
+    Candidate --> Leader: majority of votes
+    Candidate --> Follower: another leader with a higher term
+    Leader --> Follower: discovers a higher term
+```
+
+- Time is split into numbered **terms**. Each term has at most one leader.
+- A follower that gets no heartbeat within a **randomized timeout** becomes a candidate and asks for votes.
+- Each node votes once per term. With a majority, the candidate becomes leader.
+- The leader replicates log entries; an entry is **committed** once a majority has stored it.
+
+<Formula
+  name="Fault tolerance with majorities"
+  expr="nodes needed = 2f + 1"
+  terms={[{ sym: 'f', desc: 'number of nodes that may fail at the same time' }]}
+/>
+
+Three nodes tolerate one failure; five tolerate two. Four nodes tolerate only one, like three, which is why consensus clusters use odd sizes.
+
+## Fencing tokens
+
+A leader can pause (long GC, frozen VM), lose its lease without noticing and come back writing as if it still led. The protection is a **fencing token**: a number that grows with each new election (the term). The protected resource rejects writes with a token lower than the last one it saw.
+
+<Tradeoffs
+  pros={[
+    'Guarantees a single owner per task or partition.',
+    'Automatic failover when the leader dies.',
+    'Consensus gives strong consistency with fault tolerance.',
+  ]}
+  cons={[
+    'Writes pay the latency of a majority; across regions that is expensive.',
+    'Without a majority (partition), the minority side stops accepting writes.',
+    'Implementing consensus from scratch is notoriously hard.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Jobs that must not run twice.',
+    'A single database primary or partition owner.',
+    'Critical cluster metadata (configuration, membership).',
+  ]}
+  avoid={[
+    'When work can be partitioned without coordination.',
+    'Implementing your own algorithm: use etcd, ZooKeeper, Consul or the platform primitive.',
+  ]}
+/>
+
+<Pitfall title="Two leaders because of clocks or pauses">
+A lease based on the local clock assumes clocks move together and the process never stops. A GC pause longer than the lease creates two leaders. Use fencing tokens on every resource the leader changes.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why does requiring a majority prevent two leaders?', a: 'Any two majorities of the same group share at least one node, and each node votes only once per term.' },
+    { q: 'How many nodes are needed to tolerate two failures?', a: 'Five (2f + 1 with f = 2).' },
+    { q: 'What is a fencing token for?', a: 'Letting the resource reject writes from an old leader that came back from a pause thinking it still leads.' },
+    { q: 'Why is Raft\'s election timeout randomized?', a: 'To avoid several followers becoming candidates at once and splitting the vote indefinitely.' },
+  ]}
+/>
+
+<Related slugs={['data/replication', 'reliability/resilience-patterns', 'data/cap-pacelc', 'architecture/service-discovery']} />
+
+## Further reading
+
+- Diego Ongaro and John Ousterhout, [*In Search of an Understandable Consensus Algorithm (Raft)*](https://raft.github.io/raft.pdf) (USENIX ATC, 2014).
+- Leslie Lamport, *Paxos Made Simple* (2001).
+- Martin Kleppmann, [*How to do distributed locking*](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html) (2016), on fencing tokens.
+- Microsoft, [*Leader Election pattern*](https://learn.microsoft.com/azure/architecture/patterns/leader-election) (Azure Architecture Center).

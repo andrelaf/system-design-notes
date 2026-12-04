@@ -1,0 +1,117 @@
+---
+title: Padrões de agentes
+description: De workflows previsíveis a agentes autônomos, os padrões para compor chamadas a LLMs e ferramentas, e quando cada um vale o custo.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Há um espectro entre **workflows**, em que o código define o caminho e o LLM executa etapas, e **agentes**, em que o próprio LLM decide os próximos passos e quais ferramentas usar, num laço até concluir. Workflows são previsíveis e baratos; agentes são flexíveis e lidam com tarefas abertas. A regra prática: **comece pelo mais simples que resolve** e só aumente a autonomia quando a tarefa exigir.
+</TLDR>
+
+## O bloco básico: LLM aumentado
+
+Um LLM com acesso a **ferramentas** (APIs, busca, código), **recuperação** (RAG) e **memória**. O modelo decide chamar uma ferramenta, a aplicação executa e devolve o resultado, e o modelo continua.
+
+```mermaid
+sequenceDiagram
+    participant U as Usuário
+    participant A as Aplicação
+    participant M as LLM
+    participant T as Ferramenta
+    U->>A: tarefa
+    A->>M: tarefa + descrição das ferramentas
+    M-->>A: chamar buscar_pedido(id=81)
+    A->>T: buscar_pedido(81)
+    T-->>A: resultado
+    A->>M: resultado da ferramenta
+    M-->>A: resposta final
+```
+
+Protocolos como o **MCP** (Model Context Protocol) padronizam como ferramentas e fontes de dados são expostas a qualquer aplicação com LLM.
+
+## Workflows
+
+| Padrão | Como funciona | Exemplo |
+|---|---|---|
+| **Encadeamento (prompt chaining)** | Saída de uma etapa vira entrada da próxima, com verificações entre elas | Gerar um esboço, validar, depois redigir o texto |
+| **Roteamento** | Uma classificação inicial envia a entrada para o fluxo especializado | Suporte: dúvida de cobrança, problema técnico ou cancelamento |
+| **Paralelização: seções** | Subtarefas independentes rodam em paralelo e são combinadas | Revisar segurança, desempenho e estilo de um código ao mesmo tempo |
+| **Paralelização: votação** | A mesma tarefa roda várias vezes e o resultado é agregado | Três avaliações independentes de risco de um conteúdo |
+| **Orquestrador e trabalhadores** | Um LLM divide a tarefa dinamicamente e delega a outros | Alterar vários arquivos de um repositório |
+| **Avaliador e otimizador** | Um gera, outro avalia contra critérios, e o laço repete | Tradução refinada até cumprir um glossário |
+
+```mermaid
+flowchart LR
+    IN["Entrada"] --> R{"Roteador"}
+    R -->|"cobrança"| A["Fluxo de cobrança"]
+    R -->|"técnico"| B["Fluxo técnico"]
+    R -->|"outro"| H["Pessoa"]
+```
+
+## Agentes
+
+Um agente é um laço: **pensar, agir com uma ferramenta, observar o resultado** e repetir até concluir ou atingir um limite (o padrão ReAct). Componentes:
+
+- **Ferramentas bem desenhadas**: nomes e descrições claros, parâmetros simples, erros úteis. A interface entre agente e ferramenta merece tanto cuidado quanto uma API pública.
+- **Planejamento**: decompor a meta em passos, revisando o plano conforme os resultados chegam.
+- **Memória**: curto prazo (o contexto atual), longo prazo (notas e arquivos persistidos) e compactação do histórico quando a janela enche.
+- **Condições de parada**: limite de passos, de tempo e de custo; critério claro de conclusão.
+- **Pessoa no circuito**: aprovação humana antes de ações irreversíveis ou sensíveis.
+
+### Multiagente
+
+Um agente coordenador delega subtarefas a agentes especializados, cada um com contexto próprio e limpo. Ajuda em tarefas amplas e paralelizáveis (pesquisa em várias frentes), mas multiplica o consumo de tokens e dificulta a depuração.
+
+<Tradeoffs
+  pros={[
+    'Workflows: previsíveis, testáveis e com custo controlado.',
+    'Agentes: lidam com tarefas abertas, de caminho desconhecido.',
+    'Ferramentas conectam o modelo a dados e ações reais.',
+  ]}
+  cons={[
+    'Agentes: custo e latência variáveis, difíceis de prever.',
+    'Erros se acumulam em laços longos.',
+    'Mais autonomia exige mais proteção: permissões, limites e auditoria.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Uma única chamada bem feita, com RAG, para a maioria das tarefas.',
+    'Workflows quando as etapas são conhecidas de antemão.',
+    'Agentes quando o número de passos é imprevisível e o ambiente dá retorno verificável (testes, resultados de busca).',
+  ]}
+  avoid={[
+    'Agentes para tarefas que um fluxo fixo resolve.',
+    'Autonomia total em ações irreversíveis sem aprovação humana.',
+    'Frameworks pesados antes de entender o que acontece em cada chamada.',
+  ]}
+/>
+
+<Pitfall title="Agente sem limites">
+Um agente sem limite de passos, de custo e de permissões pode entrar em laço, gastar muito ou executar ações destrutivas a partir de instruções vindas de conteúdo externo. Dê o mínimo de permissões, registre cada ação e exija confirmação para o que não pode ser desfeito.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre workflow e agente?', a: 'No workflow, o código define o caminho e o LLM executa etapas. No agente, o LLM decide dinamicamente os próximos passos e as ferramentas a usar.' },
+    { q: 'Quando usar roteamento?', a: 'Quando entradas de tipos diferentes precisam de tratamentos diferentes, e uma classificação inicial consegue separá-las bem.' },
+    { q: 'O que é o padrão avaliador e otimizador?', a: 'Um LLM gera uma resposta, outro a avalia contra critérios claros, e o laço se repete até atender aos critérios.' },
+    { q: 'Que proteções um agente precisa?', a: 'Limites de passos, tempo e custo; permissões mínimas; registro de ações; e aprovação humana para ações irreversíveis.' },
+  ]}
+/>
+
+<Related slugs={['ai/prompt-patterns', 'ai/rag', 'ai/llm-in-production', 'distributed-patterns/saga']} />
+
+## Para aprofundar
+
+- Erik Schluntz e Barry Zhang, [*Building effective agents*](https://www.anthropic.com/engineering/building-effective-agents) (Anthropic, 2024).
+- Shunyu Yao et al., [*ReAct: Synergizing Reasoning and Acting in Language Models*](https://arxiv.org/abs/2210.03629) (2022).
+- Anthropic, [*How we built our multi-agent research system*](https://www.anthropic.com/engineering/built-multi-agent-research-system) (2025).
+- [*Model Context Protocol*](https://modelcontextprotocol.io/) (especificação e documentação).

@@ -1,0 +1,89 @@
+---
+title: Estimativas de capacidade
+description: Como sair de "milhões de usuários" para requisições por segundo, armazenamento e banda em poucos minutos, com premissas explícitas.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Formula, CapacityCalculator, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Estimativas de guardanapo servem para descobrir **qual ordem de grandeza** o sistema precisa suportar: dezenas, milhares ou milhões de requisições por segundo; gigabytes ou petabytes. Erros de 2x não importam; erros de 100x mudam a arquitetura. O método é sempre o mesmo: **declarar premissas, arredondar com coragem e conferir se o resultado faz sentido.**
+</TLDR>
+
+## Atalhos que valem decorar
+
+| Fato | Valor arredondado |
+|---|---|
+| Segundos em um dia | 86.400 ≈ **10⁵** |
+| Segundos em um mês | ≈ 2,6 milhões ≈ **2,5 × 10⁶** |
+| Segundos em um ano | ≈ 31,5 milhões ≈ **3 × 10⁷** |
+| 1 milhão de requisições por dia | ≈ **12 req/s** |
+| 1 bilhão de requisições por dia | ≈ **12 mil req/s** |
+| 1 KB × 1 milhão | 1 GB |
+| 1 MB × 1 milhão | 1 TB |
+
+## O método em cinco passos
+
+1. **Usuários**: quantos ativos por dia (DAU)? Qual fração simultânea no pico?
+2. **Ações**: quantas leituras e escritas cada usuário faz por dia?
+3. **Tráfego**: total diário ÷ 10⁵ = média por segundo. Multiplique por um **fator de pico** (2x a 10x, conforme o padrão de uso).
+4. **Armazenamento**: escritas por dia × tamanho de cada uma × retenção × réplicas.
+5. **Banda**: requisições por segundo × tamanho da resposta.
+
+<Formula
+  name="Tráfego médio"
+  expr="req/s ≈ DAU × ações por usuário ÷ 86.400"
+  terms={[
+    { sym: 'DAU', desc: 'usuários ativos por dia' },
+    { sym: '86.400', desc: 'segundos em um dia (arredonde para 10⁵ de cabeça)' },
+  ]}
+/>
+
+## Exemplo: um encurtador de links
+
+Premissas: 100 milhões de links novos por mês, leituras 100 vezes mais frequentes que escritas, 500 bytes por registro, retenção de 5 anos.
+
+| Grandeza | Conta | Resultado |
+|---|---|---|
+| Escritas/s | 10⁸ ÷ 2,5 × 10⁶ | ≈ 40/s |
+| Leituras/s | 40 × 100 | ≈ 4.000/s (pico de ~12 mil/s com fator 3) |
+| Registros em 5 anos | 10⁸ × 12 × 5 | 6 bilhões |
+| Armazenamento | 6 × 10⁹ × 500 B | 3 TB (9 TB com 3 réplicas) |
+| Espaço de chaves | 62⁷ (base62, 7 caracteres) | ≈ 3,5 trilhões: sobra |
+
+Conclusão: escrita é pequena, leitura domina. Cache na frente do banco resolve a maior parte; 3 TB cabem num banco único, sem sharding no primeiro dia.
+
+## Calculadora
+
+<CapacityCalculator />
+
+## Conferências de sanidade
+
+- O resultado cabe numa máquina? Um servidor moderno atende de milhares a dezenas de milhares de req/s simples e guarda dezenas de TB.
+- O pico real pode ser muito maior que a média: eventos, campanhas e horários de almoço.
+- Leitura e escrita escalam de forma diferente; estime as duas separadamente.
+- Metadados, índices e logs costumam dobrar o armazenamento bruto.
+
+<Pitfall title="Precisão falsa">
+Calcular "3.472,8 req/s" com premissas inventadas dá uma impressão de rigor que não existe. Arredonde para uma casa significativa e gaste o tempo discutindo as premissas, que é onde mora o erro.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Quantas req/s correspondem a 1 bilhão de requisições por dia?', a: 'Cerca de 12 mil por segundo em média (10⁹ ÷ 86.400). No pico, multiplique por um fator de 2 a 10.' },
+    { q: 'Quanto espaço ocupam 1 bilhão de registros de 1 KB?', a: '1 TB de dados brutos, antes de índices e réplicas.' },
+    { q: 'Por que estimar leitura e escrita separadamente?', a: 'Porque escalam com técnicas diferentes: leitura com cache e réplicas; escrita com particionamento e filas.' },
+    { q: 'Qual o objetivo de uma estimativa de guardanapo?', a: 'Encontrar a ordem de grandeza para tomar decisões de arquitetura, como precisar ou não de sharding, cache ou CDN.' },
+  ]}
+/>
+
+<Related slugs={['toolbox/latency-numbers', 'performance/littles-law', 'performance/scalability', 'data/sharding']} />
+
+## Para aprofundar
+
+- Jeff Dean, *Designs, Lessons and Advice from Building Large Distributed Systems* (LADIS, 2009).
+- Enrico Fermi e os "problemas de Fermi": estimar com premissas explícitas e ordens de grandeza.

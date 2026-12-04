@@ -7,3 +7,6 @@ export { default as Flashcards } from './Flashcards.astro';
 export { default as Related } from './Related.astro';
 export { default as LittleCalculator } from './LittleCalculator.astro';
 export { default as TrackGrid } from './TrackGrid.astro';
+export { default as CapacityCalculator } from './CapacityCalculator.astro';
+export { default as AvailabilityCalculator } from './AvailabilityCalculator.astro';
+export { default as Glossary } from './Glossary.astro';

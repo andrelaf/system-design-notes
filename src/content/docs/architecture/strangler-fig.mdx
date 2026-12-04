@@ -1,0 +1,95 @@
+---
+title: Strangler Fig e Anti-Corruption Layer
+description: Migrar um sistema legado aos poucos, sem big bang, e proteger o modelo novo dos conceitos do antigo.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O **Strangler Fig** substitui um sistema legado por partes: uma fachada na frente intercepta as chamadas, e cada funcionalidade migrada passa a ser roteada para o sistema novo até o antigo não ter mais nada a fazer. A **Anti-Corruption Layer (ACL)** é a camada de tradução entre os dois, para que os conceitos e as esquisitices do legado não contaminem o modelo novo.
+</TLDR>
+
+## O problema
+
+Reescrever um sistema grande de uma vez costuma dar errado: leva anos, o negócio não para de mudar nesse meio tempo, e a virada final concentra todo o risco num único dia. Enquanto isso, o legado continua recebendo correções que a versão nova precisa copiar.
+
+## Como funciona
+
+O nome vem de figueiras que crescem em volta de uma árvore hospedeira até substituí-la por completo.
+
+```mermaid
+flowchart LR
+    C["Clientes"] --> F["Fachada / roteador"]
+    F -->|"/pedidos"| N["Sistema novo"]
+    F -->|"todo o resto"| L["Legado"]
+    N --> ACL["Anti-Corruption Layer"] --> L
+```
+
+1. **Coloque uma fachada** (gateway, proxy, roteador de eventos) na frente do legado, sem mudar comportamento.
+2. **Escolha uma fatia**: uma funcionalidade com fronteira clara e valor de negócio.
+3. **Implemente no sistema novo** e roteie só aquela fatia para ele, de preferência de forma gradual (canary).
+4. **Repita** até o legado ficar vazio, e então desligue-o.
+
+Para dados, as opções comuns são: o sistema novo lê o banco legado por um tempo via ACL; ou os dados são sincronizados por **change data capture**, até a posse passar de vez para o sistema novo.
+
+## Anti-Corruption Layer
+
+O legado tem seus nomes, formatos e regras implícitas ("status 7 significa cancelado, exceto se o campo X estiver preenchido"). A ACL traduz nos dois sentidos:
+
+- **Modelos**: converte entidades legadas em conceitos do novo domínio.
+- **Protocolos**: SOAP, arquivos em lote ou chamadas ao banco viram APIs ou eventos limpos.
+- **Semântica**: concentra as regras estranhas num só lugar, testado e documentado.
+
+Quando o legado sumir, a ACL some junto, sem que o modelo novo precise mudar.
+
+<Tradeoffs
+  pros={[
+    'Entrega valor desde a primeira fatia, sem esperar a reescrita completa.',
+    'Risco dividido em muitas mudanças pequenas e reversíveis.',
+    'O modelo novo nasce limpo, isolado pela ACL.',
+  ]}
+  cons={[
+    'Dois sistemas em produção por muito tempo, com custo duplo.',
+    'Sincronizar dados entre legado e novo é a parte mais difícil.',
+    'A fachada e a ACL são componentes extras para manter.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Modernizar sistemas grandes que não podem parar.',
+    'Migrar de monolito para serviços, fatia por fatia.',
+    'Integrar com sistemas de terceiros cujo modelo você não controla (ACL).',
+  ]}
+  avoid={[
+    'Sistemas pequenos, em que reescrever de uma vez é rápido e seguro.',
+    'Quando não é possível interceptar as chamadas ao legado.',
+  ]}
+/>
+
+<Pitfall title="A migração que nunca termina">
+As fatias fáceis migram rápido; as difíceis ficam para depois, e o legado sobrevive por anos com 20% das funções, custando quase o mesmo que antes. Defina desde o início a data de desligamento e acompanhe quanto tráfego ainda vai para o legado.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual o papel da fachada no Strangler Fig?', a: 'Interceptar todas as chamadas e decidir, funcionalidade por funcionalidade, se vão para o legado ou para o sistema novo.' },
+    { q: 'Para que serve uma Anti-Corruption Layer?', a: 'Traduzir modelos, protocolos e regras entre dois sistemas, impedindo que conceitos do legado contaminem o modelo do sistema novo.' },
+    { q: 'Como escolher a primeira fatia a migrar?', a: 'Uma funcionalidade com fronteira clara, poucas dependências de dados e valor de negócio visível.' },
+    { q: 'Qual a parte mais difícil de um Strangler Fig?', a: 'Os dados: manter legado e novo consistentes enquanto convivem, até transferir a posse de cada dado.' },
+  ]}
+/>
+
+<Related slugs={['architecture/monolith-microservices', 'architecture/api-gateway', 'delivery/deployment-strategies', 'distributed-patterns/saga']} />
+
+## Para aprofundar
+
+- Martin Fowler, [*StranglerFigApplication*](https://martinfowler.com/bliki/StranglerFigApplication.html) (2004, revisado em 2024).
+- Chris Richardson, [*Pattern: Strangler application*](https://microservices.io/patterns/refactoring/strangler-application.html) e [*Anti-corruption layer*](https://microservices.io/patterns/refactoring/anti-corruption-layer.html) (microservices.io).
+- Microsoft, [*Strangler Fig pattern*](https://learn.microsoft.com/azure/architecture/patterns/strangler-fig) (Azure Architecture Center).
+- Eric Evans, *Domain-Driven Design* (2003), capítulo sobre Anti-Corruption Layer.

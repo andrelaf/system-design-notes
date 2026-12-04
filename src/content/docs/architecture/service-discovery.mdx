@@ -1,0 +1,92 @@
+---
+title: Service discovery
+description: Como serviços encontram as instâncias uns dos outros quando endereços mudam o tempo todo.
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Em ambientes com autoescala e contêineres, instâncias nascem e morrem a cada minuto, e endereços fixos em configuração não funcionam. **Service discovery** mantém um **registro** atualizado das instâncias saudáveis de cada serviço e permite que clientes as encontrem pelo nome, seja consultando o registro diretamente (**descoberta no cliente**), seja por um balanceador que consulta por eles (**descoberta no servidor**).
+</TLDR>
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    I1["Instância A1"] -- "registra e renova" --> R[("Registro")]
+    I2["Instância A2"] -- "registra e renova" --> R
+    C["Cliente"] -- "onde está A?" --> R
+    C -- "chamada" --> I1
+```
+
+1. **Registro**: a instância se anuncia ao subir (auto-registro), ou a plataforma a registra (o orquestrador conhece os pods).
+2. **Saúde**: heartbeats, leases ou health checks removem instâncias mortas.
+3. **Consulta**: o cliente ou um proxy resolve o nome do serviço para a lista de endereços saudáveis.
+
+## Variações
+
+| Modelo | Como | Exemplos | Prós | Contras |
+|---|---|---|---|---|
+| **No cliente** | Biblioteca consulta o registro e balanceia | Eureka + Ribbon, gRPC com xDS | Sem salto extra; balanceamento inteligente | Lógica em cada linguagem |
+| **No servidor** | Cliente chama um balanceador que consulta o registro | AWS ALB + target groups, Kubernetes Service | Cliente simples | Um salto e um componente a mais |
+| **DNS** | Nome resolve para os IPs das instâncias | Consul DNS, CoreDNS, Route 53 | Universal, qualquer cliente entende | Cache de DNS atrasa mudanças |
+| **Malha** | Sidecar recebe endpoints do plano de controle | Istio, Linkerd | Transparente para a aplicação | Complexidade da malha |
+
+No Kubernetes, um `Service` combina registro (endpoints atualizados pelo orquestrador) com descoberta por DNS e balanceamento no nó.
+
+## O registro é infraestrutura crítica
+
+Se o registro cair, nenhum serviço encontra os outros. Por isso:
+
+- Rode-o replicado, normalmente sobre um algoritmo de consenso (etcd, Consul, ZooKeeper).
+- Clientes devem **manter a última lista conhecida em cache** e continuar funcionando se o registro ficar indisponível.
+- Em partições de rede, prefira mostrar instâncias possivelmente mortas a esvaziar a lista: o cliente lida com falhas por timeout e retry.
+
+<Tradeoffs
+  pros={[
+    'Endereços dinâmicos e autoescala sem mudar configuração.',
+    'Instâncias doentes saem de rotação automaticamente.',
+    'Base para balanceamento no cliente e para service mesh.',
+  ]}
+  cons={[
+    'O registro vira dependência crítica de todo o sistema.',
+    'Janela entre uma instância morrer e sair do registro.',
+    'Descoberta no cliente espalha lógica por várias linguagens.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Ambientes com contêineres, autoescala ou deploys frequentes.',
+    'Muitos serviços chamando uns aos outros.',
+  ]}
+  avoid={[
+    'Poucos serviços estáveis atrás de balanceadores fixos: o balanceador já resolve.',
+    'Construir um registro próprio quando a plataforma já oferece um.',
+  ]}
+/>
+
+<Pitfall title="TTL de DNS ignorado">
+Muitas bibliotecas e runtimes guardam a resolução de DNS por muito mais tempo que o TTL, às vezes para sempre. Com descoberta por DNS, isso mantém clientes chamando instâncias que já não existem. Verifique e ajuste o cache de DNS do runtime.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre descoberta no cliente e no servidor?', a: 'No cliente, a biblioteca consulta o registro e escolhe a instância. No servidor, o cliente chama um balanceador que faz a consulta e o roteamento.' },
+    { q: 'Como instâncias mortas saem do registro?', a: 'Por heartbeats ou leases que expiram, ou por health checks feitos pelo registro ou pela plataforma.' },
+    { q: 'O que um cliente deve fazer se o registro cair?', a: 'Continuar usando a última lista conhecida em cache, tratando falhas individuais com timeout e retry.' },
+    { q: 'Por que registros costumam usar consenso?', a: 'Para continuar disponíveis e consistentes mesmo com a falha de alguns nós, já que todo o sistema depende deles.' },
+  ]}
+/>
+
+<Related slugs={['architecture/load-balancing', 'architecture/service-mesh', 'distributed-patterns/leader-election', 'foundations/networking']} />
+
+## Para aprofundar
+
+- Chris Richardson, [*Client-side discovery*](https://microservices.io/patterns/client-side-discovery.html), [*Server-side discovery*](https://microservices.io/patterns/server-side-discovery.html) e [*Service registry*](https://microservices.io/patterns/service-registry.html) (microservices.io).
+- Documentação do Kubernetes, [*Service*](https://kubernetes.io/docs/concepts/services-networking/service/).

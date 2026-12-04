@@ -1,0 +1,92 @@
+---
+title: Service discovery
+description: How services find each other's instances when addresses change all the time.
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+With autoscaling and containers, instances come and go every minute, and addresses hardcoded in configuration stop working. **Service discovery** keeps an up-to-date **registry** of each service's healthy instances and lets clients find them by name, either by querying the registry themselves (**client-side discovery**) or through a load balancer that queries on their behalf (**server-side discovery**).
+</TLDR>
+
+## How it works
+
+```mermaid
+flowchart LR
+    I1["Instance A1"] -- "registers and renews" --> R[("Registry")]
+    I2["Instance A2"] -- "registers and renews" --> R
+    C["Client"] -- "where is A?" --> R
+    C -- "call" --> I1
+```
+
+1. **Registration**: the instance announces itself on startup (self-registration), or the platform registers it (the orchestrator knows the pods).
+2. **Health**: heartbeats, leases or health checks remove dead instances.
+3. **Lookup**: the client or a proxy resolves the service name to the list of healthy addresses.
+
+## Variations
+
+| Model | How | Examples | Pros | Cons |
+|---|---|---|---|---|
+| **Client-side** | A library queries the registry and balances | Eureka + Ribbon, gRPC with xDS | No extra hop; smart balancing | Logic in every language |
+| **Server-side** | The client calls a balancer that queries the registry | AWS ALB + target groups, Kubernetes Service | Simple client | One more hop and component |
+| **DNS** | The name resolves to instance IPs | Consul DNS, CoreDNS, Route 53 | Universal, any client understands it | DNS caching delays changes |
+| **Mesh** | A sidecar receives endpoints from the control plane | Istio, Linkerd | Transparent to the application | Mesh complexity |
+
+In Kubernetes, a `Service` combines registration (endpoints kept up to date by the orchestrator) with DNS discovery and per-node balancing.
+
+## The registry is critical infrastructure
+
+If the registry goes down, no service can find the others. So:
+
+- Run it replicated, usually on top of a consensus algorithm (etcd, Consul, ZooKeeper).
+- Clients should **cache the last known list** and keep working if the registry becomes unavailable.
+- During network partitions, prefer showing possibly dead instances over emptying the list: the client handles failures with timeouts and retries.
+
+<Tradeoffs
+  pros={[
+    'Dynamic addresses and autoscaling without config changes.',
+    'Unhealthy instances leave rotation automatically.',
+    'The foundation for client-side balancing and service meshes.',
+  ]}
+  cons={[
+    'The registry becomes a critical dependency for the whole system.',
+    'A window between an instance dying and leaving the registry.',
+    'Client-side discovery spreads logic across languages.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Environments with containers, autoscaling or frequent deploys.',
+    'Many services calling each other.',
+  ]}
+  avoid={[
+    'A few stable services behind fixed load balancers: the balancer already solves it.',
+    'Building your own registry when the platform already provides one.',
+  ]}
+/>
+
+<Pitfall title="Ignored DNS TTL">
+Many libraries and runtimes cache DNS resolutions far longer than the TTL, sometimes forever. With DNS-based discovery, clients keep calling instances that no longer exist. Check and tune the runtime's DNS cache.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between client-side and server-side discovery?', a: 'Client-side, the library queries the registry and picks the instance. Server-side, the client calls a balancer that does the lookup and routing.' },
+    { q: 'How do dead instances leave the registry?', a: 'Through heartbeats or leases that expire, or health checks run by the registry or the platform.' },
+    { q: 'What should a client do if the registry goes down?', a: 'Keep using the last known cached list, handling individual failures with timeouts and retries.' },
+    { q: 'Why do registries usually rely on consensus?', a: 'To stay available and consistent even if some nodes fail, since the whole system depends on them.' },
+  ]}
+/>
+
+<Related slugs={['architecture/load-balancing', 'architecture/service-mesh', 'distributed-patterns/leader-election', 'foundations/networking']} />
+
+## Further reading
+
+- Chris Richardson, [*Client-side discovery*](https://microservices.io/patterns/client-side-discovery.html), [*Server-side discovery*](https://microservices.io/patterns/server-side-discovery.html) and [*Service registry*](https://microservices.io/patterns/service-registry.html) (microservices.io).
+- Kubernetes documentation, [*Service*](https://kubernetes.io/docs/concepts/services-networking/service/).

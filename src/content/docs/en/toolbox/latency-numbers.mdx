@@ -1,0 +1,84 @@
+---
+title: Latency numbers
+description: Orders of magnitude for memory, disk, network and common services, to estimate where a request's time goes.
+level: fundamental
+sidebar:
+  order: 3
+---
+
+import { TLDR, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+You do not need exact values, but **the distance between layers**: memory is roughly a thousand times faster than an SSD, which is far faster than a round trip between continents. With that in mind it is easy to see which step dominates a request and where optimizing pays off.
+</TLDR>
+
+## Quick reference
+
+Approximate values for current hardware; use them as orders of magnitude.
+
+| Operation | Approximate time | On a human scale (1 ns = 1 s) |
+|---|---|---|
+| L1 cache access | 1 ns | 1 second |
+| L2 cache access | 4 ns | 4 seconds |
+| Branch mispredict | 5 ns | 5 seconds |
+| Uncontended mutex lock/unlock | 20 ns | 20 seconds |
+| Main memory access | 100 ns | almost 2 minutes |
+| Compress 1 KB | 1 µs | 17 minutes |
+| Read 1 MB sequentially from memory | 10 to 50 µs | a few hours |
+| NVMe SSD random read | 20 to 100 µs | a day |
+| Round trip within a cloud zone | 100 to 500 µs | a few days |
+| Read 1 MB sequentially from SSD | 0.2 to 1 ms | a week |
+| Simple Redis query in the same zone | 0.2 to 1 ms | a week |
+| Cloud network disk write (with fsync) | 1 to 3 ms | a month |
+| Round trip between zones in a region | 1 to 2 ms | three weeks |
+| HDD seek | 5 to 10 ms | four months |
+| Simple indexed relational query | 1 to 10 ms | up to four months |
+| Round trip São Paulo ↔ Virginia (US) | 110 to 130 ms | four years |
+| Round trip São Paulo ↔ Europe | 180 to 220 ms | six years |
+| New intercontinental TLS connection | 300 to 500 ms | over ten years |
+
+## What to take from the table
+
+- **Cross-region network dominates everything.** One intercontinental call costs more than thousands of local cache lookups. Avoid synchronous chatter between regions.
+- **Memory versus disk**: hot data in memory (cache, buffer pool) changes latency by orders of magnitude.
+- **Sequential versus random**: disks, SSDs included, read much better sequentially. That is why logs, LSM-trees and Kafka write in append mode.
+- **New connections are expensive**: reuse connections and use pools.
+- **Chained calls add up**: five services at 20 ms each in series give 100 ms, before counting the tail.
+
+## Latency budget
+
+Split the latency target across stages, like a financial budget:
+
+```mermaid
+flowchart LR
+    U["Target: 200 ms at p99"] --> N["Client network<br/>80 ms"]
+    U --> G["Edge and gateway<br/>10 ms"]
+    U --> S["Service<br/>30 ms"]
+    U --> D["Database and cache<br/>40 ms"]
+    U --> F["Headroom<br/>40 ms"]
+```
+
+When a stage overspends, the conversation about where to optimize becomes objective.
+
+<Pitfall title="The average hides the tail">
+A service with a 10 ms mean can have a 500 ms p99. When one request fans out to 50 services, the odds that at least one lands in the tail are high. Design and measure by high percentiles.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Roughly how many times faster is memory than an SSD random read?', a: 'About a thousand times: 100 ns versus tens to hundreds of microseconds.' },
+    { q: 'Why avoid synchronous calls between regions?', a: 'Each round trip costs 100 to 200 ms, more than almost any local processing, and the cost multiplies in chains.' },
+    { q: 'Why do systems like Kafka write in append mode?', a: 'Sequential writes are much faster than random writes, on HDDs and SSDs alike.' },
+    { q: 'What is a latency budget?', a: 'Splitting the total latency target across the request\'s stages, to know how much each may spend and where to optimize.' },
+  ]}
+/>
+
+<Related slugs={['foundations/networking', 'foundations/storage', 'data/caching', 'toolbox/estimation']} />
+
+## Further reading
+
+- Jeff Dean, *Numbers Everyone Should Know* (Google talks, from 2009).
+- Jeffrey Dean and Luiz André Barroso, *The Tail at Scale* (Communications of the ACM, 2013).
+- Colin Scott, *Latency Numbers Every Programmer Should Know*, interactive version by year.

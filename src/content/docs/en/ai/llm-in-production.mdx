@@ -1,0 +1,108 @@
+---
+title: LLMs in production
+description: Gateways, caching, limits, fallbacks, guardrails, evaluation and observability for systems that depend on language models.
+level: advanced
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Taking an LLM to production means applying the usual fundamentals to a new dependency: **resilience** (timeouts, retries, fallbacks), **capacity control** (rate and token limits), **cost** (caching, right-sized models), **security** (guardrails, prompt injection, permissions) and **measured quality** (evaluations and observability). The difference is that "working" is not binary: answer quality must be measured continuously.
+</TLDR>
+
+## Reference architecture
+
+```mermaid
+flowchart LR
+    APP["Application"] --> GW["AI gateway<br/>auth, limits, routing"]
+    GW --> IN["Input guardrails"]
+    IN --> C{"Cache?"}
+    C -->|"hit"| APP
+    C -->|"miss"| M1["Primary model"]
+    M1 -. "error or limit" .-> M2["Fallback model"]
+    M1 --> OUT["Output guardrails<br/>schema validation"]
+    M2 --> OUT
+    OUT --> APP
+    GW --> OBS[("Traces, costs, evaluations")]
+```
+
+## Concerns and techniques
+
+| Concern | Techniques |
+|---|---|
+| **Availability** | Timeouts, retries with backoff for transient and rate-limit errors, fallback to another model or region, degraded responses |
+| **Capacity** | Limits per user and per feature (requests and tokens), queues for batch work, batch APIs for anything non-interactive |
+| **Latency** | Streaming, short outputs, smaller models for simple steps, parallel calls |
+| **Cost** | Prompt caching for stable prefixes, response caching for repeated questions, routing to the smallest model that works, per-user budgets |
+| **Security** | Delimiting external content, filtering inputs and outputs, minimal tool permissions, human confirmation for sensitive actions, no secrets in prompts |
+| **Quality** | Offline evaluation sets, LLM-as-judge with clear criteria, sampling real traffic for review, user feedback |
+| **Observability** | A trace per call with prompt and model version, tokens, latency, cost, tool calls and validation result |
+
+## Continuous evaluation
+
+```mermaid
+flowchart LR
+    D["Real and hard cases"] --> E["Evaluation set"] --> R["Run on every prompt<br/>or model change"] --> M["Metrics per criterion"] --> G{"Better with<br/>no regression?"}
+    G -->|"yes"| DEP["Gradual deploy"]
+    G -->|"no"| D
+```
+
+- Start small: 20 to 50 representative cases already catch most regressions.
+- Prefer objective criteria (right field, valid format, cited the source) over subjective scores.
+- When using an LLM as a judge, calibrate it against human ratings.
+- Treat a model change like a code change: evaluate, deploy with a canary and monitor.
+
+## Semantic caching
+
+Beyond exact caching, you can reuse answers for **similar** questions by comparing embeddings. It saves a lot on frequent questions, but may return the answer to a subtly different question. Use conservative thresholds and avoid it for personalized or sensitive answers.
+
+<Tradeoffs
+  pros={[
+    'A central gateway gives control over cost, limits and provider switching.',
+    'Caching and model routing greatly reduce cost and latency.',
+    'Evaluations make prompt and model changes safe.',
+  ]}
+  cons={[
+    'More components on every call path.',
+    'Guardrails add latency and may block legitimate cases.',
+    'Building and maintaining evaluation sets takes ongoing effort.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'A gateway as soon as there is more than one application or model.',
+    'Evaluations from the first production version.',
+    'Fallbacks in any critical interactive flow.',
+  ]}
+  avoid={[
+    'Semantic caching for personalized answers or ones that depend on user data.',
+    'Switching models in production without running the evaluation set.',
+  ]}
+/>
+
+<Pitfall title="Retries that multiply cost">
+Retrying long calls on any error, including content validation failures, can multiply cost without improving the result. Retry only transient and rate-limit errors, with backoff and a budget, and handle validation failures with a targeted correction or a degraded response.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is an AI gateway for?', a: 'Centralizing authentication, rate and token limits, routing and fallback between models, caching, cost tracking and observability.' },
+    { q: 'How do you cut the cost of an LLM system?', a: 'Prompt caching for stable prefixes, response caching, routing to the smallest model that works, short outputs and batch APIs for non-interactive work.' },
+    { q: 'What should be logged for every LLM call?', a: 'Prompt and model version, input and output tokens, latency, cost, tool calls and validation results.' },
+    { q: 'What is the risk of semantic caching?', a: 'Returning the answer to a question that looks similar but differs in an important detail.' },
+  ]}
+/>
+
+<Related slugs={['ai/llm-fundamentals', 'ai/agent-patterns', 'reliability/resilience-patterns', 'reliability/observability']} />
+
+## Further reading
+
+- Chip Huyen, *AI Engineering* (O'Reilly, 2025).
+- Hamel Husain, [*Your AI Product Needs Evals*](https://hamel.dev/blog/posts/evals/) (2024).
+- OWASP, [*Top 10 for LLM Applications*](https://genai.owasp.org/llm-top-10/).
+- Anthropic, [*Prompt caching*](https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching).

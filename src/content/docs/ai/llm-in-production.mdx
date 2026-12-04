@@ -1,0 +1,108 @@
+---
+title: LLMs em produção
+description: Gateway, cache, limites, fallbacks, guardrails, avaliação e observabilidade para sistemas que dependem de modelos de linguagem.
+level: advanced
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Levar um LLM para produção é aplicar os fundamentos de sempre a uma dependência nova: **resiliência** (timeouts, retries, fallbacks), **controle de capacidade** (limites de taxa e de tokens), **custo** (cache, modelos adequados), **segurança** (guardrails, injeção de prompt, permissões) e **qualidade medida** (avaliações e observabilidade). A diferença é que "funcionar" não é binário: é preciso medir a qualidade das respostas continuamente.
+</TLDR>
+
+## Arquitetura de referência
+
+```mermaid
+flowchart LR
+    APP["Aplicação"] --> GW["Gateway de IA<br/>auth, limites, roteamento"]
+    GW --> IN["Guardrails de entrada"]
+    IN --> C{"Cache?"}
+    C -->|"acerto"| APP
+    C -->|"falha"| M1["Modelo principal"]
+    M1 -. "erro ou limite" .-> M2["Modelo alternativo"]
+    M1 --> OUT["Guardrails de saída<br/>validação de esquema"]
+    M2 --> OUT
+    OUT --> APP
+    GW --> OBS[("Traces, custos, avaliações")]
+```
+
+## Preocupações e técnicas
+
+| Preocupação | Técnicas |
+|---|---|
+| **Disponibilidade** | Timeouts, retries com backoff para erros transitórios e de limite, fallback para outro modelo ou região, respostas degradadas |
+| **Capacidade** | Limites por usuário e por funcionalidade (requisições e tokens), filas para trabalho em lote, APIs de lote para o que não é interativo |
+| **Latência** | Streaming, saídas curtas, modelos menores para etapas simples, chamadas em paralelo |
+| **Custo** | Cache de prompt para prefixos estáveis, cache de respostas para perguntas repetidas, roteamento para o menor modelo que resolve, orçamento por usuário |
+| **Segurança** | Delimitar conteúdo externo, filtrar entradas e saídas, permissões mínimas para ferramentas, confirmação humana para ações sensíveis, não colocar segredos no prompt |
+| **Qualidade** | Conjuntos de avaliação offline, avaliação por LLM com critérios claros, amostragem de tráfego real para revisão, feedback dos usuários |
+| **Observabilidade** | Trace por chamada com versão do prompt e do modelo, tokens, latência, custo, chamadas de ferramentas e resultado da validação |
+
+## Avaliação contínua
+
+```mermaid
+flowchart LR
+    D["Casos reais e difíceis"] --> E["Conjunto de avaliação"] --> R["Rodar a cada mudança<br/>de prompt ou modelo"] --> M["Métricas por critério"] --> G{"Melhorou<br/>sem regressão?"}
+    G -->|"sim"| DEP["Deploy gradual"]
+    G -->|"não"| D
+```
+
+- Comece pequeno: 20 a 50 casos representativos já detectam a maioria das regressões.
+- Prefira critérios objetivos (campo correto, formato válido, citou a fonte) a notas subjetivas.
+- Quando usar um LLM como avaliador, calibre-o comparando com avaliações humanas.
+- Trate mudança de modelo como mudança de código: avalie, implante com canary e monitore.
+
+## Cache semântico
+
+Além do cache exato, é possível reaproveitar respostas para perguntas **parecidas**, comparando embeddings. Economiza muito em perguntas frequentes, mas pode devolver a resposta de uma pergunta sutilmente diferente. Use limiares conservadores e evite em respostas personalizadas ou sensíveis.
+
+<Tradeoffs
+  pros={[
+    'Gateway central dá controle de custo, limites e troca de provedores.',
+    'Cache e roteamento por modelo reduzem muito custo e latência.',
+    'Avaliações tornam mudanças de prompt e modelo seguras.',
+  ]}
+  cons={[
+    'Mais componentes no caminho de cada chamada.',
+    'Guardrails adicionam latência e podem bloquear casos legítimos.',
+    'Montar e manter conjuntos de avaliação exige esforço contínuo.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Gateway assim que houver mais de uma aplicação ou modelo.',
+    'Avaliações desde a primeira versão em produção.',
+    'Fallbacks em qualquer fluxo interativo crítico.',
+  ]}
+  avoid={[
+    'Cache semântico em respostas personalizadas ou que dependem de dados do usuário.',
+    'Trocar de modelo em produção sem rodar o conjunto de avaliação.',
+  ]}
+/>
+
+<Pitfall title="Retries que multiplicam o custo">
+Repetir chamadas longas em qualquer erro, inclusive validações de conteúdo, pode multiplicar o custo sem melhorar o resultado. Repita apenas erros transitórios e de limite, com backoff e orçamento, e trate falhas de validação com uma correção dirigida ou uma resposta degradada.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Para que serve um gateway de IA?', a: 'Centralizar autenticação, limites de taxa e tokens, roteamento e fallback entre modelos, cache, registro de custos e observabilidade.' },
+    { q: 'Como reduzir o custo de um sistema com LLM?', a: 'Cache de prompt para prefixos estáveis, cache de respostas, roteamento para o menor modelo que resolve, saídas curtas e APIs de lote para trabalho não interativo.' },
+    { q: 'O que registrar em cada chamada a um LLM?', a: 'Versão do prompt e do modelo, tokens de entrada e saída, latência, custo, chamadas de ferramentas e resultado das validações.' },
+    { q: 'Qual o risco do cache semântico?', a: 'Devolver a resposta de uma pergunta parecida, mas diferente em um detalhe importante.' },
+  ]}
+/>
+
+<Related slugs={['ai/llm-fundamentals', 'ai/agent-patterns', 'reliability/resilience-patterns', 'reliability/observability']} />
+
+## Para aprofundar
+
+- Chip Huyen, *AI Engineering* (O'Reilly, 2025).
+- Hamel Husain, [*Your AI Product Needs Evals*](https://hamel.dev/blog/posts/evals/) (2024).
+- OWASP, [*Top 10 for LLM Applications*](https://genai.owasp.org/llm-top-10/).
+- Anthropic, [*Prompt caching*](https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching).
