@@ -1,0 +1,134 @@
+---
+title: Lei de Little
+description: A equação de uma linha que liga vazão, latência e concorrência, e por que latência alta derruba pools.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Formula, LittleCalculator, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Em qualquer sistema estável, **itens dentro = taxa de chegada × tempo de permanência**. Conhecendo duas grandezas, você descobre a terceira. A consequência mais útil: se a latência dobra e o tráfego não muda, a concorrência também dobra, e é assim que pools de threads e conexões se esgotam.
+</TLDR>
+
+## A equação
+
+<Formula
+  name="Lei de Little"
+  expr="L = λ × W"
+  terms={[
+    { sym: 'L', desc: 'número médio de itens dentro do sistema (em processamento ou esperando)' },
+    { sym: 'λ', desc: 'taxa média de chegada (itens por unidade de tempo)' },
+    { sym: 'W', desc: 'tempo médio que cada item passa dentro do sistema' },
+  ]}
+/>
+
+John Little publicou a prova em 1961. O resultado surpreende pela generalidade: não depende da distribuição das chegadas, da ordem de atendimento nem do número de servidores. A única exigência é que o sistema seja **estável**, ou seja, que no longo prazo saia tanto quanto entra.
+
+"Sistema" é qualquer fronteira que você desenhar: um endpoint, um pool de conexões, uma fila do Kafka, um serviço inteiro ou uma loja física.
+
+## Três formas de usar
+
+```mermaid
+flowchart LR
+    A["λ e W conhecidos"] -->|"L = λ × W"| L["Quanta concorrência<br/>preciso suportar?"]
+    B["L e λ conhecidos"] -->|"W = L ÷ λ"| W["Quanto tempo um item<br/>vai esperar?"]
+    C["L e W conhecidos"] -->|"λ = L ÷ W"| R["Qual vazão máxima<br/>esse limite permite?"]
+```
+
+### 1. Dimensionar concorrência
+
+Uma API de checkout recebe **240 req/s** e cada requisição leva em média **180 ms**.
+
+L = 240 × 0,18 = **43,2 requisições em voo**, em média.
+
+Se cada instância aguenta 16 requisições simultâneas com conforto, você precisa de pelo menos 3 instâncias, mais a folga.
+
+### 2. Estimar espera em uma fila
+
+Um consumidor processa **300 mensagens/s** e a fila tem **9.000 mensagens** acumuladas. Em regime estável, quem entra agora espera cerca de:
+
+W = 9.000 ÷ 300 = **30 segundos**.
+
+Se o produto promete processar pedidos em menos de 10 segundos, você já sabe que precisa de mais consumidores antes de olhar qualquer dashboard.
+
+### 3. Descobrir o teto imposto por um limite
+
+Um pool tem **20 conexões** com o banco e cada consulta segura a conexão por **25 ms**. A vazão máxima sustentável desse pool é:
+
+λ = 20 ÷ 0,025 = **800 consultas/s**.
+
+Acima disso, requisições começam a esperar por conexão, a latência sobe e, pela própria lei, a concorrência sobe junto.
+
+## Teste no navegador
+
+<LittleCalculator />
+
+## O efeito cascata: quando a latência sobe
+
+Esse é o insight que mais aparece em incidentes. Volte ao pool de 20 conexões, agora recebendo **600 consultas/s**:
+
+| Situação | W (tempo por consulta) | L = λ × W | Cabe em 20 conexões? |
+|---|---|---|---|
+| Normal | 12 ms | 7,2 | Sim, com folga |
+| Índice faltando após deploy | 30 ms | 18 | No limite |
+| Banco com lock contention | 120 ms | 72 | Não: 52 consultas esperando |
+
+Nada mudou no tráfego. Apenas a latência de uma dependência subiu, e o serviço passou a ter mais trabalho em voo do que recursos para segurá-lo. As threads ficam presas esperando conexão, os timeouts disparam, os clientes fazem retry, o λ aumenta, e o ciclo se alimenta.
+
+Por isso, **timeouts curtos, limites de concorrência e circuit breakers** são, no fundo, ferramentas para impedir que W cresça sem controle.
+
+<Tradeoffs
+  pros={[
+    'Conta de padaria: funciona com médias que você já tem no APM.',
+    'Vale para qualquer fronteira: método, serviço, fila, cluster.',
+    'Explica por que lentidão vira indisponibilidade.',
+  ]}
+  cons={[
+    'Trabalha com médias: esconde caudas (p99) e picos.',
+    'Só vale para sistemas estáveis; durante sobrecarga, L cresce sem limite.',
+    'Não diz nada sobre a forma da fila; para isso é preciso teoria das filas.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Dimensionar pools de threads, conexões e workers.',
+    'Definir limites de concorrência e tamanho de filas.',
+    'Converter backlog em tempo de espera para alertas e SLOs.',
+    'Validar se um resultado de teste de carga faz sentido.',
+  ]}
+  avoid={[
+    'Prever comportamento de cauda (p99, p99.9) sem outra ferramenta.',
+    'Analisar sistemas em colapso, onde a entrada já supera a saída.',
+    'Substituir testes de carga: a lei aponta o alvo, o teste confirma.',
+  ]}
+/>
+
+<Pitfall title="Misturar unidades">
+O erro mais comum é multiplicar req/s por milissegundos. Converta W para segundos antes: 180 ms viram 0,18 s.
+</Pitfall>
+
+<Pitfall title="Dimensionar pela média e esquecer a folga">
+Se a média de L é 43, você não pode configurar exatamente 43 de concorrência. Perto de 100% de utilização, a espera cresce de forma explosiva. Trabalhe com 60 a 75% do teto e valide com teste de carga.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Um serviço recebe 1.000 req/s com latência média de 50 ms. Quantas requisições estão em voo?', a: 'L = 1.000 × 0,05 = 50 requisições simultâneas, em média.' },
+    { q: 'Se a latência de uma dependência triplica e o tráfego não muda, o que acontece com a concorrência?', a: 'Triplica também. É por isso que uma dependência lenta esgota pools de threads e conexões mesmo sem aumento de tráfego.' },
+    { q: 'Uma fila tem 12.000 mensagens e os consumidores processam 400/s. Qual é a espera estimada?', a: 'W = 12.000 ÷ 400 = 30 segundos, assumindo que a taxa de chegada não supera a de processamento.' },
+    { q: 'Por que a lei exige um sistema estável?', a: 'Porque ela relaciona médias de longo prazo. Se chega mais do que sai, L cresce indefinidamente e não existe uma média estável para calcular.' },
+  ]}
+/>
+
+<Related slugs={['performance/queueing-theory', 'performance/load-testing', 'reliability/resilience-patterns', 'data/cap-pacelc']} />
+
+## Para aprofundar
+
+- John D. C. Little, *A Proof for the Queuing Formula: L = λW* (Operations Research, 1961).
+- Neil Gunther, *Guerrilla Capacity Planning* (2007).
+- Mor Harchol-Balter, *Performance Modeling and Design of Computer Systems* (2013).

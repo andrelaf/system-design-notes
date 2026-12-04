@@ -1,0 +1,129 @@
+---
+title: Testes de carga e estresse
+description: Como descobrir os limites do sistema antes dos usuários, com tipos de teste, métricas, preparação e um roteiro reutilizável.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um teste de performance responde perguntas que a arquitetura sozinha não responde: **quanto aguenta, onde quebra, como quebra e como se recupera**. Cada tipo de teste responde uma pergunta diferente. Um bom teste tem objetivo escrito, ambiente parecido com produção, carga realista e critérios de aprovação definidos antes de rodar.
+</TLDR>
+
+## Perguntas que um teste deve responder
+
+- Qual a vazão máxima mantendo o SLO de latência?
+- Qual recurso satura primeiro (CPU, pool de conexões, banco, rede)?
+- O que acontece acima do limite: degrada com elegância ou cai de vez?
+- Depois que a carga volta ao normal, o sistema se recupera sozinho?
+- O comportamento se mantém por horas, ou há vazamento de memória ou de conexões?
+- Ao dobrar as instâncias, a capacidade dobra?
+
+## Tipos de teste
+
+```mermaid
+flowchart LR
+    S["Smoke<br/>carga mínima"] --> L["Carga<br/>tráfego esperado"] --> ST["Estresse<br/>além do esperado"] --> B["Breakpoint<br/>até quebrar"]
+```
+
+| Tipo | Formato da carga | Pergunta |
+|---|---|---|
+| **Smoke** | Poucos usuários, poucos minutos | O script e o ambiente funcionam? |
+| **Carga** | Tráfego esperado no pico, sustentado | Atende o SLO no cenário previsto? |
+| **Estresse** | Acima do pico esperado | Como degrada e como se recupera? |
+| **Spike** | Salto súbito (ex.: 10× em 30 s) | Aguenta rajadas e o autoscaling reage a tempo? |
+| **Soak / resistência** | Carga moderada por horas | Há vazamentos ou degradação lenta? |
+| **Breakpoint** | Rampa crescente até falhar | Qual o limite real e qual o gargalo? |
+| **Escalabilidade** | Mesma rampa com 1, 2, 4 instâncias | A capacidade cresce proporcionalmente? |
+
+## Métricas para coletar
+
+- **Do lado do gerador**: vazão alcançada, distribuição de latência (p50, p95, p99), taxa de erro por tipo.
+- **Do lado do sistema**: utilização e saturação de cada recurso (método USE), tamanho de filas e pools, pausas de GC, lag de consumidores.
+- **De negócio**: pedidos concluídos, não só requisições HTTP com status 200.
+
+## Preparação
+
+1. **Objetivo escrito** e critérios de sucesso: "1.500 req/s com p99 abaixo de 300 ms e erros abaixo de 0,1%".
+2. **Ambiente** com a mesma topologia de produção, mesmo que menor. Registre as diferenças.
+3. **Dados realistas**: volume de banco parecido com produção; caches vazios geram números ruins, caches com uma única chave geram números bons demais.
+4. **Mix de tráfego** baseado em logs reais de produção.
+5. **Dependências externas**: use simuladores com latência realista, ou combine com os parceiros.
+6. **Aquecimento**: descarte os primeiros minutos (JIT, caches, pools).
+7. **Observabilidade ligada**: sem métricas do sistema, o teste só diz que algo quebrou, não por quê.
+
+## Ferramentas
+
+| Ferramenta | Estilo | Destaque |
+|---|---|---|
+| **k6** | Scripts em JavaScript | Leve, bom para CI, thresholds no código |
+| **Gatling** | Scala, Java ou Kotlin | Alto desempenho, relatórios detalhados |
+| **JMeter** | Interface gráfica e XML | Muitos protocolos, ecossistema grande |
+| **Locust** | Python | Comportamento de usuário em código simples |
+
+## Roteiro de teste reutilizável
+
+| Seção | Conteúdo |
+|---|---|
+| Contexto | Sistema, versão, mudança sendo validada |
+| Objetivos | Perguntas que o teste responde |
+| Critérios | Limites de latência, erro e vazão para aprovar |
+| Cenários | Tipo de teste, rampa, duração, mix de operações |
+| Ambiente | Topologia, tamanhos, diferenças para produção |
+| Resultados | Gráficos de vazão, latência, erros e recursos |
+| Gargalo | Recurso que saturou primeiro e evidência |
+| Recomendações | Ações, responsáveis, próximo teste |
+
+<Tradeoffs
+  pros={[
+    'Descobre limites e gargalos antes dos usuários.',
+    'Valida autoscaling, timeouts e circuit breakers sob pressão real.',
+    'Dá base numérica para o planejamento de capacidade.',
+  ]}
+  cons={[
+    'Ambientes realistas custam caro.',
+    'Resultados em ambientes diferentes de produção podem enganar.',
+    'Testes em produção exigem cuidado para não afetar clientes reais.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Antes de eventos de pico conhecidos (lançamentos, datas sazonais).',
+    'Após mudanças de arquitetura, de banco ou de infraestrutura.',
+    'De forma contínua no CI, com cenários curtos e thresholds automáticos.',
+  ]}
+  avoid={[
+    'Testar sem critério de sucesso definido antes.',
+    'Apontar geradores de carga para dependências de terceiros sem acordo prévio.',
+  ]}
+/>
+
+<Pitfall title="Omissão coordenada">
+Geradores em loop fechado (envia, espera a resposta, envia a próxima) diminuem o ritmo justamente quando o sistema fica lento, e as requisições que deveriam ter sido enviadas nesse intervalo nunca são medidas. O resultado subestima muito a latência. Prefira modelos de chegada aberta (taxa constante de requisições), disponíveis no k6 e no Gatling.
+</Pitfall>
+
+<Pitfall title="Gerador de carga como gargalo">
+Se a máquina que gera carga satura CPU ou rede, os números refletem o gerador, não o sistema. Monitore os geradores e distribua a carga entre vários.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre teste de carga e de estresse?', a: 'O de carga valida o comportamento no tráfego esperado. O de estresse vai além do esperado para ver como o sistema degrada e se recupera.' },
+    { q: 'Para que serve um teste soak?', a: 'Para encontrar problemas que só aparecem com o tempo: vazamento de memória, conexões não devolvidas, crescimento de filas e degradação gradual.' },
+    { q: 'O que é omissão coordenada?', a: 'Um viés de geradores em loop fechado que deixam de enviar requisições enquanto o sistema está lento, escondendo a latência real dos piores momentos.' },
+    { q: 'Por que usar dados realistas no banco de teste?', a: 'Porque o volume e a distribuição dos dados mudam planos de consulta, uso de índices e taxa de acerto de cache, alterando completamente os resultados.' },
+  ]}
+/>
+
+<Related slugs={['performance/scalability', 'performance/queueing-theory', 'reliability/observability', 'performance/littles-law']} />
+
+## Para aprofundar
+
+- Gil Tene, *How NOT to Measure Latency* (palestra, 2015).
+- Documentação do Grafana k6, *Test types*.
+- Brendan Gregg, *Systems Performance* (2ª ed., 2020).

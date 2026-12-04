@@ -1,0 +1,110 @@
+---
+title: API Gateway
+description: A porta de entrada única para APIs, com autenticação, limites e roteamento centralizados, e o risco de virar um gargalo de lógica.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **API Gateway** é o ponto de entrada único entre clientes externos e os serviços internos. Ele concentra preocupações transversais: **autenticação, autorização grossa, rate limiting, roteamento, versionamento, transformação e observabilidade**. Assim os serviços não repetem isso, e os clientes não precisam conhecer a topologia interna. O cuidado é não deixá-lo acumular regra de negócio.
+</TLDR>
+
+## O problema
+
+Com 30 microsserviços expostos diretamente, cada um precisa validar tokens, aplicar limites, registrar acessos e lidar com CORS. Os clientes precisam conhecer 30 endereços, e qualquer reorganização interna quebra integrações.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    M["App mobile"] --> GW
+    W["Web"] --> GW
+    P["Parceiros"] --> GW
+    GW["API Gateway<br/>auth, limites, roteamento"] --> S1["Pedidos"]
+    GW --> S2["Catálogo"]
+    GW --> S3["Pagamentos"]
+```
+
+## Responsabilidades típicas
+
+| Função | O que faz |
+|---|---|
+| **Roteamento** | `/v1/pedidos/*` vai para o serviço de pedidos |
+| **Autenticação** | Valida JWT, chaves de API, mTLS; repassa a identidade aos serviços |
+| **Autorização grossa** | Escopos e planos ("este parceiro pode acessar pagamentos?") |
+| **Rate limiting e quotas** | Por chave, cliente, plano ou rota |
+| **Transformação** | Ajuste de cabeçalhos, tradução de protocolo (REST para gRPC) |
+| **Agregação simples** | Juntar respostas de alguns serviços numa só (com moderação) |
+| **Cache** | Respostas públicas e idempotentes |
+| **Observabilidade** | Logs de acesso, métricas por rota, início do trace |
+| **Versionamento** | Convivência de `/v1` e `/v2`, depreciação com aviso |
+
+## Gateway versus load balancer
+
+| | Load balancer | API Gateway |
+|---|---|---|
+| Foco | Distribuir tráfego e saúde de instâncias | Gerenciar APIs como produto |
+| Entende | Conexões ou requisições HTTP | Identidade, planos, contratos, versões |
+| Normalmente | Fica atrás do gateway, por serviço | Fica na borda, na frente de vários serviços |
+
+Muitos produtos fazem os dois, mas as responsabilidades continuam diferentes.
+
+## Gerenciamento de APIs
+
+Para APIs expostas a parceiros, o gateway costuma vir com uma camada de gestão: portal de desenvolvedor, emissão de chaves, planos de uso, documentação (OpenAPI) e métricas por consumidor.
+
+Estratégias de versionamento:
+
+- **No caminho** (`/v2/pedidos`): explícito e fácil de rotear.
+- **Em cabeçalho** (`Accept: application/vnd.loja.v2+json`): URLs estáveis, menos visível.
+- **Evolução compatível**: adicionar campos sem remover; versão nova só para mudanças que quebram.
+
+<Tradeoffs
+  pros={[
+    'Preocupações transversais implementadas uma vez, de forma consistente.',
+    'Clientes isolados da topologia interna.',
+    'Visibilidade e controle centralizados sobre o tráfego externo.',
+  ]}
+  cons={[
+    'Mais um salto de latência e um componente crítico na borda.',
+    'Se centralizado demais, vira gargalo organizacional (todo time depende de um time de gateway).',
+    'Risco de acumular lógica de negócio e virar um monolito de borda.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Vários serviços expostos a clientes externos.',
+    'APIs públicas ou para parceiros, com chaves, planos e quotas.',
+    'Necessidade de autenticação e limites uniformes.',
+  ]}
+  avoid={[
+    'Colocar regras de negócio, orquestrações longas ou acesso a banco no gateway.',
+    'Usar o gateway de borda para tráfego entre serviços internos (é papel da malha ou de chamadas diretas).',
+  ]}
+/>
+
+<Pitfall title="Gateway como ponto único de falha">
+Toda requisição passa por ele. Rode várias instâncias em zonas diferentes, mantenha a configuração versionada e implante mudanças de rota de forma progressiva, como qualquer código.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Que tipo de lógica não deve ficar no API Gateway?', a: 'Regras de negócio, orquestração de processos e acesso a dados. O gateway trata de preocupações transversais: identidade, limites, roteamento, observabilidade.' },
+    { q: 'Qual a diferença entre API Gateway e load balancer?', a: 'O load balancer distribui tráfego entre instâncias saudáveis. O gateway gerencia APIs: autenticação, quotas, versões, transformação e roteamento entre serviços diferentes.' },
+    { q: 'Por que versionar APIs pelo caminho?', a: 'É explícito para o cliente, fácil de rotear e de observar, e permite manter versões antigas em paralelo durante a migração.' },
+    { q: 'Qual o risco organizacional de um gateway centralizado?', a: 'Todos os times dependem de um único time ou configuração para publicar mudanças, criando fila e acoplamento.' },
+  ]}
+/>
+
+<Related slugs={['architecture/bff', 'architecture/load-balancing', 'architecture/service-mesh', 'communication/sync-apis']} />
+
+## Para aprofundar
+
+- Chris Richardson, *Pattern: API Gateway / Backends for Frontends* (microservices.io).
+- Sam Newman, *Building Microservices* (2ª ed., 2021), capítulo sobre comunicação na borda.

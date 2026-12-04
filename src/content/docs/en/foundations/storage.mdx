@@ -1,0 +1,115 @@
+---
+title: Storage and RAID
+description: Block, file and object storage, the metrics that define a disk, and how RAID trades capacity for performance and redundancy.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Storage is chosen by **interface** (block, file or object) and by **performance profile** (IOPS, throughput and latency). **RAID** combines several disks to gain performance, redundancy or both, always at the cost of usable capacity. No RAID level is a backup.
+</TLDR>
+
+## The three dimensions of a disk
+
+| Metric | What it measures | Matters for |
+|---|---|---|
+| **IOPS** | Read and write operations per second | Databases, small random access |
+| **Throughput** (MB/s) | Volume transferred per second | Backups, video, analytics, large sequential reads |
+| **Latency** | Time of a single operation | Anything synchronous, especially database commits |
+
+<Formula
+  name="Throughput and IOPS"
+  expr="throughput = IOPS × block size"
+  terms={[
+    { sym: 'block size', desc: 'size of each I/O operation (4 KB, 64 KB, 1 MB...)' },
+  ]}
+/>
+
+A volume with 16 thousand IOPS at 16 KB blocks delivers about 250 MB/s. At 4 KB blocks, the same 16 thousand IOPS give only 62.5 MB/s.
+
+Latency orders of magnitude: HDD 5 to 10 ms (mechanical movement), SATA SSD around 0.1 ms, local NVMe 20 to 100 µs, cloud network disk 0.5 to 2 ms.
+
+## Block, file and object
+
+| Type | Interface | Examples | Good for | Limitation |
+|---|---|---|---|---|
+| **Block** | Raw volume, formatted by the OS | EBS, local disks, SAN | Databases, VM file systems | Usually attached to one machine at a time |
+| **File** | Folder hierarchy shared over the network (NFS, SMB) | EFS, Azure Files, NAS | Content shared between servers | Performance and locking under heavy concurrency |
+| **Object** | HTTP API: key to blob with metadata | S3, GCS, Azure Blob | Media, backups, data lakes, static files | No partial edits; higher per-operation latency |
+
+```mermaid
+flowchart LR
+    APP["Application"] -->|"SQL"| DB["Database"] --> BL[("Block")]
+    APP -->|"read/write on /mnt"| FS[("File")]
+    APP -->|"PUT/GET over HTTP"| OB[("Object")]
+```
+
+## RAID
+
+RAID (Redundant Array of Independent Disks) combines disks into one logical volume.
+
+| Level | How it works | Usable capacity (n disks) | Tolerates | Performance |
+|---|---|---|---|---|
+| **RAID 0** | Splits data into stripes | n | No failures | Best reads and writes |
+| **RAID 1** | Mirrors data | 1 disk | n − 1 failures | Good reads, writes like one disk |
+| **RAID 5** | Stripes with distributed parity | n − 1 | 1 failure | Good reads, writes penalized by parity math |
+| **RAID 6** | Stripes with double parity | n − 2 | 2 failures | Writes more penalized than RAID 5 |
+| **RAID 10** | Mirrors combined into stripes | n ÷ 2 | 1 per mirrored pair | Great reads and writes |
+
+With large disks, **rebuilding** after a failure takes hours or days, during which RAID 5 has no redundancy and is under stress. That is why RAID 6 and RAID 10 are preferred for large disks and critical data.
+
+In the cloud, managed volumes are already replicated internally; RAID 0 across volumes still shows up as a way to add up IOPS and throughput.
+
+## File systems
+
+They organize blocks into files and directories. **Journaling** (ext4, XFS, NTFS) records changes before applying them, avoiding corruption on crashes. **Copy-on-write** systems (ZFS, Btrfs) add cheap snapshots and checksums against silent corruption.
+
+<Tradeoffs
+  pros={[
+    'Object: practically unlimited scale and durability at low cost.',
+    'Block: lowest latency and full control for databases.',
+    'RAID: tolerance to disk failure and combined performance.',
+  ]}
+  cons={[
+    'Object: per-operation latency and no partial edits.',
+    'Shared file storage: bottlenecks and locking with many clients.',
+    'RAID: loses usable capacity and does not protect against deletion or logical corruption.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Block for databases and latency-sensitive workloads.',
+    'Object for user uploads, backups and analytical data.',
+    'RAID 10 for write-heavy databases on your own disks.',
+  ]}
+  avoid={[
+    'Network file shares as a makeshift database.',
+    'RAID 5 with very large disks for critical data.',
+  ]}
+/>
+
+<Pitfall title="RAID is not a backup">
+RAID protects against a disk's physical failure. A wrong `DELETE`, ransomware or a bug that corrupts data is replicated instantly to every disk in the array. Versioned backups and off-system copies remain mandatory.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between IOPS and throughput?', a: 'IOPS counts operations per second; throughput measures bytes per second. Throughput = IOPS × size of each operation.' },
+    { q: 'How much usable capacity does a RAID 6 with 8 disks of 4 TB provide?', a: '(8 − 2) × 4 TB = 24 TB, tolerating up to 2 disk failures.' },
+    { q: 'When should you use object storage instead of block?', a: 'For data accessed whole over the network (media, backups, static files, data lakes), when scale and cost matter more than per-operation latency.' },
+    { q: 'Why is RAID 5 risky with large disks?', a: 'Rebuilding after a failure takes a long time, and a second failure or a read error during that window causes data loss.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'reliability/spof-disaster-recovery', 'foundations/networking', 'data/replication']} />
+
+## Further reading
+
+- David Patterson, Garth Gibson and Randy Katz, *A Case for Redundant Arrays of Inexpensive Disks (RAID)* (SIGMOD, 1988).
+- Remzi and Andrea Arpaci-Dusseau, *Operating Systems: Three Easy Pieces*, chapters on persistence (available online).

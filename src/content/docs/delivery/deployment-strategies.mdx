@@ -1,0 +1,122 @@
+---
+title: Estratégias de deploy
+description: Big bang, rolling, blue-green, canary, shadow e feature flags, comparados por risco, custo e velocidade de rollback.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+A maior parte dos incidentes começa com uma mudança. Estratégias de deploy controlam **quantos usuários veem a versão nova**, **por quanto tempo** e **quão rápido dá para voltar**. Separar **implantar** (o código está em produção) de **liberar** (o usuário vê a funcionalidade) é a ideia que torna mudanças frequentes seguras.
+</TLDR>
+
+## Comparação
+
+| Estratégia | Como funciona | Raio de impacto | Rollback | Custo extra |
+|---|---|---|---|---|
+| **Big bang** | Para tudo, troca tudo, sobe | 100% | Lento: reimplantar a versão anterior | Nenhum, mas exige janela de manutenção |
+| **Rolling update** | Substitui instâncias aos poucos | Cresce gradualmente | Médio: rolar de volta | Pouco |
+| **Blue-green** | Dois ambientes completos; o tráfego vira de um para o outro | 100% na virada | Imediato: virar de volta | Dobro de infraestrutura durante a troca |
+| **Canary** | Uma fração pequena do tráfego vai para a versão nova; aumenta se as métricas estiverem boas | Pequeno e controlado | Imediato: zerar o canary | Roteamento por peso e boa observabilidade |
+| **Shadow (mirror)** | A versão nova recebe uma cópia do tráfego real, sem responder ao usuário | Zero para o usuário | Não se aplica | Infraestrutura duplicada; efeitos colaterais precisam ser neutralizados |
+| **Feature flag** | Código implantado desligado, ativado por configuração para grupos | Controlado por regra | Imediato: desligar a flag | Gestão do ciclo de vida das flags |
+| **Por shard ou célula** | Implanta em uma partição de clientes de cada vez | Uma célula | Rápido, por célula | Requer arquitetura particionada |
+
+## Canary na prática
+
+```mermaid
+flowchart LR
+    D["Deploy v2"] --> C1["1% do tráfego"] --> A1{"Métricas ok?"}
+    A1 -->|"sim"| C2["10%"] --> A2{"Métricas ok?"}
+    A2 -->|"sim"| C3["50%"] --> C4["100%"]
+    A1 -->|"não"| R["Rollback automático"]
+    A2 -->|"não"| R
+```
+
+- Compare canary e versão atual **lado a lado** no mesmo período: taxa de erro, latência p99, métricas de negócio (conversão, pagamentos aprovados).
+- Automatize a decisão: análise canary com limites definidos antes.
+- Tráfego pequeno demais não dá significância estatística; dê tempo suficiente em cada etapa.
+
+## Blue-green
+
+```mermaid
+flowchart LR
+    U["Usuários"] --> R["Roteador"]
+    R -->|"ativo"| B["Azul: v1"]
+    R -. "após validação" .-> G["Verde: v2"]
+```
+
+A versão nova sobe completa no ambiente ocioso, é testada com tráfego sintético e recebe a virada. O ambiente antigo fica de prontidão até a confiança na nova versão.
+
+## Feature flags
+
+Permitem implantar código inativo e ligá-lo por porcentagem, região, tipo de cliente ou usuário interno.
+
+- **Release flags**: temporárias, para liberar gradualmente. Devem ser removidas depois.
+- **Ops flags / kill switches**: desligam funcionalidades caras durante incidentes.
+- **Experimentos**: testes A/B.
+
+Flags esquecidas viram dívida: caminhos de código mortos e combinações nunca testadas. Tenha dono e data de validade para cada uma.
+
+## Migrações de banco e versionamento de esquema
+
+O código pode voltar atrás em segundos; o esquema do banco, não. Use o padrão **expand and contract** (expandir e contrair):
+
+1. **Expandir**: adicione a coluna ou tabela nova, sem remover nada. As duas versões do código funcionam.
+2. **Migrar**: a versão nova escreve nos dois formatos; um job preenche dados antigos.
+3. **Trocar leituras** para o formato novo.
+4. **Contrair**: depois de estável, remova o formato antigo em um deploy separado.
+
+Cada passo é compatível com a versão anterior e com a seguinte, o que mantém o rollback possível.
+
+<Tradeoffs
+  pros={[
+    'Exposição gradual limita o impacto de bugs.',
+    'Rollback rápido reduz o MTTR de incidentes causados por mudança.',
+    'Separar deploy de release permite entregar com frequência e baixo risco.',
+  ]}
+  cons={[
+    'Canary e blue-green exigem roteamento e observabilidade maduros.',
+    'Versões convivendo exigem compatibilidade de contratos e de esquema.',
+    'Feature flags acumulam complexidade se não forem removidas.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Rolling como padrão para serviços stateless.',
+    'Canary para mudanças em fluxos críticos com tráfego suficiente.',
+    'Blue-green quando o rollback precisa ser instantâneo e completo.',
+    'Shadow para validar reescritas ou novos motores com tráfego real.',
+  ]}
+  avoid={[
+    'Big bang em sistemas que não podem ter janela de manutenção.',
+    'Shadow em operações com efeito colateral (cobrar, enviar e-mail) sem isolá-las.',
+    'Remover colunas no mesmo deploy que para de usá-las.',
+  ]}
+/>
+
+<Pitfall title="Rollback impossível por causa do banco">
+A versão nova renomeia uma coluna. Dá erro, o time volta o código, e a versão antiga não encontra a coluna com o nome original. O rollback do código não desfaz a migração. Mudanças de esquema devem ser sempre compatíveis com as duas versões.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre deploy e release?', a: 'Deploy é colocar o código em produção. Release é tornar a funcionalidade visível aos usuários. Feature flags permitem fazer os dois em momentos diferentes.' },
+    { q: 'Quando preferir canary a blue-green?', a: 'Quando se quer limitar a exposição a uma pequena parcela dos usuários e decidir com base em métricas reais. Blue-green expõe todos de uma vez, mas volta instantaneamente.' },
+    { q: 'O que é shadow deployment?', a: 'Enviar uma cópia do tráfego real para a versão nova sem que ela responda aos usuários, para comparar resultados e desempenho sem risco.' },
+    { q: 'Explique o padrão expand and contract.', a: 'Mudanças de esquema em etapas compatíveis: adicionar o novo, escrever nos dois, migrar leituras e só então remover o antigo, mantendo o rollback possível em cada passo.' },
+  ]}
+/>
+
+<Related slugs={['reliability/cell-based-architecture', 'reliability/observability', 'architecture/service-mesh', 'reliability/resilience-patterns']} />
+
+## Para aprofundar
+
+- Jez Humble e David Farley, *Continuous Delivery* (2010).
+- Danilo Sato, *CanaryRelease* e *ParallelChange* (martinfowler.com).
+- Pete Hodgson, *Feature Toggles (aka Feature Flags)* (martinfowler.com, 2017).

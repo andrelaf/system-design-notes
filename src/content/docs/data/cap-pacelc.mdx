@@ -1,0 +1,136 @@
+---
+title: CAP e PACELC
+description: O que realmente se escolhe quando a rede falha, e o que se escolhe quando ela não falha.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Em um sistema distribuído a rede **vai** falhar. Quando isso acontece, cada operação precisa escolher entre responder com dados possivelmente velhos (**disponibilidade**) ou recusar até ter certeza (**consistência**). O PACELC completa a ideia: mesmo sem falha, existe uma troca permanente entre **latência** e **consistência**.
+</TLDR>
+
+## O problema
+
+Assim que um dado vive em mais de uma máquina, surge uma pergunta incômoda: o que fazer quando as máquinas param de conversar entre si, mas os clientes continuam chegando?
+
+Imagine dois data centers, Norte e Sul, cada um com uma cópia do estoque de ingressos de um show. O link entre eles cai. Um cliente no Sul tenta comprar o último ingresso. O nó Sul não sabe se o Norte já vendeu esse mesmo ingresso dois segundos atrás. Ele tem duas saídas honestas:
+
+1. **Vender mesmo assim** e reconciliar depois. O sistema continua de pé, mas pode vender o mesmo assento duas vezes.
+2. **Recusar a venda** até o link voltar. Ninguém recebe um ingresso duplicado, mas o Sul fica fora do ar para escrita.
+
+O teorema CAP formaliza esse dilema.
+
+## As três propriedades, com precisão
+
+| Letra | Significado formal | Tradução prática |
+|---|---|---|
+| **C** (Consistency) | Linearizabilidade: toda leitura vê a escrita mais recente, como se existisse uma única cópia. | "Nunca mostro dado velho." |
+| **A** (Availability) | Todo nó que não falhou responde a toda requisição, sem erro. | "Nunca digo não." |
+| **P** (Partition tolerance) | O sistema continua operando mesmo que mensagens entre nós se percam. | "Sobrevivo a uma rede quebrada." |
+
+A conjectura foi apresentada por Eric Brewer em 2000 e provada por Seth Gilbert e Nancy Lynch em 2002.
+
+## Por que "escolha 2 de 3" engana
+
+A frase popular sugere três combinações equivalentes (CA, CP, AP). Não são.
+
+- **P não é opcional.** Redes perdem pacotes, switches reiniciam, zonas de nuvem se isolam. Um sistema distribuído não escolhe se terá partições; escolhe apenas como se comportar durante elas.
+- **"CA" só existe sem distribuição.** Um banco em um único nó é "CA" porque não há rede entre réplicas para falhar. Basta adicionar uma réplica síncrona para a escolha voltar.
+- **A escolha não é global.** O mesmo sistema pode ser CP para "debitar saldo" e AP para "contar curtidas". A decisão é por operação, e às vezes por requisição.
+- **O mundo não é binário.** Entre "linearizável" e "qualquer coisa" existem vários níveis: leitura das próprias escritas, leituras monotônicas, consistência causal, staleness limitado.
+
+Uma leitura mais útil do CAP é:
+
+> **Durante uma partição, cada operação ou espera (C) ou arrisca (A).**
+
+## PACELC: o que acontece no dia a dia
+
+Partições são raras. O custo de consistência, por outro lado, é pago em **toda** requisição. Daniel Abadi propôs em 2010 o PACELC para capturar isso:
+
+> Se há **P**artição, escolha entre **A** e **C**; **E**lse (senão), escolha entre **L**atência e **C**onsistência.
+
+Por que existe troca sem falha? Porque para garantir que uma escrita é visível em todas as réplicas antes de confirmar, o líder precisa esperar a confirmação delas. Cada viagem de rede entre regiões custa dezenas de milissegundos. Confirmar só localmente e replicar depois é rápido, mas abre uma janela em que leitores podem ver o valor antigo.
+
+```mermaid
+flowchart TD
+    Q{"Existe partição<br/>de rede agora?"}
+    Q -- sim --> PA["Responder com o que tenho<br/>(prioriza A)"]
+    Q -- sim --> PC["Recusar ou esperar<br/>(prioriza C)"]
+    Q -- não --> EL["Confirmar logo e replicar depois<br/>(prioriza L)"]
+    Q -- não --> EC["Esperar as réplicas<br/>(prioriza C)"]
+```
+
+### Classificação de sistemas conhecidos
+
+A tabela descreve o comportamento **padrão**. Quase todos permitem ajustar por operação.
+
+| Perfil | Comportamento | Exemplos típicos |
+|---|---|---|
+| **PA/EL** | Disponível na falha, rápido no dia a dia. Converge depois. | Cassandra, DynamoDB (leitura eventual), Riak |
+| **PC/EC** | Consistente sempre. Paga em latência e em indisponibilidade parcial. | Spanner, CockroachDB, etcd, ZooKeeper |
+| **PA/EC** | Consistente no normal, mas prefere responder durante a falha. | MongoDB em algumas configurações |
+| **PC/EL** | Rápido no normal, mas se fecha durante a falha. | Raro; aparece em sistemas com cache local agressivo |
+
+## Ajustando o ponteiro: quóruns
+
+Em sistemas com N réplicas, você escolhe quantas precisam confirmar uma escrita (W) e quantas são consultadas numa leitura (R).
+
+- Se **R + W > N**, todo conjunto de leitura cruza pelo menos uma réplica que recebeu a última escrita. Você ganha leituras atualizadas, ao custo de mais latência.
+- Se **R + W ≤ N**, leituras podem não encontrar a última escrita. Você ganha velocidade e tolerância a falhas.
+
+Com N = 3, a configuração W = 2 e R = 2 tolera a perda de uma réplica e ainda garante sobreposição. W = 1 e R = 1 responde mais rápido, mas aceita leituras velhas.
+
+<Tradeoffs
+  pros={[
+    'Priorizar C: invariantes de negócio protegidas (saldo, estoque, unicidade).',
+    'Priorizar A: o produto continua funcionando com rede degradada.',
+    'Priorizar L: experiência rápida, sobretudo entre regiões distantes.',
+  ]}
+  cons={[
+    'Priorizar C: erros ou timeouts durante falhas, e latência maior entre regiões.',
+    'Priorizar A: conflitos para resolver depois (last-write-wins, CRDTs, merge manual).',
+    'Priorizar L: janelas em que usuários veem dados desatualizados.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Escolha consistência quando um erro de dado custa dinheiro, segurança ou confiança: pagamentos, reservas, controle de acesso.',
+    'Escolha disponibilidade quando o dado tolera atraso e conflitos são fáceis de resolver: contadores, feeds, carrinhos, telemetria.',
+  ]}
+  avoid={[
+    'Não force consistência forte em tudo "por segurança": a conta chega como latência e incidentes de indisponibilidade.',
+    'Não aceite consistência eventual sem definir como conflitos serão resolvidos.',
+  ]}
+/>
+
+<Pitfall title="Confundir o C do CAP com o C do ACID">
+No ACID, consistência significa que uma transação leva o banco de um estado válido a outro, respeitando regras e restrições. No CAP, significa que todas as réplicas parecem uma só. São conceitos diferentes que compartilham a mesma letra.
+</Pitfall>
+
+<Pitfall title="Achar que réplica de leitura é consistente">
+Uma réplica assíncrona usada para leitura é uma escolha EL. Se o usuário salva o perfil e é redirecionado para uma página que lê da réplica, ele pode não ver a própria alteração. Leia do primário logo após escritas do próprio usuário, ou use tokens de versão.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que "CA" não é uma opção real para um banco distribuído?', a: 'Porque partições de rede acontecem de qualquer forma. Um sistema com réplicas em máquinas diferentes precisa decidir o que fazer quando elas não se comunicam; "CA" só descreve sistemas sem distribuição.' },
+    { q: 'O que o PACELC acrescenta ao CAP?', a: 'A troca que existe mesmo sem falhas: para garantir consistência é preciso esperar réplicas, o que custa latência. Isso afeta todas as requisições, não só os momentos de partição.' },
+    { q: 'Com N = 5 réplicas, qual combinação mínima de R e W garante leituras atualizadas?', a: 'Qualquer combinação com R + W > 5, por exemplo W = 3 e R = 3. Para leituras muito baratas, W = 5 e R = 1, ao custo de escritas que falham se uma réplica cair.' },
+    { q: 'Dê um exemplo de sistema que deveria ser CP em uma operação e AP em outra.', a: 'Um e-commerce: o débito no estoque e no pagamento deve ser CP, enquanto a lista de produtos vistos recentemente ou as avaliações podem ser AP.' },
+  ]}
+/>
+
+<Related slugs={['data/replication', 'data/consistency-models', 'data/sharding', 'performance/littles-law']} />
+
+## Para aprofundar
+
+- Eric Brewer, *Towards Robust Distributed Systems* (PODC, 2000).
+- Seth Gilbert e Nancy Lynch, *Brewer's Conjecture and the Feasibility of Consistent, Available, Partition-Tolerant Web Services* (2002).
+- Daniel Abadi, *Consistency Tradeoffs in Modern Distributed Database System Design* (IEEE Computer, 2012).
+- Eric Brewer, *CAP Twelve Years Later: How the "Rules" Have Changed* (2012).

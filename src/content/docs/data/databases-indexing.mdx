@@ -1,0 +1,130 @@
+---
+title: Bancos de dados e indexação
+description: Famílias de bancos, motores de armazenamento e como índices trocam espaço e escrita por leitura rápida.
+level: fundamental
+sidebar:
+  order: 4
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Escolher um banco é escolher **o formato do dado** (tabelas, documentos, chave-valor, colunas, grafos) e **o motor que o guarda em disco** (B-tree ou LSM). Índices são estruturas extras que tornam leituras rápidas ao custo de espaço e de escritas mais caras. O padrão de acesso decide tudo isso.
+</TLDR>
+
+## Famílias de bancos
+
+| Família | Modelo | Brilha em | Sofre com | Exemplos |
+|---|---|---|---|---|
+| **Relacional** | Tabelas com esquema e joins | Integridade, consultas ad hoc, transações | Escala horizontal de escrita | PostgreSQL, MySQL |
+| **Documento** | JSON aninhado por registro | Agregados lidos de uma vez, esquema flexível | Relações muitos-para-muitos | MongoDB, Couchbase |
+| **Chave-valor** | Valor opaco acessado por chave | Latência mínima, cache, sessão | Consultas por atributo | Redis, DynamoDB |
+| **Colunar largo** | Linhas com colunas dinâmicas, particionadas por chave | Escrita massiva, séries por entidade | Joins e consultas fora da chave | Cassandra, ScyllaDB, HBase |
+| **Grafo** | Nós e arestas | Travessias de relacionamento | Agregações em massa | Neo4j, Neptune |
+| **Séries temporais** | Pontos indexados por tempo | Métricas, telemetria, retenção | Atualizações pontuais | TimescaleDB, InfluxDB |
+| **Busca** | Índice invertido de termos | Texto livre, relevância, facetas | Fonte da verdade transacional | Elasticsearch, OpenSearch |
+
+## Linha ou coluna
+
+- **Orientado a linha (OLTP)**: guarda todos os campos de um registro juntos. Ótimo para "busque o pedido 8812 inteiro".
+- **Orientado a coluna (OLAP)**: guarda cada coluna separada e comprimida. Ótimo para "some o valor de todos os pedidos de março", que lê duas colunas de milhões de linhas.
+
+Sistemas transacionais e analíticos costumam ser separados, com o dado fluindo de um para o outro por CDC ou ETL.
+
+## Motores de armazenamento
+
+```mermaid
+flowchart TB
+    subgraph BT["B-tree: atualiza no lugar"]
+        R["Raiz"] --> I1["Nó interno"] --> F1["Folha: página de 8 KB"]
+    end
+    subgraph LSM["LSM-tree: acrescenta e compacta"]
+        M["Memtable em memória"] -->|"flush"| S1["SSTable nível 0"]
+        S1 -->|"compactação"| S2["SSTable nível 1"]
+    end
+```
+
+| | B-tree | LSM-tree |
+|---|---|---|
+| Escrita | Atualiza páginas no lugar; escrita aleatória | Acrescenta em memória e grava sequencialmente; muito rápida |
+| Leitura | Previsível: poucas páginas por busca | Pode consultar vários arquivos; usa bloom filters |
+| Custo oculto | Fragmentação de páginas | Compactação em segundo plano consome CPU e I/O |
+| Usado em | PostgreSQL, MySQL InnoDB, SQL Server | Cassandra, RocksDB, ScyllaDB, LevelDB |
+
+## Índices
+
+Sem índice, buscar `email = 'ana@exemplo.com'` em 50 milhões de linhas exige ler todas (full scan). Com um índice B-tree, são poucos saltos, porque a altura da árvore cresce de forma logarítmica.
+
+<Formula
+  name="Altura aproximada de uma B-tree"
+  expr="h ≈ log_f(N)"
+  terms={[
+    { sym: 'N', desc: 'número de chaves indexadas' },
+    { sym: 'f', desc: 'fan-out: quantas chaves cabem em um nó (centenas, em páginas de 8 a 16 KB)' },
+  ]}
+/>
+
+Com fan-out de 400, uma árvore de altura 3 já endereça 64 milhões de chaves. Por isso buscas indexadas ficam em poucas leituras de página mesmo em tabelas enormes.
+
+### Tipos de índice
+
+- **Primário / clusterizado**: define a ordem física dos dados. Só pode haver um.
+- **Secundário**: aponta para a linha (ou para a chave primária). Pode haver vários.
+- **Composto**: várias colunas, na ordem declarada. `(cliente_id, criado_em)` atende `WHERE cliente_id = ?` e `WHERE cliente_id = ? ORDER BY criado_em`, mas não `WHERE criado_em > ?` sozinho.
+- **De cobertura**: inclui todas as colunas que a consulta precisa, evitando ir à tabela.
+- **Hash**: só igualdade, muito rápido.
+- **Invertido**: termo para lista de documentos; base da busca textual.
+- **Parcial**: indexa só as linhas que satisfazem um filtro, como `WHERE status = 'pendente'`.
+
+<Tradeoffs
+  pros={[
+    'Leituras de milissegundos em tabelas de qualquer tamanho.',
+    'Ordenação e paginação baratas quando seguem o índice.',
+    'Índices únicos garantem integridade no próprio banco.',
+  ]}
+  cons={[
+    'Cada índice é atualizado em cada escrita: mais índices, escritas mais lentas.',
+    'Ocupam espaço e memória (buffer pool).',
+    'Índices não usados custam sem entregar nada.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Indexe colunas usadas em filtros, joins e ordenações de consultas frequentes.',
+    'Use índices compostos na ordem: igualdade primeiro, intervalo depois.',
+    'Prefira LSM para cargas com muitas escritas e leituras por chave.',
+  ]}
+  avoid={[
+    'Indexar colunas de baixa seletividade (ex.: booleano) sem filtro parcial.',
+    'Criar índices "por via das dúvidas" em tabelas com escrita intensa.',
+    'Escolher um banco pela moda em vez do padrão de acesso.',
+  ]}
+/>
+
+<Pitfall title="Função na coluna indexada">
+`WHERE LOWER(email) = ?` não usa um índice em `email`. Crie um índice de expressão sobre `LOWER(email)` ou normalize o dado na escrita.
+</Pitfall>
+
+<Pitfall title="Paginação com OFFSET alto">
+`OFFSET 100000` obriga o banco a percorrer e descartar 100 mil linhas. Use paginação por cursor (keyset): `WHERE id > :ultimo_id ORDER BY id LIMIT 50`.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que LSM-trees escrevem mais rápido que B-trees?', a: 'Porque transformam escritas aleatórias em sequenciais: tudo vai para uma estrutura em memória e é gravado em lote em arquivos imutáveis. O custo é pago depois, na compactação e em leituras que consultam vários arquivos.' },
+    { q: 'Um índice (a, b, c) atende uma consulta só por b?', a: 'Em geral não, porque o índice está ordenado primeiro por a. Ele atende filtros pelo prefixo: a; a e b; a, b e c.' },
+    { q: 'O que é um índice de cobertura?', a: 'Um índice que contém todas as colunas que a consulta precisa, permitindo responder sem acessar a tabela.' },
+    { q: 'Quando escolher um banco de documentos em vez de relacional?', a: 'Quando o dado é lido e escrito como um agregado (ex.: pedido com seus itens), o esquema varia entre registros e há poucas relações muitos-para-muitos.' },
+  ]}
+/>
+
+<Related slugs={['data/sharding', 'data/replication', 'data/caching', 'foundations/storage']} />
+
+## Para aprofundar
+
+- Rudolf Bayer e Edward McCreight, *Organization and Maintenance of Large Ordered Indexes* (1972).
+- Patrick O'Neil et al., *The Log-Structured Merge-Tree (LSM-Tree)* (1996).
+- Documentação do PostgreSQL, capítulo *Indexes*.

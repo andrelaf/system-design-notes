@@ -1,0 +1,136 @@
+---
+title: Teoria das filas
+description: Por que a latência explode perto de 100% de utilização, e como variabilidade e agrupamento de servidores mudam a conta.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Todo recurso com demanda variável forma fila. A teoria das filas mostra que o tempo de espera não cresce de forma linear com a utilização: ele **explode** quando a utilização se aproxima de 100%. Além da utilização, a **variabilidade** das chegadas e do atendimento aumenta a espera, e **juntar servidores numa fila única** reduz a espera em comparação com filas separadas.
+</TLDR>
+
+## Vocabulário
+
+| Símbolo | Significado |
+|---|---|
+| **λ** | Taxa de chegada (requisições por segundo) |
+| **μ** | Taxa de atendimento de um servidor (requisições por segundo) |
+| **ρ = λ ÷ μ** | Utilização: fração do tempo em que o servidor está ocupado |
+| **c** | Número de servidores |
+| **W** | Tempo total no sistema (espera + atendimento) |
+
+A notação de Kendall descreve cada modelo: **M/M/1** significa chegadas aleatórias (Markovianas), atendimento com tempo aleatório e 1 servidor. **M/M/c** tem c servidores compartilhando uma fila.
+
+## A curva que explica incidentes
+
+Para o modelo M/M/1:
+
+<Formula
+  name="Tempo no sistema, M/M/1"
+  expr="W = 1 ÷ (μ − λ) = S ÷ (1 − ρ)"
+  terms={[
+    { sym: 'S', desc: 'tempo médio de atendimento (1 ÷ μ)' },
+    { sym: 'ρ', desc: 'utilização, entre 0 e 1' },
+  ]}
+/>
+
+Com atendimento médio de 20 ms:
+
+| Utilização (ρ) | Multiplicador 1 ÷ (1 − ρ) | Tempo médio no sistema |
+|---|---|---|
+| 50% | 2× | 40 ms |
+| 70% | 3,3× | 67 ms |
+| 80% | 5× | 100 ms |
+| 90% | 10× | 200 ms |
+| 95% | 20× | 400 ms |
+| 99% | 100× | 2 s |
+
+Ir de 80% para 90% de utilização **dobra** a latência. De 90% para 99%, multiplica por dez. Por isso, rodar servidores "bem aproveitados" a 95% é receita para tempos de resposta instáveis.
+
+```mermaid
+flowchart LR
+    A["ρ baixo<br/>fila quase vazia"] --> B["ρ ~ 70-80%<br/>espera perceptível"] --> C["ρ > 90%<br/>pequenas variações<br/>viram filas enormes"]
+```
+
+## Variabilidade
+
+Dois serviços com a mesma média de atendimento podem ter latências muito diferentes. A **fórmula de Kingman** aproxima a espera em fila para casos gerais:
+
+<Formula
+  name="Aproximação de Kingman (G/G/1)"
+  expr="Wq ≈ (ρ ÷ (1 − ρ)) × ((Ca² + Cs²) ÷ 2) × S"
+  terms={[
+    { sym: 'Ca', desc: 'coeficiente de variação das chegadas (desvio ÷ média)' },
+    { sym: 'Cs', desc: 'coeficiente de variação do atendimento' },
+    { sym: 'S', desc: 'tempo médio de atendimento' },
+  ]}
+/>
+
+A espera é o produto de três fatores: **utilização × variabilidade × tempo de atendimento**. Reduzir qualquer um ajuda. Em especial:
+
+- Requisições muito heterogêneas na mesma fila (uma leva 5 ms, outra 3 s) aumentam Cs. Separe-as em filas ou pools distintos.
+- Chegadas em rajada (jobs agendados no minuto cheio, retries sincronizados) aumentam Ca. Espalhe com jitter.
+
+## Uma fila, vários servidores
+
+Compare 4 caixas de supermercado com 4 filas separadas versus 4 caixas com **uma fila única**. Na fila única, nenhum caixa fica ocioso enquanto há clientes esperando em outra fila, e um cliente lento não prende todos atrás dele.
+
+Em sistemas: um pool compartilhado de workers consumindo de uma fila (M/M/c) tem espera menor do que dividir o tráfego fixamente entre servidores com filas próprias. Esse é o mesmo argumento que favorece balanceadores do tipo *least connections* sobre distribuição aleatória.
+
+## Modelando a carga
+
+- **Padrão de chegada**: constante, diário (picos em horário comercial), sazonal, em rajadas.
+- **Fator de pico**: razão entre o pico e a média. Um sistema com média de 400 req/s e fator 3 precisa aguentar 1.200 req/s.
+- **Mistura de operações**: proporção de leituras, escritas e operações caras.
+- **Cauda de atendimento**: o p99 do tempo de atendimento influencia a fila mais do que a média sugere.
+
+<Tradeoffs
+  pros={[
+    'Explica por que folga de capacidade é necessária, com números.',
+    'Orienta decisões de arquitetura: separar filas, juntar pools, reduzir rajadas.',
+    'Permite estimar latência antes de construir ou comprar capacidade.',
+  ]}
+  cons={[
+    'Modelos assumem distribuições que a realidade nem sempre segue.',
+    'Sistemas reais têm várias filas encadeadas e retroalimentação (retries).',
+    'Não substitui medição: serve para orientar e validar testes.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Definir utilização-alvo de servidores, pools e consumidores.',
+    'Decidir entre filas dedicadas e pools compartilhados.',
+    'Explicar para o negócio por que 60% de uso não é desperdício.',
+  ]}
+  avoid={[
+    'Prever o p99 exato de um sistema complexo só com fórmulas.',
+    'Aplicar M/M/1 em cargas fortemente em rajada sem ajustar a variabilidade.',
+  ]}
+/>
+
+<Pitfall title="Autoscaling por CPU a 90%">
+Se o autoscaler só adiciona instâncias quando a CPU passa de 90%, o sistema já está na parte íngreme da curva quando a nova capacidade ainda está subindo. Alvos entre 50% e 70% dão espaço para absorver picos durante o tempo de escalar.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Num M/M/1 com atendimento de 10 ms, qual o tempo no sistema a 75% de utilização?', a: 'W = S ÷ (1 − ρ) = 10 ÷ 0,25 = 40 ms.' },
+    { q: 'Por que a latência explode perto de 100% de utilização?', a: 'Porque não sobra capacidade para absorver variações: qualquer rajada forma fila, e a fila só é drenada pela pequena folga restante, que tende a zero.' },
+    { q: 'O que a fórmula de Kingman ensina além da utilização?', a: 'Que a variabilidade das chegadas e do atendimento multiplica a espera. Reduzir rajadas e separar requisições heterogêneas diminui filas sem mudar a utilização.' },
+    { q: 'Por que uma fila única com vários servidores é melhor que filas separadas?', a: 'Porque nenhum servidor fica ocioso enquanto há trabalho esperando, e um item lento não bloqueia uma fila inteira.' },
+  ]}
+/>
+
+<Related slugs={['performance/littles-law', 'performance/scalability', 'performance/load-testing', 'reliability/bulkhead']} />
+
+## Para aprofundar
+
+- Leonard Kleinrock, *Queueing Systems, Volume 1: Theory* (1975).
+- J. F. C. Kingman, *The single server queue in heavy traffic* (1961).
+- Mor Harchol-Balter, *Performance Modeling and Design of Computer Systems* (2013).

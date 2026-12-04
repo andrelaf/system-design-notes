@@ -1,0 +1,121 @@
+---
+title: Load balancers e proxies reversos
+description: Distribuir tráfego entre instâncias, remover as doentes e escolher o algoritmo e a camada certos.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **load balancer** recebe o tráfego e o distribui entre várias instâncias, retirando de rotação as que falham nos health checks. É o que torna possível escalar horizontalmente e fazer deploy sem parar o serviço. As decisões principais são **em que camada** ele atua (L4, transporte, ou L7, aplicação) e **qual algoritmo** escolhe o destino.
+</TLDR>
+
+## O problema
+
+Sem balanceamento, o tráfego vai para um servidor só, que limita a capacidade e é um ponto único de falha. Com DNS apontando para vários IPs, a distribuição é grosseira, depende de cache dos clientes e não percebe servidores mortos.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    C["Clientes"] --> LB["Load balancer<br/>TLS, health checks"]
+    LB --> A["Instância A"]
+    LB --> B["Instância B"]
+    LB -. "fora de rotação" .-> X["Instância C (falhando)"]
+```
+
+Funções típicas:
+
+- **Distribuir** requisições ou conexões.
+- **Health checks** ativos (sonda periódica) e passivos (observar erros reais).
+- **Terminar TLS**, aliviando os servidores.
+- **Drenar conexões** durante deploys, deixando as requisições em curso terminarem.
+- **Proxy reverso**: esconder a topologia interna, comprimir, aplicar limites e cabeçalhos.
+
+## L4 versus L7
+
+| | L4 (transporte) | L7 (aplicação) |
+|---|---|---|
+| Enxerga | IP, porta, TCP/UDP | HTTP: caminho, cabeçalhos, cookies, método |
+| Decide por | Conexão | Requisição |
+| Desempenho | Altíssimo, baixa latência | Um pouco maior, mais CPU |
+| Recursos | Simples, protocolo-agnóstico | Roteamento por caminho, reescrita, retries, canary |
+| Exemplos | AWS NLB, IPVS, Maglev | NGINX, HAProxy, Envoy, AWS ALB |
+
+Com HTTP/2 e gRPC, um L4 balanceia **conexões longas** que carregam milhares de requisições: uma instância pode ficar sobrecarregada enquanto outras ficam ociosas. Nesses casos, prefira L7 ou balanceamento no cliente.
+
+## Algoritmos
+
+| Algoritmo | Como escolhe | Bom quando | Fraqueza |
+|---|---|---|---|
+| **Round robin** | Um de cada vez, em ciclo | Requisições e servidores homogêneos | Ignora carga atual |
+| **Round robin ponderado** | Proporcional a pesos | Servidores de tamanhos diferentes | Pesos estáticos |
+| **Least connections** | Menos conexões ativas | Requisições com duração variável | Precisa de estado no balanceador |
+| **Least response time** | Menor latência observada | Desempenho heterogêneo | Pode oscilar |
+| **Power of two choices** | Sorteia dois e escolhe o menos carregado | Muitos balanceadores sem estado compartilhado | Probabilístico |
+| **Hash (IP, cabeçalho, chave)** | Mesma chave, mesmo destino | Afinidade, cache local por chave | Desbalanceia com chaves quentes |
+| **Hash consistente** | Anel de servidores | Caches distribuídos; mudança move poucas chaves | Requer nós virtuais |
+
+**Power of two choices** é um resultado elegante: escolher o melhor entre dois aleatórios reduz drasticamente o desequilíbrio em comparação com uma escolha aleatória simples, sem precisar conhecer o estado de todos.
+
+## Sessões e afinidade
+
+**Sticky sessions** mandam o mesmo usuário sempre para a mesma instância. Funciona, mas desequilibra a carga e perde a sessão se a instância cair. Prefira aplicações sem estado, com sessão num store compartilhado ou num token.
+
+## Onde o balanceamento acontece
+
+- **DNS / GSLB**: entre regiões, por geografia ou saúde.
+- **Borda / anycast**: CDNs e balanceadores globais.
+- **Balanceador central**: na frente de um serviço.
+- **No cliente**: a biblioteca conhece as instâncias (via service discovery) e escolhe (comum com gRPC).
+- **Sidecar**: em [service mesh](../service-mesh/), cada serviço tem seu proxy local.
+
+<Tradeoffs
+  pros={[
+    'Escala horizontal e remoção automática de instâncias doentes.',
+    'Deploys sem indisponibilidade com drenagem de conexões.',
+    'Ponto central para TLS, limites e roteamento.',
+  ]}
+  cons={[
+    'O próprio balanceador precisa de redundância.',
+    'Mais um salto de rede e mais um componente para operar.',
+    'Health checks mal desenhados podem tirar todas as instâncias de rotação.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Sempre que houver mais de uma instância de um serviço.',
+    'L7 para HTTP com roteamento por caminho, canary e gRPC.',
+    'L4 para protocolos não HTTP ou vazão extrema.',
+  ]}
+  avoid={[
+    'Sticky sessions como solução padrão para estado.',
+    'Round robin simples com requisições de duração muito variável.',
+  ]}
+/>
+
+<Pitfall title="Health check que verifica dependências">
+Se o health check falha quando o banco está lento, todas as instâncias saem de rotação ao mesmo tempo e o serviço cai por completo, mesmo podendo servir respostas degradadas. Separe **liveness** (o processo está vivo) de **readiness** (pode receber tráfego), e evite que uma dependência compartilhada derrube todos os checks.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a principal diferença entre balanceamento L4 e L7?', a: 'L4 decide por conexão, olhando IP e porta. L7 entende o protocolo de aplicação e decide por requisição, podendo usar caminho, cabeçalhos e cookies.' },
+    { q: 'Por que um L4 balanceia mal tráfego gRPC?', a: 'Porque gRPC usa conexões HTTP/2 longas que carregam muitas requisições. O L4 distribui conexões, então uma instância pode receber muito mais requisições que outras.' },
+    { q: 'O que é power of two choices?', a: 'Sortear dois destinos e enviar ao menos carregado. Reduz muito o desequilíbrio sem exigir visão global da carga.' },
+    { q: 'Por que evitar sticky sessions?', a: 'Desequilibram a carga, dificultam escalar e drenar instâncias, e perdem o estado do usuário quando a instância cai.' },
+  ]}
+/>
+
+<Related slugs={['architecture/api-gateway', 'architecture/service-mesh', 'performance/queueing-theory', 'foundations/networking']} />
+
+## Para aprofundar
+
+- Michael Mitzenmacher, *The Power of Two Choices in Randomized Load Balancing* (2001).
+- Daniel Eisenbud et al., *Maglev: A Fast and Reliable Software Network Load Balancer* (NSDI, 2016).
+- Documentação do Envoy, *Load balancing*.

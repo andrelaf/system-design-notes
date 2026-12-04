@@ -1,0 +1,114 @@
+---
+title: Monolitos, microsserviços e domínios
+description: Como decidir onde cortar um sistema, por que fronteiras de domínio importam mais que tamanho e o que a Lei de Conway tem a ver com isso.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **monolito** é implantado como uma unidade; **microsserviços** são unidades implantadas e escaladas de forma independente, cada uma dona dos seus dados. Nenhum dos dois é melhor em absoluto: microsserviços trocam complexidade de código por complexidade de rede e de operação. O que define uma boa divisão não é o tamanho, e sim **fronteiras de domínio** estáveis, e a estrutura dos times acaba se refletindo na arquitetura (**Lei de Conway**).
+</TLDR>
+
+## O espectro
+
+```mermaid
+flowchart LR
+    A["Monolito<br/>bagunçado"] --> B["Monolito<br/>modular"] --> C["Poucos serviços<br/>por domínio"] --> D["Microsserviços"]
+```
+
+| | Monolito | Monolito modular | Microsserviços |
+|---|---|---|---|
+| Deploy | Uma unidade | Uma unidade | Uma por serviço |
+| Fronteiras | Por convenção, se houver | Módulos com interfaces explícitas | Rede e contratos |
+| Dados | Banco compartilhado | Banco compartilhado, esquemas por módulo | Banco por serviço |
+| Transações | ACID local, simples | ACID local | Sagas e consistência eventual |
+| Operação | Simples | Simples | Observabilidade, CI/CD e plataforma maduros |
+
+## O que microsserviços resolvem de verdade
+
+- **Autonomia de times**: cada time implanta no seu ritmo, sem coordenar releases com outros 15.
+- **Escala independente**: o serviço de busca escala sem levar junto o de faturamento.
+- **Isolamento de falha e de tecnologia**: um vazamento de memória derruba um serviço, não o sistema; partes diferentes podem usar tecnologias diferentes.
+
+O que eles **não** resolvem: código mal organizado. Um monolito confuso dividido em serviços vira um **monolito distribuído**: os mesmos acoplamentos, agora com latência de rede e falhas parciais.
+
+## Domínios e fronteiras
+
+O Domain-Driven Design oferece o vocabulário para cortar bem:
+
+- **Domínio**: a área de negócio (varejo, logística, pagamentos).
+- **Subdomínios**: partes do domínio. **Core** (o diferencial do negócio, onde vale investir), **suporte** (necessário, mas não diferencial) e **genérico** (resolvido por produtos prontos: autenticação, e-mail).
+- **Bounded context**: fronteira dentro da qual um modelo e uma linguagem têm significado único. "Cliente" no contexto de Vendas (preferências, carrinho) é diferente de "Cliente" em Cobrança (CPF, inadimplência).
+- **Linguagem ubíqua**: os termos que o negócio usa aparecem no código, dentro de cada contexto.
+
+Bons candidatos a serviço são bounded contexts com **alta coesão interna** e **poucas interações externas**. Se dois serviços precisam mudar juntos em quase toda funcionalidade, provavelmente são um só.
+
+## Sinais de fronteira ruim
+
+- Uma funcionalidade exige deploy coordenado de vários serviços.
+- Serviços leem o banco uns dos outros.
+- Chamadas síncronas em cadeia para montar uma única resposta.
+- Um serviço "utilitário" que todos chamam para tudo.
+
+## Lei de Conway
+
+Em 1968, Melvin Conway observou que a estrutura de um sistema acaba espelhando a estrutura de comunicação da organização que o projeta.
+
+Se três times trabalham num compilador, ele terá três fases. Na prática:
+
+- Uma arquitetura que contraria a estrutura dos times tende a erodir até se alinhar a ela.
+- A **manobra inversa de Conway** usa isso a favor: desenhe os times de acordo com a arquitetura desejada, e o sistema tenderá a segui-la.
+- Um serviço sem dono claro, ou com vários donos, acumula dívida.
+
+<Tradeoffs
+  pros={[
+    'Microsserviços: deploys e escala independentes, times autônomos.',
+    'Microsserviços: falhas e tecnologias isoladas por serviço.',
+    'Monolito: simplicidade, transações locais, refatoração fácil entre módulos.',
+  ]}
+  cons={[
+    'Microsserviços: rede, latência, falhas parciais e consistência eventual.',
+    'Microsserviços: exigem plataforma, observabilidade e automação maduras.',
+    'Monolito: deploys acoplados e disputa entre times conforme a organização cresce.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Comece com um monolito modular, com fronteiras de domínio claras.',
+    'Extraia um serviço quando um módulo tiver ritmo de mudança, escala ou time próprios.',
+    'Use microsserviços quando muitos times precisarem entregar de forma independente.',
+  ]}
+  avoid={[
+    'Microsserviços em produtos novos, com domínio ainda instável.',
+    'Dividir por camada técnica (serviço de "banco", serviço de "validação").',
+    'Mais serviços do que pessoas para mantê-los.',
+  ]}
+/>
+
+<Pitfall title="Banco compartilhado entre serviços">
+Se vários serviços leem e escrevem nas mesmas tabelas, qualquer mudança de esquema exige coordenação entre todos, e a independência é ilusória. Cada serviço deve ser dono dos seus dados e expô-los por API ou eventos.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um monolito distribuído?', a: 'Um sistema dividido em serviços que continuam fortemente acoplados: mudam e são implantados juntos, compartilham banco ou dependem de cadeias síncronas. Tem os custos dos microsserviços sem os benefícios.' },
+    { q: 'O que é um bounded context?', a: 'Uma fronteira explícita dentro da qual um modelo de domínio e seus termos têm significado único e consistente.' },
+    { q: 'O que diz a Lei de Conway?', a: 'Que a arquitetura de um sistema tende a espelhar a estrutura de comunicação da organização que o constrói.' },
+    { q: 'Por que começar com um monolito modular?', a: 'Porque permite descobrir as fronteiras do domínio com baixo custo de mudança. Quando estiverem estáveis, módulos podem ser extraídos como serviços.' },
+  ]}
+/>
+
+<Related slugs={['architecture/api-gateway', 'distributed-patterns/saga', 'communication/messaging', 'performance/scalability']} />
+
+## Para aprofundar
+
+- Melvin Conway, *How Do Committees Invent?* (1968).
+- Eric Evans, *Domain-Driven Design* (2003).
+- Sam Newman, *Building Microservices* (2ª ed., 2021) e *Monolith to Microservices* (2019).
+- Matthew Skelton e Manuel Pais, *Team Topologies* (2019).

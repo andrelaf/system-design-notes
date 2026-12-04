@@ -1,0 +1,144 @@
+---
+title: Saga e Outbox
+description: Transações de negócio que atravessam vários serviços sem lock distribuído, com compensações e publicação confiável de eventos.
+level: advanced
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma **saga** quebra uma transação longa em passos locais, cada um com sua própria transação e uma **ação de compensação** que desfaz o efeito de negócio se um passo posterior falhar. A coordenação pode ser central (**orquestração**) ou distribuída por eventos (**coreografia**). O padrão **outbox** garante que cada passo grave seu estado e publique sua mensagem sem perder nenhuma das duas.
+</TLDR>
+
+## O problema
+
+Uma compra envolve três serviços, cada um com seu banco: **Pedidos**, **Pagamentos** e **Estoque**. Não há uma transação ACID que abranja os três. O protocolo clássico para isso, two-phase commit (2PC), bloqueia recursos enquanto espera todos os participantes e trava se o coordenador cair. Em sistemas que precisam ficar no ar, isso raramente é aceitável.
+
+A ideia, descrita por Hector Garcia-Molina e Kenneth Salem em 1987 para transações de longa duração em bancos de dados, é abrir mão do isolamento global e garantir apenas que **ou todos os passos concluem, ou os concluídos são compensados**.
+
+## Passos e compensações
+
+| Passo | Ação | Compensação |
+|---|---|---|
+| 1 | Criar pedido como `PENDENTE` | Marcar pedido como `CANCELADO` |
+| 2 | Reservar itens no estoque | Liberar a reserva |
+| 3 | Cobrar o cartão | Estornar a cobrança |
+| 4 | Confirmar pedido | (último passo, não precisa) |
+
+Compensar **não é apagar**: é uma nova operação de negócio que neutraliza o efeito. O estorno aparece no extrato; o histórico continua lá.
+
+Ordene os passos para que os mais prováveis de falhar e os mais fáceis de compensar venham primeiro. Cobrar o cartão, que é caro de estornar, deve vir depois de reservar o estoque, que é barato de liberar.
+
+## Orquestração
+
+Um componente central, o orquestrador, conhece o fluxo e manda cada serviço executar seu passo.
+
+```mermaid
+sequenceDiagram
+    participant O as Orquestrador
+    participant E as Estoque
+    participant P as Pagamentos
+    O->>E: Reservar itens
+    E-->>O: Reservado
+    O->>P: Cobrar R$ 320
+    P-->>O: Recusado
+    O->>E: Liberar reserva (compensação)
+    E-->>O: Liberado
+    Note over O: Pedido CANCELADO
+```
+
+## Coreografia
+
+Não há centro. Cada serviço reage a eventos e publica os seus.
+
+```mermaid
+flowchart LR
+    P1["Pedidos"] -->|"PedidoCriado"| E1["Estoque"]
+    E1 -->|"ItensReservados"| PG["Pagamentos"]
+    PG -->|"PagamentoRecusado"| E1
+    PG -->|"PagamentoRecusado"| P1
+```
+
+| | Orquestração | Coreografia |
+|---|---|---|
+| Visibilidade do fluxo | Num só lugar | Espalhada pelos serviços |
+| Acoplamento | Orquestrador conhece todos | Serviços conhecem só eventos |
+| Bom para | Fluxos longos, com muitos ramos e prazos | Fluxos curtos, com 2 ou 3 participantes |
+| Risco | Orquestrador vira um "deus" com lógica demais | Dependências cíclicas e fluxo difícil de rastrear |
+
+## O problema da dupla escrita
+
+Cada passo precisa fazer duas coisas: **atualizar seu banco** e **publicar uma mensagem**. Se grava no banco e cai antes de publicar, a saga trava. Se publica e a transação do banco falha, os outros serviços agem sobre algo que não aconteceu.
+
+### Outbox transacional
+
+```mermaid
+flowchart LR
+    S["Serviço"] -->|"mesma transação"| DB[("Tabela de negócio<br/>+ tabela outbox")]
+    DB --> R["Relay: polling ou CDC"]
+    R --> B["Broker de mensagens"]
+```
+
+1. Na **mesma transação local**, o serviço grava a mudança de negócio e insere a mensagem numa tabela `outbox`.
+2. Um processo separado (relay) lê a outbox, por polling ou CDC, e publica no broker.
+3. Após confirmação do broker, marca a mensagem como enviada.
+
+Como o relay pode publicar a mesma mensagem duas vezes (cair após publicar e antes de marcar), **consumidores precisam ser idempotentes**: guardam o ID das mensagens processadas, ou fazem operações que dão o mesmo resultado se repetidas.
+
+## Rastreabilidade e recuperação
+
+- **Log da saga**: o orquestrador persiste o estado de cada instância (passo atual, resultados, tentativas). Se reiniciar, retoma de onde parou.
+- **Correlation ID**: um identificador único da saga em todas as mensagens e logs, para montar a linha do tempo.
+- **Timeouts e prazos**: um passo sem resposta precisa de decisão explícita: tentar de novo, compensar ou escalar para um humano.
+- **Compensações também falham**: precisam de retry e, no limite, de uma fila de intervenção manual.
+
+<Tradeoffs
+  pros={[
+    'Consistência de negócio entre serviços sem lock distribuído.',
+    'Cada serviço mantém seu banco e sua autonomia.',
+    'Falhas parciais têm caminho de recuperação explícito.',
+  ]}
+  cons={[
+    'Sem isolamento: outros podem ver estados intermediários (pedido pendente, estoque reservado).',
+    'Compensações precisam ser projetadas, testadas e mantidas.',
+    'Depuração exige rastreamento distribuído e logs correlacionados.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Processos de negócio que atravessam serviços com bancos próprios.',
+    'Fluxos longos, com esperas humanas ou integrações externas lentas.',
+    'Quando cada passo tem uma compensação de negócio clara.',
+  ]}
+  avoid={[
+    'Dados que poderiam ficar no mesmo serviço e numa transação local.',
+    'Passos impossíveis de compensar, como enviar um e-mail, sem tratá-los como último passo.',
+    'Coreografia com mais de 4 ou 5 participantes.',
+  ]}
+/>
+
+<Pitfall title="Falta de isolamento">
+Entre o passo 2 e a compensação, o estoque reservado aparece como indisponível para outros clientes. Isso é aceitável se for intencional. Use estados semânticos (`RESERVADO`, `PENDENTE`) e trate-os nas leituras, em vez de fingir que não existem.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que não usar two-phase commit entre microsserviços?', a: 'Porque bloqueia recursos enquanto aguarda todos os participantes, acopla a disponibilidade de todos e pode travar indefinidamente se o coordenador falhar.' },
+    { q: 'Qual a diferença entre compensar e fazer rollback?', a: 'Rollback desfaz uma transação ainda não confirmada, sem deixar rastro. Compensação é uma nova transação de negócio que neutraliza o efeito de uma já confirmada, e fica registrada.' },
+    { q: 'Que problema o outbox resolve?', a: 'A dupla escrita: gravar no banco e publicar uma mensagem de forma atômica. A mensagem é gravada na mesma transação local e publicada depois por um relay.' },
+    { q: 'Por que consumidores de saga precisam ser idempotentes?', a: 'Porque brokers e relays entregam pelo menos uma vez. A mesma mensagem pode chegar duas vezes, e o efeito precisa ser o mesmo.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/cqrs', 'distributed-patterns/event-sourcing', 'communication/messaging', 'data/acid-base']} />
+
+## Para aprofundar
+
+- Hector Garcia-Molina e Kenneth Salem, *Sagas* (SIGMOD, 1987).
+- Chris Richardson, *Microservices Patterns* (2018), capítulos sobre sagas e outbox.
+- Caitie McCaffrey, *Distributed Sagas: A Protocol for Coordinating Microservices* (2017).

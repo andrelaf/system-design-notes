@@ -1,0 +1,110 @@
+---
+title: API Gateway
+description: The single front door for APIs, with centralized authentication, limits and routing, and the risk of becoming a bottleneck of logic.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+An **API Gateway** is the single entry point between external clients and internal services. It concentrates cross-cutting concerns: **authentication, coarse authorization, rate limiting, routing, versioning, transformation and observability**. Services do not repeat them, and clients do not need to know the internal topology. The care point is not letting it accumulate business rules.
+</TLDR>
+
+## The problem
+
+With 30 microservices exposed directly, each must validate tokens, enforce limits, log access and handle CORS. Clients must know 30 addresses, and any internal reorganization breaks integrations.
+
+## How it works
+
+```mermaid
+flowchart LR
+    M["Mobile app"] --> GW
+    W["Web"] --> GW
+    P["Partners"] --> GW
+    GW["API Gateway<br/>auth, limits, routing"] --> S1["Orders"]
+    GW --> S2["Catalog"]
+    GW --> S3["Payments"]
+```
+
+## Typical responsibilities
+
+| Function | What it does |
+|---|---|
+| **Routing** | `/v1/orders/*` goes to the orders service |
+| **Authentication** | Validates JWTs, API keys, mTLS; forwards identity to services |
+| **Coarse authorization** | Scopes and plans ("may this partner access payments?") |
+| **Rate limiting and quotas** | Per key, client, plan or route |
+| **Transformation** | Header adjustments, protocol translation (REST to gRPC) |
+| **Simple aggregation** | Merging a few services' responses into one (in moderation) |
+| **Caching** | Public, idempotent responses |
+| **Observability** | Access logs, per-route metrics, trace start |
+| **Versioning** | `/v1` and `/v2` side by side, deprecation with notice |
+
+## Gateway versus load balancer
+
+| | Load balancer | API Gateway |
+|---|---|---|
+| Focus | Spreading traffic and instance health | Managing APIs as a product |
+| Understands | Connections or HTTP requests | Identity, plans, contracts, versions |
+| Usually | Sits behind the gateway, per service | Sits at the edge, in front of many services |
+
+Many products do both, but the responsibilities remain distinct.
+
+## API management
+
+For APIs exposed to partners, the gateway usually comes with a management layer: developer portal, key issuance, usage plans, documentation (OpenAPI) and per-consumer metrics.
+
+Versioning strategies:
+
+- **In the path** (`/v2/orders`): explicit and easy to route.
+- **In a header** (`Accept: application/vnd.shop.v2+json`): stable URLs, less visible.
+- **Compatible evolution**: add fields without removing; a new version only for breaking changes.
+
+<Tradeoffs
+  pros={[
+    'Cross-cutting concerns implemented once, consistently.',
+    'Clients isolated from the internal topology.',
+    'Central visibility and control over external traffic.',
+  ]}
+  cons={[
+    'One more latency hop and a critical component at the edge.',
+    'Overly centralized, it becomes an organizational bottleneck (every team waits on a gateway team).',
+    'Risk of piling up business logic and becoming an edge monolith.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Several services exposed to external clients.',
+    'Public or partner APIs, with keys, plans and quotas.',
+    'A need for uniform authentication and limits.',
+  ]}
+  avoid={[
+    'Putting business rules, long orchestrations or database access in the gateway.',
+    'Using the edge gateway for traffic between internal services (that is the mesh\'s job, or direct calls).',
+  ]}
+/>
+
+<Pitfall title="The gateway as a single point of failure">
+Every request goes through it. Run several instances across zones, keep configuration versioned and roll out route changes progressively, like any code.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What kind of logic should not live in the API Gateway?', a: 'Business rules, process orchestration and data access. The gateway handles cross-cutting concerns: identity, limits, routing, observability.' },
+    { q: 'What is the difference between an API Gateway and a load balancer?', a: 'The load balancer spreads traffic across healthy instances. The gateway manages APIs: authentication, quotas, versions, transformation and routing across different services.' },
+    { q: 'Why version APIs in the path?', a: 'It is explicit for clients, easy to route and observe, and lets old versions run in parallel during migration.' },
+    { q: 'What is the organizational risk of a centralized gateway?', a: 'Every team depends on one team or one config to ship changes, creating queues and coupling.' },
+  ]}
+/>
+
+<Related slugs={['architecture/bff', 'architecture/load-balancing', 'architecture/service-mesh', 'communication/sync-apis']} />
+
+## Further reading
+
+- Chris Richardson, *Pattern: API Gateway / Backends for Frontends* (microservices.io).
+- Sam Newman, *Building Microservices* (2nd ed., 2021), chapter on edge communication.

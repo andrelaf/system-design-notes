@@ -1,0 +1,130 @@
+---
+title: Databases and indexing
+description: Database families, storage engines and how indexes trade space and writes for fast reads.
+level: fundamental
+sidebar:
+  order: 4
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Choosing a database means choosing **the shape of the data** (tables, documents, key-value, columns, graphs) and **the engine that stores it on disk** (B-tree or LSM). Indexes are extra structures that make reads fast at the cost of space and more expensive writes. The access pattern decides all of it.
+</TLDR>
+
+## Database families
+
+| Family | Model | Shines at | Struggles with | Examples |
+|---|---|---|---|---|
+| **Relational** | Tables with schema and joins | Integrity, ad hoc queries, transactions | Horizontal write scaling | PostgreSQL, MySQL |
+| **Document** | Nested JSON per record | Aggregates read at once, flexible schema | Many-to-many relations | MongoDB, Couchbase |
+| **Key-value** | Opaque value accessed by key | Minimal latency, caching, sessions | Queries by attribute | Redis, DynamoDB |
+| **Wide-column** | Rows with dynamic columns, partitioned by key | Massive writes, per-entity series | Joins and queries outside the key | Cassandra, ScyllaDB, HBase |
+| **Graph** | Nodes and edges | Relationship traversals | Bulk aggregations | Neo4j, Neptune |
+| **Time series** | Points indexed by time | Metrics, telemetry, retention | Point updates | TimescaleDB, InfluxDB |
+| **Search** | Inverted index of terms | Free text, relevance, facets | Being the transactional source of truth | Elasticsearch, OpenSearch |
+
+## Row or column
+
+- **Row-oriented (OLTP)**: stores all fields of a record together. Great for "fetch the whole order 8812".
+- **Column-oriented (OLAP)**: stores each column separately and compressed. Great for "sum the value of every order in March", which reads two columns across millions of rows.
+
+Transactional and analytical systems are usually separate, with data flowing from one to the other via CDC or ETL.
+
+## Storage engines
+
+```mermaid
+flowchart TB
+    subgraph BT["B-tree: update in place"]
+        R["Root"] --> I1["Internal node"] --> F1["Leaf: 8 KB page"]
+    end
+    subgraph LSM["LSM-tree: append and compact"]
+        M["In-memory memtable"] -->|"flush"| S1["SSTable level 0"]
+        S1 -->|"compaction"| S2["SSTable level 1"]
+    end
+```
+
+| | B-tree | LSM-tree |
+|---|---|---|
+| Writes | Updates pages in place; random I/O | Appends in memory and writes sequentially; very fast |
+| Reads | Predictable: few pages per lookup | May check several files; uses bloom filters |
+| Hidden cost | Page fragmentation | Background compaction uses CPU and I/O |
+| Used in | PostgreSQL, MySQL InnoDB, SQL Server | Cassandra, RocksDB, ScyllaDB, LevelDB |
+
+## Indexes
+
+Without an index, finding `email = 'ana@example.com'` among 50 million rows means reading all of them (full scan). With a B-tree index it takes a few hops, because tree height grows logarithmically.
+
+<Formula
+  name="Approximate B-tree height"
+  expr="h ≈ log_f(N)"
+  terms={[
+    { sym: 'N', desc: 'number of indexed keys' },
+    { sym: 'f', desc: 'fan-out: how many keys fit in a node (hundreds, with 8 to 16 KB pages)' },
+  ]}
+/>
+
+With a fan-out of 400, a tree of height 3 already addresses 64 million keys. That is why indexed lookups stay at a handful of page reads even on huge tables.
+
+### Index types
+
+- **Primary / clustered**: defines the physical order of the data. Only one.
+- **Secondary**: points to the row (or to the primary key). Many allowed.
+- **Composite**: several columns in the declared order. `(customer_id, created_at)` serves `WHERE customer_id = ?` and `WHERE customer_id = ? ORDER BY created_at`, but not `WHERE created_at > ?` alone.
+- **Covering**: includes every column the query needs, avoiding a trip to the table.
+- **Hash**: equality only, very fast.
+- **Inverted**: term to list of documents; the basis of text search.
+- **Partial**: indexes only rows matching a filter, such as `WHERE status = 'pending'`.
+
+<Tradeoffs
+  pros={[
+    'Millisecond reads on tables of any size.',
+    'Cheap sorting and pagination when they follow the index.',
+    'Unique indexes enforce integrity in the database itself.',
+  ]}
+  cons={[
+    'Every index is updated on every write: more indexes, slower writes.',
+    'They take disk space and memory (buffer pool).',
+    'Unused indexes cost without delivering anything.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Index columns used in filters, joins and sorts of frequent queries.',
+    'Order composite indexes with equality first, range after.',
+    'Prefer LSM for write-heavy workloads with key-based reads.',
+  ]}
+  avoid={[
+    'Indexing low-selectivity columns (e.g. booleans) without a partial filter.',
+    'Creating indexes "just in case" on write-heavy tables.',
+    'Picking a database by fashion instead of access pattern.',
+  ]}
+/>
+
+<Pitfall title="A function on the indexed column">
+`WHERE LOWER(email) = ?` does not use an index on `email`. Create an expression index on `LOWER(email)` or normalize the data on write.
+</Pitfall>
+
+<Pitfall title="Pagination with a large OFFSET">
+`OFFSET 100000` forces the database to walk and discard 100 thousand rows. Use cursor (keyset) pagination: `WHERE id > :last_id ORDER BY id LIMIT 50`.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why do LSM-trees write faster than B-trees?', a: 'They turn random writes into sequential ones: everything goes to an in-memory structure and is flushed in batches to immutable files. The cost is paid later, in compaction and in reads that check several files.' },
+    { q: 'Does an index on (a, b, c) serve a query filtering only by b?', a: 'Usually not, because the index is sorted by a first. It serves prefix filters: a; a and b; a, b and c.' },
+    { q: 'What is a covering index?', a: 'An index containing every column the query needs, so it can answer without touching the table.' },
+    { q: 'When would you pick a document database over a relational one?', a: 'When data is read and written as an aggregate (e.g. an order with its items), schemas vary between records and there are few many-to-many relations.' },
+  ]}
+/>
+
+<Related slugs={['data/sharding', 'data/replication', 'data/caching', 'foundations/storage']} />
+
+## Further reading
+
+- Rudolf Bayer and Edward McCreight, *Organization and Maintenance of Large Ordered Indexes* (1972).
+- Patrick O'Neil et al., *The Log-Structured Merge-Tree (LSM-Tree)* (1996).
+- PostgreSQL documentation, chapter *Indexes*.

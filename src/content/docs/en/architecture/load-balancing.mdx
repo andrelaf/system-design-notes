@@ -1,0 +1,121 @@
+---
+title: Load balancers and reverse proxies
+description: Spreading traffic across instances, removing unhealthy ones and picking the right algorithm and layer.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **load balancer** receives traffic and spreads it across several instances, taking out of rotation those that fail health checks. It is what makes horizontal scaling and zero-downtime deploys possible. The main decisions are **which layer** it works at (L4, transport, or L7, application) and **which algorithm** picks the target.
+</TLDR>
+
+## The problem
+
+Without balancing, traffic goes to a single server, which caps capacity and is a single point of failure. With DNS pointing to several IPs, distribution is coarse, depends on client caching and does not notice dead servers.
+
+## How it works
+
+```mermaid
+flowchart LR
+    C["Clients"] --> LB["Load balancer<br/>TLS, health checks"]
+    LB --> A["Instance A"]
+    LB --> B["Instance B"]
+    LB -. "out of rotation" .-> X["Instance C (failing)"]
+```
+
+Typical functions:
+
+- **Distribute** requests or connections.
+- **Health checks**, active (periodic probe) and passive (watching real errors).
+- **Terminate TLS**, offloading the servers.
+- **Drain connections** during deploys, letting in-flight requests finish.
+- **Reverse proxy**: hide internal topology, compress, enforce limits and headers.
+
+## L4 versus L7
+
+| | L4 (transport) | L7 (application) |
+|---|---|---|
+| Sees | IP, port, TCP/UDP | HTTP: path, headers, cookies, method |
+| Decides per | Connection | Request |
+| Performance | Very high, low latency | Slightly more, more CPU |
+| Features | Simple, protocol-agnostic | Path routing, rewriting, retries, canary |
+| Examples | AWS NLB, IPVS, Maglev | NGINX, HAProxy, Envoy, AWS ALB |
+
+With HTTP/2 and gRPC, an L4 balancer distributes **long-lived connections** carrying thousands of requests: one instance may be overloaded while others sit idle. In those cases, prefer L7 or client-side balancing.
+
+## Algorithms
+
+| Algorithm | How it picks | Good when | Weakness |
+|---|---|---|---|
+| **Round robin** | One at a time, in a cycle | Homogeneous requests and servers | Ignores current load |
+| **Weighted round robin** | Proportional to weights | Servers of different sizes | Static weights |
+| **Least connections** | Fewest active connections | Requests of variable duration | Needs state in the balancer |
+| **Least response time** | Lowest observed latency | Heterogeneous performance | May oscillate |
+| **Power of two choices** | Samples two and picks the less loaded | Many balancers without shared state | Probabilistic |
+| **Hash (IP, header, key)** | Same key, same target | Affinity, per-key local cache | Unbalanced by hot keys |
+| **Consistent hashing** | A ring of servers | Distributed caches; changes move few keys | Needs virtual nodes |
+
+**Power of two choices** is an elegant result: picking the better of two random targets drastically reduces imbalance compared to a single random choice, without knowing everyone's state.
+
+## Sessions and affinity
+
+**Sticky sessions** always send the same user to the same instance. It works, but it unbalances load and loses the session if the instance dies. Prefer stateless applications, with session data in a shared store or a token.
+
+## Where balancing happens
+
+- **DNS / GSLB**: across regions, by geography or health.
+- **Edge / anycast**: CDNs and global balancers.
+- **Central balancer**: in front of a service.
+- **Client-side**: the library knows the instances (via service discovery) and chooses (common with gRPC).
+- **Sidecar**: in a [service mesh](../service-mesh/), each service has a local proxy.
+
+<Tradeoffs
+  pros={[
+    'Horizontal scaling and automatic removal of unhealthy instances.',
+    'Zero-downtime deploys with connection draining.',
+    'A central point for TLS, limits and routing.',
+  ]}
+  cons={[
+    'The balancer itself needs redundancy.',
+    'One more network hop and one more component to run.',
+    'Badly designed health checks can take every instance out of rotation.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Whenever a service has more than one instance.',
+    'L7 for HTTP with path routing, canary and gRPC.',
+    'L4 for non-HTTP protocols or extreme throughput.',
+  ]}
+  avoid={[
+    'Sticky sessions as the default answer to state.',
+    'Plain round robin with requests of highly variable duration.',
+  ]}
+/>
+
+<Pitfall title="A health check that checks dependencies">
+If the health check fails when the database is slow, every instance leaves rotation at once and the service goes fully down, even though it could serve degraded responses. Separate **liveness** (the process is alive) from **readiness** (it can take traffic), and keep a shared dependency from failing every check.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the main difference between L4 and L7 balancing?', a: 'L4 decides per connection, looking at IP and port. L7 understands the application protocol and decides per request, using path, headers and cookies.' },
+    { q: 'Why does an L4 balancer handle gRPC traffic poorly?', a: 'gRPC uses long-lived HTTP/2 connections carrying many requests. L4 distributes connections, so one instance may get far more requests than others.' },
+    { q: 'What is power of two choices?', a: 'Sampling two targets and sending to the less loaded one. It greatly reduces imbalance without needing a global view of load.' },
+    { q: 'Why avoid sticky sessions?', a: 'They unbalance load, make scaling and draining instances harder, and lose user state when an instance dies.' },
+  ]}
+/>
+
+<Related slugs={['architecture/api-gateway', 'architecture/service-mesh', 'performance/queueing-theory', 'foundations/networking']} />
+
+## Further reading
+
+- Michael Mitzenmacher, *The Power of Two Choices in Randomized Load Balancing* (2001).
+- Daniel Eisenbud et al., *Maglev: A Fast and Reliable Software Network Load Balancer* (NSDI, 2016).
+- Envoy documentation, *Load balancing*.

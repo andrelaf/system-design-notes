@@ -1,0 +1,108 @@
+---
+title: Bulkhead
+description: Splitting resources into isolated compartments so a failure floods one compartment, not the whole ship.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The name comes from a ship's bulkheads: walls that split the hull into watertight compartments. If one floods, the others keep the ship afloat. In software, a **bulkhead** reserves separate resources (threads, connections, instances, clusters) for each dependency, customer or kind of work, so a problem in one does not consume everyone's resources.
+</TLDR>
+
+## The problem
+
+A catalog service uses a single 200-thread pool for everything: searching products, computing shipping and fetching reviews. The reviews service starts answering in 10 s. Within seconds, all 200 threads are stuck waiting on reviews, and product search, which was healthy, stops answering too.
+
+The defect was not in reviews. It was in **sharing the same resource** across work with different risks.
+
+## How it works
+
+```mermaid
+flowchart TB
+    REQ["Requests"] --> P1["Search pool<br/>120 threads"]
+    REQ --> P2["Shipping pool<br/>50 threads"]
+    REQ --> P3["Reviews pool<br/>30 threads"]
+    P1 --> S1["Search service"]
+    P2 --> S2["Shipping service"]
+    P3 --> S3["Reviews service (slow)"]
+```
+
+When reviews hang, only their 30 threads are exhausted. New review calls fail fast (and may use a fallback), while search and shipping keep running.
+
+## Isolation levels
+
+| Level | What gets separated | Example |
+|---|---|---|
+| **In-process** | Thread pools, semaphores, connection pools | A 30-permit semaphore per dependency |
+| **Across processes** | Dedicated instances or deployments | Separate pods for the public API and batch jobs |
+| **Per customer or tenant** | Dedicated resources for customer groups | Enterprise customers on their own cluster |
+| **Per infrastructure** | Clusters, cloud accounts, regions | A separate database for the payment flow |
+
+## Bulkheads and customer sharding
+
+If customers are spread across 8 compartments, an abusive customer takes down 1/8 of the base, not all of it. **Shuffle sharding** goes further: each customer gets a random combination of, say, 2 of 8 nodes. Two customers rarely share the exact same pair.
+
+<Formula
+  name="Possible combinations in shuffle sharding"
+  expr="C(n, k) = n! ÷ (k! × (n − k)!)"
+  terms={[
+    { sym: 'n', desc: 'total nodes or cells' },
+    { sym: 'k', desc: 'nodes assigned to each customer' },
+  ]}
+/>
+
+With n = 8 and k = 2 there are 28 combinations. A problematic customer who takes down its 2 nodes fully affects only those with the exact same pair: about 1/28 of customers. Everyone else loses at most one of their nodes and is still served by the other.
+
+## Sizing compartments
+
+Apply [Little's Law](../../performance/littles-law/) to each compartment: expected throughput × normal latency, plus headroom. Compartments that are too small reject legitimate traffic during spikes; too large and they share risk again.
+
+<Tradeoffs
+  pros={[
+    'Contains the blast radius of slow dependencies and abusive customers.',
+    'Makes failures predictable: you know what stops and what keeps going.',
+    'Lets you prioritize resources for critical flows.',
+  ]}
+  cons={[
+    'Lower efficiency: idle capacity in one compartment cannot help another.',
+    'More parameters to size and review.',
+    'Overdone, it fragments capacity and causes needless rejections.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Services with several dependencies of different reliability.',
+    'Multi-tenant platforms with customers of very different sizes.',
+    'Separating interactive traffic from batch processing.',
+  ]}
+  avoid={[
+    'Small services with a single dependency.',
+    'One compartment per endpoint without usage data to justify it.',
+  ]}
+/>
+
+<Pitfall title="Isolating threads but sharing the database">
+Separate pools in the service do not help if they all use the same connection pool to the same database. Isolation must cover the resource that actually runs out.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What problem does the bulkhead solve?', a: 'It keeps a slow dependency or abusive customer from consuming shared resources (threads, connections) and taking down healthy features.' },
+    { q: 'How do bulkheads and circuit breakers complement each other?', a: 'The bulkhead caps how much a dependency can hold; the circuit breaker stops calling it while it fails. Together they contain and shorten the failure.' },
+    { q: 'What is shuffle sharding?', a: 'Giving each customer a random combination of a few nodes out of many, so two customers rarely share exactly the same resources.' },
+    { q: 'What does a bulkhead cost?', a: 'Efficiency: idle capacity in one compartment cannot be used by another, so you need more resources overall.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'reliability/cell-based-architecture', 'data/sharding', 'performance/littles-law']} />
+
+## Further reading
+
+- Michael Nygard, *Release It!* (2nd ed., 2018), chapter on bulkheads.
+- Colm MacCárthaigh, *Workload isolation using shuffle-sharding* (AWS Builders' Library).

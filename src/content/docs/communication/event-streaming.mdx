@@ -1,0 +1,134 @@
+---
+title: Event streaming e Kafka
+description: O log particionado como espinha dorsal de eventos, com partições, consumer groups, retenção e replay.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma plataforma de streaming como o Kafka não é uma fila que apaga mensagens ao serem lidas: é um **log persistente, particionado e replicado**. Consumidores guardam a própria posição (offset) e podem reler o passado. Isso permite muitos consumidores independentes, reprocessamento e altíssima vazão, ao custo de pensar em partições, chaves e ordem.
+</TLDR>
+
+## Fila versus log
+
+| | Fila tradicional | Log (Kafka, Redpanda, Pulsar) |
+|---|---|---|
+| Depois de consumida | Mensagem removida | Mensagem permanece até a retenção expirar |
+| Posição de leitura | Controlada pelo broker | Controlada pelo consumidor (offset) |
+| Novo consumidor | Só vê mensagens novas | Pode ler desde o início |
+| Reprocessar | Difícil | Basta voltar o offset |
+| Vazão | Alta | Muito alta (escrita sequencial em lote) |
+
+## Anatomia
+
+```mermaid
+flowchart LR
+    P["Produtores"] -->|"chave = pedido_id"| T
+    subgraph T["Tópico pedidos"]
+        P0["Partição 0"]
+        P1["Partição 1"]
+        P2["Partição 2"]
+    end
+    P0 --> GA1["Faturamento: consumidor 1"]
+    P1 --> GA1
+    P2 --> GA2["Faturamento: consumidor 2"]
+    P0 --> GB["Analytics: consumidor único"]
+    P1 --> GB
+    P2 --> GB
+```
+
+- **Tópico**: categoria de eventos (`pedidos`).
+- **Partição**: um log ordenado e imutável. O tópico é dividido em partições para paralelismo. **Ordem só existe dentro de uma partição.**
+- **Chave**: define a partição (`hash(chave) % partições`). Mesma chave, mesma partição, ordem garantida para aquela entidade.
+- **Offset**: posição de uma mensagem na partição.
+- **Consumer group**: conjunto de consumidores que dividem as partições. Cada partição é lida por **um** consumidor do grupo. Grupos diferentes leem o mesmo tópico de forma independente.
+- **Réplicas**: cada partição tem um líder e seguidores em outros brokers. `acks=all` com `min.insync.replicas=2` evita perder dados confirmados se um broker cair.
+
+## Dimensionando partições
+
+O paralelismo máximo de um consumer group é o número de partições: com 12 partições, o 13º consumidor fica ocioso.
+
+<Formula
+  name="Partições necessárias (estimativa)"
+  expr="partições ≥ máx(vazão ÷ vazão_por_produtor, vazão ÷ vazão_por_consumidor)"
+  terms={[
+    { sym: 'vazão', desc: 'mensagens ou MB por segundo esperados no tópico' },
+    { sym: 'vazão_por_consumidor', desc: 'o que um consumidor processa, medido em teste' },
+  ]}
+/>
+
+Se o tópico recebe 6 mil mensagens/s e cada consumidor processa 400/s, são necessárias pelo menos 15 partições, mais folga para crescimento. Aumentar partições depois muda o mapeamento de chaves e pode quebrar a ordem durante a transição.
+
+## Garantias e semântica
+
+- **Produtor idempotente**: evita duplicatas causadas por retries do próprio produtor.
+- **Transações**: permitem ler de um tópico, processar e escrever em outro com efeito único dentro do Kafka.
+- **Commit de offset depois de processar**: garante pelo menos uma vez. Se o consumidor cair após processar e antes de commitar, reprocessa: o consumidor precisa ser idempotente.
+
+## Retenção e compactação
+
+- **Por tempo ou tamanho**: guarda os últimos 7 dias, por exemplo.
+- **Compactação por chave**: mantém só o último valor de cada chave. O tópico vira uma "tabela" do estado atual, útil para reconstruir caches e projeções.
+
+## Usos típicos
+
+- **Barramento de eventos** entre serviços.
+- **CDC**: alterações do banco publicadas como eventos (Debezium).
+- **Pipelines de dados** para data lake e analytics.
+- **Processamento de streams**: agregações em janelas, joins entre streams, detecção de fraude (Kafka Streams, Flink).
+- **Event sourcing e projeções** reconstruíveis.
+
+<Tradeoffs
+  pros={[
+    'Vazão altíssima e durabilidade com replicação.',
+    'Replay: novos consumidores e correções podem reler o passado.',
+    'Muitos consumidores independentes sobre os mesmos dados.',
+  ]}
+  cons={[
+    'Ordem só por partição; escolher a chave errada é caro.',
+    'Operação complexa: brokers, partições, rebalanceamentos, quotas.',
+    'Não tem roteamento por mensagem nem filas com prioridade e atraso nativas.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Eventos consumidos por muitos sistemas, com necessidade de replay.',
+    'Volume alto e contínuo (telemetria, cliques, transações).',
+    'Integração de dados via CDC e pipelines analíticos.',
+  ]}
+  avoid={[
+    'Filas de tarefas com prioridade, atraso por mensagem ou roteamento complexo.',
+    'Baixo volume, onde uma fila gerenciada é muito mais simples.',
+  ]}
+/>
+
+<Pitfall title="Partição quente por chave popular">
+Se 30% dos eventos têm a mesma chave (um grande vendedor, um tenant gigante), uma partição recebe 30% da carga e o consumidor dela vira gargalo, enquanto os outros esperam. Revise a distribuição de chaves antes de escolher a estratégia.
+</Pitfall>
+
+<Pitfall title="Processamento lento causa rebalanceamento">
+Se um consumidor demora mais que o limite de intervalo entre polls, o grupo considera que ele morreu e redistribui as partições. As mensagens em processamento são entregues a outro, gerando duplicatas e mais lentidão. Ajuste o tamanho do lote e o intervalo máximo, ou processe de forma assíncrona.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que o Kafka só garante ordem dentro de uma partição?', a: 'Porque cada partição é um log independente, escrito e lido em paralelo com as outras. Ordem global exigiria uma única partição, eliminando o paralelismo.' },
+    { q: 'Com 8 partições e 10 consumidores no mesmo grupo, quantos trabalham?', a: 'Oito. Cada partição é atribuída a um único consumidor do grupo, e os dois restantes ficam ociosos como reserva.' },
+    { q: 'O que é um tópico compactado?', a: 'Um tópico em que o Kafka mantém apenas o último valor por chave, funcionando como um snapshot do estado atual de cada entidade.' },
+    { q: 'Quando commitar o offset para ter "pelo menos uma vez"?', a: 'Depois de processar a mensagem com sucesso. Se falhar antes do commit, a mensagem é relida e reprocessada.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'distributed-patterns/event-sourcing', 'distributed-patterns/cqrs', 'data/sharding']} />
+
+## Para aprofundar
+
+- Jay Kreps, *The Log: What every software engineer should know about real-time data's unifying abstraction* (2013).
+- Jay Kreps, Neha Narkhede e Jun Rao, *Kafka: a Distributed Messaging System for Log Processing* (NetDB, 2011).
+- Documentação do Apache Kafka, *Design*.

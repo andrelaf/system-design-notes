@@ -1,0 +1,127 @@
+---
+title: Sharding and partitioning
+description: Splitting data across machines to scale writes and storage, and the art of picking the right key.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Sharding splits a dataset into independent parts, each on a different node. It is how you scale **writes and volume** beyond one machine. Almost everything depends on the **partition key**: it decides whether load spreads evenly and whether common queries touch one shard or all of them.
+</TLDR>
+
+## The problem
+
+An orders database grows 40 GB a month and takes 12 thousand writes per second at peak. Replicas help with reads, but every write still goes through the same leader, and the disk has a limit. At some point different machines must own different data.
+
+## Partitioning or sharding?
+
+- **Partitioning** is splitting a table into parts. It can happen within one server, like PostgreSQL monthly partitions.
+- **Sharding** is partitioning **across servers**. Each shard is a database with its own CPU, memory and disk, usually with its own replicas.
+
+## Strategies
+
+```mermaid
+flowchart LR
+    K["Key: customer_id"] --> R{"Router"}
+    R -->|"hash % 4 = 0"| S0["Shard 0"]
+    R -->|"hash % 4 = 1"| S1["Shard 1"]
+    R -->|"hash % 4 = 2"| S2["Shard 2"]
+    R -->|"hash % 4 = 3"| S3["Shard 3"]
+```
+
+| Strategy | How the shard is chosen | Good for | Watch out for |
+|---|---|---|---|
+| **Range** | Key ranges (A-F, G-M...) or dates | Range queries, ordering | Hot spots: the "now" range gets every write |
+| **Hash** | `hash(key) % N` | Even distribution | Range queries hit every shard; changing N remaps almost everything |
+| **Consistent hashing** | Keys and nodes on a ring; each key goes to the next node | Adding or removing nodes moves only a fraction of keys | Needs virtual nodes to balance |
+| **Directory** | A key → shard lookup table | Full flexibility, moving individual customers | The directory becomes a critical dependency |
+| **Geographic** | Region of the data or user | Local latency, data residency (GDPR, LGPD) | Users who move; uneven load across regions |
+
+<Formula
+  name="Fraction of keys moved when adding a node"
+  expr="hash % N: ≈ 1 − 1/(N+1)   |   ring: ≈ 1/(N+1)"
+  terms={[
+    { sym: 'N', desc: 'number of nodes before the change' },
+  ]}
+/>
+
+Going from 9 to 10 nodes, `hash % N` remaps about 90% of keys. On a consistent hashing ring, only about 10% move.
+
+## Choosing the key
+
+A good shard key has:
+
+1. **High cardinality**: many distinct values. `country` has few; `customer_id` has millions.
+2. **Even load distribution**, not just even row counts.
+3. **Alignment with the main queries**: the most frequent operation should touch a single shard.
+
+For a multi-tenant SaaS, `tenant_id` is usually the natural choice: everything about a customer stays together, and joins and transactions within a customer remain local.
+
+## Hot partitions
+
+Even with uniform hashing, **load** can concentrate: an influencer with 40 million followers, a product in a flash sale, an enterprise tenant a hundred times bigger than average.
+
+Techniques:
+
+- **Salting**: append a random suffix (`product_123#0..7`) to spread the hot key's writes across 8 partitions, and read all 8 at query time.
+- **Isolate the giant**: move the big tenant to a dedicated shard via the directory.
+- **A cache in front** for hot reads.
+- **Aggregated counters** in memory, flushed in batches.
+
+## What gets harder
+
+- **Cross-shard queries** (scatter-gather): latency is that of the slowest shard.
+- **Cross-shard transactions**: need 2PC or a [Saga](../../distributed-patterns/saga/).
+- **Global uniqueness**: a unique email needs a global index or a reservation table.
+- **IDs**: per-shard auto-increment collides; use UUIDv7, Snowflake or pre-allocated ranges.
+- **Rebalancing**: moving data while live needs copying, dual writes or CDC, and a coordinated cutover.
+
+<Tradeoffs
+  pros={[
+    'Scales writes and storage almost linearly.',
+    'Failures stay contained in one shard (smaller blast radius).',
+    'Places data near the user or in the required jurisdiction.',
+  ]}
+  cons={[
+    'Operational complexity: N databases to monitor, migrate and back up.',
+    'Cross-shard queries and transactions are expensive or unavailable.',
+    'A badly chosen key is very costly to change later.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Write or data volume has outgrown what one large machine can handle.',
+    'There is a natural key that isolates most operations (tenant, user, account).',
+  ]}
+  avoid={[
+    'Before exhausting indexes, read replicas, caching and vertical scaling.',
+    'When the main queries must scan across the whole dataset.',
+  ]}
+/>
+
+<Pitfall title="Sharding by creation time">
+Partitioning by date looks natural, but every new write lands on the "current" shard, which becomes a bottleneck while the others sit idle. Combine date with another dimension, or hash for writes and partition by date only for retention.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why is consistent hashing better than hash % N for clusters that change size?', a: 'Adding or removing a node only moves keys adjacent on the ring, about 1/N of the total, instead of remapping almost all of them.' },
+    { q: 'What is a hot partition and how do you mitigate it?', a: 'A shard receiving disproportionate load because of a popular key. Mitigate with salting, isolating the key on a dedicated shard, caching and in-memory aggregation.' },
+    { q: 'What is the main question when choosing a shard key?', a: 'What is the most frequent query or write, and which key makes it touch a single shard while keeping load evenly spread.' },
+    { q: 'How do you generate unique IDs in a sharded database?', a: 'Generate them outside the database: UUIDv7, Snowflake-style IDs (time + node + sequence) or pre-allocated ranges per shard.' },
+  ]}
+/>
+
+<Related slugs={['data/replication', 'data/databases-indexing', 'distributed-patterns/saga', 'reliability/cell-based-architecture']} />
+
+## Further reading
+
+- David Karger et al., *Consistent Hashing and Random Trees* (STOC, 1997).
+- Giuseppe DeCandia et al., *Dynamo: Amazon's Highly Available Key-value Store* (SOSP, 2007).
+- Vitess documentation, *Sharding* and *VSchema*.

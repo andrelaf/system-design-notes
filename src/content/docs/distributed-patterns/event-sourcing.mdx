@@ -1,0 +1,120 @@
+---
+title: Event Sourcing
+description: Guardar a sequência de fatos em vez do estado atual, e reconstruir o estado sempre que precisar.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Em vez de sobrescrever uma linha com o estado atual, o sistema **acrescenta eventos imutáveis** (`ContaAberta`, `DepósitoFeito`, `SaqueFeito`) e calcula o estado aplicando-os em ordem. Você ganha histórico completo, auditoria e a capacidade de criar novas visões a partir do passado. Em troca, assume versionamento de eventos, snapshots e leituras via projeções.
+</TLDR>
+
+## Persistência tradicional versus eventos
+
+| Abordagem | O que o banco guarda | Pergunta fácil | Pergunta difícil |
+|---|---|---|---|
+| **Estado atual** | `conta 42: saldo = 730` | "Qual o saldo agora?" | "Qual era o saldo em 3 de março, e por quê?" |
+| **Event sourcing** | `Aberta(0)`, `Depósito(1000)`, `Saque(200)`, `Saque(70)` | "O que aconteceu e quando?" | "Quais contas têm saldo acima de 500?" (precisa de projeção) |
+
+O livro-razão contábil funciona assim há séculos: ninguém apaga um lançamento, corrige-se com um lançamento novo.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    C["Comando: Sacar 70"] --> A["Agregado Conta<br/>reconstrói estado<br/>e valida regra"]
+    ES[("Event store<br/>append-only")] -->|"eventos da conta 42"| A
+    A -->|"novo evento: SaqueFeito"| ES
+    ES --> P1["Projeção: saldo atual"]
+    ES --> P2["Projeção: extrato"]
+    ES --> P3["Projeção: antifraude"]
+```
+
+1. Chega um comando para a conta 42.
+2. O agregado carrega os eventos da conta e os aplica em ordem para obter o estado atual (**rehydration**).
+3. Valida a regra de negócio contra esse estado (saldo suficiente?).
+4. Se válido, acrescenta um novo evento ao stream, com controle otimista de versão.
+5. Projeções consomem o evento e atualizam suas visões de leitura.
+
+## Controle de concorrência
+
+Cada stream tem uma versão. Ao gravar, o agregado diz "espero que a última versão seja 17". Se outro comando gravou a versão 18 antes, a escrita é rejeitada e o comando é reprocessado com o estado novo. Isso evita locks e garante que duas decisões concorrentes não se baseiem no mesmo estado.
+
+## Snapshots
+
+Uma conta com 80 mil eventos não pode ser reconstruída do zero a cada comando. Um **snapshot** guarda o estado calculado até uma versão, por exemplo a cada 500 eventos. A reidratação carrega o snapshot mais recente e aplica só os eventos posteriores.
+
+Snapshots são otimização: podem ser apagados e recriados a partir dos eventos a qualquer momento.
+
+## Versionamento de eventos
+
+Eventos são para sempre, mas o formato muda. Estratégias:
+
+- **Upcasting**: ao ler um evento antigo, convertê-lo para a forma atual em memória.
+- **Novos tipos**: `EndereçoAlteradoV2` convive com `EndereçoAlterado`.
+- **Campos opcionais com padrão**: adicionar sem quebrar leitores antigos.
+- **Nunca reescrever** eventos armazenados, salvo exigência legal (e aí com processo explícito).
+
+## Ordem e idempotência
+
+- A ordem é garantida **dentro de um stream** (um agregado), não entre streams diferentes. Projeções que juntam vários agregados precisam tolerar eventos fora de ordem global.
+- Projeções guardam a posição do último evento processado e ignoram repetidos, porque a entrega costuma ser "pelo menos uma vez".
+- Em projeções que recebem a mesma entidade de fontes diferentes, a regra *last-write-wins* baseada na versão do evento evita que um evento atrasado sobrescreva um mais novo.
+
+<Tradeoffs
+  pros={[
+    'Auditoria completa e nativa: nada se perde.',
+    'Viagem no tempo: reconstruir o estado em qualquer instante para depuração ou análise.',
+    'Novas projeções podem ser criadas a partir de todo o histórico.',
+    'Escrita append-only é simples e rápida.',
+  ]}
+  cons={[
+    'Consultas exigem projeções, normalmente eventualmente consistentes.',
+    'Versionar eventos é trabalho contínuo e permanente.',
+    'Curva de aprendizado alta para o time.',
+    'Dados pessoais imutáveis conflitam com o direito ao esquecimento (exige técnicas como crypto-shredding).',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Domínios em que o histórico é o produto: contabilidade, pagamentos, logística, prontuários.',
+    'Requisitos fortes de auditoria e rastreabilidade.',
+    'Quando o negócio quer reinterpretar o passado com novas regras ou relatórios.',
+  ]}
+  avoid={[
+    'CRUD sem regras relevantes, em que o histórico não tem valor.',
+    'Como padrão para o sistema inteiro: aplique por contexto, onde compensa.',
+    'Quando o time não terá tempo para cuidar de projeções e versionamento.',
+  ]}
+/>
+
+<Pitfall title="Eventos que descrevem tabelas, não fatos">
+`PedidoAtualizado { campos alterados }` é só um log de CRUD. Eventos úteis carregam intenção de negócio: `EndereçoDeEntregaCorrigido`, `PedidoCanceladoPeloCliente`. São eles que permitem novas leituras do passado.
+</Pitfall>
+
+<Pitfall title="Event store como barramento de integração">
+Expor os eventos internos do agregado diretamente para outros serviços acopla todos ao seu modelo interno. Publique eventos de integração separados, com contrato estável, a partir dos eventos internos.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é rehydration?', a: 'Reconstruir o estado atual de um agregado aplicando, em ordem, todos os seus eventos, ou o snapshot mais recente mais os eventos posteriores.' },
+    { q: 'Para que servem snapshots?', a: 'Para evitar reaplicar milhares de eventos a cada comando. São uma otimização descartável, sempre recriável a partir dos eventos.' },
+    { q: 'Como o event sourcing lida com escritas concorrentes no mesmo agregado?', a: 'Com controle otimista de versão: a escrita informa a versão esperada e é rejeitada se outra escrita chegou antes.' },
+    { q: 'Como corrigir um evento errado?', a: 'Acrescentando um evento compensatório ou de correção. Eventos já gravados não são alterados.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/cqrs', 'distributed-patterns/saga', 'communication/messaging', 'data/consistency-models']} />
+
+## Para aprofundar
+
+- Martin Fowler, *Event Sourcing* (martinfowler.com, 2005).
+- Greg Young, *Versioning in an Event Sourced System* (2017).
+- Vaughn Vernon, *Implementing Domain-Driven Design* (2013).

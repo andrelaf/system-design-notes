@@ -1,0 +1,120 @@
+---
+title: Event Sourcing
+description: Storing the sequence of facts instead of the current state, and rebuilding state whenever needed.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Instead of overwriting a row with the current state, the system **appends immutable events** (`AccountOpened`, `DepositMade`, `WithdrawalMade`) and computes state by applying them in order. You gain full history, auditing and the ability to build new views from the past. In exchange, you take on event versioning, snapshots and reads through projections.
+</TLDR>
+
+## Traditional persistence versus events
+
+| Approach | What the database stores | Easy question | Hard question |
+|---|---|---|---|
+| **Current state** | `account 42: balance = 730` | "What is the balance now?" | "What was the balance on March 3, and why?" |
+| **Event sourcing** | `Opened(0)`, `Deposit(1000)`, `Withdrawal(200)`, `Withdrawal(70)` | "What happened and when?" | "Which accounts have a balance above 500?" (needs a projection) |
+
+Accounting ledgers have worked this way for centuries: nobody erases an entry, you correct it with a new one.
+
+## How it works
+
+```mermaid
+flowchart LR
+    C["Command: Withdraw 70"] --> A["Account aggregate<br/>rebuilds state<br/>and checks rules"]
+    ES[("Event store<br/>append-only")] -->|"events for account 42"| A
+    A -->|"new event: WithdrawalMade"| ES
+    ES --> P1["Projection: current balance"]
+    ES --> P2["Projection: statement"]
+    ES --> P3["Projection: fraud detection"]
+```
+
+1. A command arrives for account 42.
+2. The aggregate loads the account's events and applies them in order to get the current state (**rehydration**).
+3. It checks the business rule against that state (enough balance?).
+4. If valid, it appends a new event to the stream, with optimistic version control.
+5. Projections consume the event and update their read views.
+
+## Concurrency control
+
+Each stream has a version. When writing, the aggregate says "I expect the last version to be 17". If another command wrote version 18 first, the write is rejected and the command is retried with the new state. This avoids locks and ensures two concurrent decisions are not based on the same state.
+
+## Snapshots
+
+An account with 80 thousand events cannot be rebuilt from scratch on every command. A **snapshot** stores the computed state up to a version, for example every 500 events. Rehydration loads the latest snapshot and applies only the events after it.
+
+Snapshots are an optimization: they can be deleted and recreated from events at any time.
+
+## Event versioning
+
+Events are forever, but their shape changes. Strategies:
+
+- **Upcasting**: when reading an old event, convert it to the current shape in memory.
+- **New types**: `AddressChangedV2` lives alongside `AddressChanged`.
+- **Optional fields with defaults**: add without breaking old readers.
+- **Never rewrite** stored events, unless legally required (and then with an explicit process).
+
+## Ordering and idempotency
+
+- Order is guaranteed **within a stream** (one aggregate), not across streams. Projections combining several aggregates must tolerate events out of global order.
+- Projections store the position of the last processed event and skip duplicates, since delivery is usually "at least once".
+- In projections that receive the same entity from different sources, a *last-write-wins* rule based on event version keeps a late event from overwriting a newer one.
+
+<Tradeoffs
+  pros={[
+    'Full, native auditing: nothing is lost.',
+    'Time travel: rebuild state at any instant for debugging or analysis.',
+    'New projections can be built from the entire history.',
+    'Append-only writes are simple and fast.',
+  ]}
+  cons={[
+    'Queries need projections, usually eventually consistent.',
+    'Versioning events is ongoing, permanent work.',
+    'A steep learning curve for the team.',
+    'Immutable personal data conflicts with the right to be forgotten (needs techniques like crypto-shredding).',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Domains where history is the product: accounting, payments, logistics, medical records.',
+    'Strong audit and traceability requirements.',
+    'When the business wants to reinterpret the past with new rules or reports.',
+  ]}
+  avoid={[
+    'CRUD without meaningful rules, where history has no value.',
+    'As the default for the whole system: apply it per context, where it pays off.',
+    'When the team will not have time to look after projections and versioning.',
+  ]}
+/>
+
+<Pitfall title="Events that describe tables, not facts">
+`OrderUpdated { changed fields }` is just a CRUD log. Useful events carry business intent: `DeliveryAddressCorrected`, `OrderCancelledByCustomer`. Those are what allow new readings of the past.
+</Pitfall>
+
+<Pitfall title="The event store as an integration bus">
+Exposing an aggregate's internal events directly to other services couples all of them to your internal model. Publish separate integration events, with a stable contract, derived from the internal ones.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is rehydration?', a: 'Rebuilding an aggregate\'s current state by applying all its events in order, or the latest snapshot plus the events after it.' },
+    { q: 'What are snapshots for?', a: 'To avoid replaying thousands of events on every command. They are a disposable optimization, always recreatable from events.' },
+    { q: 'How does event sourcing handle concurrent writes to the same aggregate?', a: 'With optimistic version control: the write states the expected version and is rejected if another write got there first.' },
+    { q: 'How do you fix a wrong event?', a: 'By appending a compensating or correcting event. Stored events are not changed.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/cqrs', 'distributed-patterns/saga', 'communication/messaging', 'data/consistency-models']} />
+
+## Further reading
+
+- Martin Fowler, *Event Sourcing* (martinfowler.com, 2005).
+- Greg Young, *Versioning in an Event Sourced System* (2017).
+- Vaughn Vernon, *Implementing Domain-Driven Design* (2013).

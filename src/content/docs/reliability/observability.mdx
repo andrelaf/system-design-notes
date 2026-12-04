@@ -1,0 +1,115 @@
+---
+title: Observabilidade e SLOs
+description: Logs, métricas e traces para entender o sistema por dentro, e SLIs, SLOs e error budgets para decidir quando agir.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Monitorar** é responder perguntas que você já sabia fazer ("a CPU passou de 80%?"). **Observabilidade** é conseguir responder perguntas novas sobre o sistema sem implantar código novo ("por que só clientes do plano anual, no app Android, estão lentos?"). Ela se apoia em **logs**, **métricas** e **traces**, e ganha propósito com **SLOs**: metas de confiabilidade que dizem quando o problema importa para o usuário.
+</TLDR>
+
+## Os três sinais
+
+| Sinal | O que é | Bom para | Cuidado |
+|---|---|---|---|
+| **Métricas** | Números agregados no tempo (contadores, gauges, histogramas) | Alertas, tendências, painéis baratos | Alta cardinalidade (um rótulo por usuário) explode custo |
+| **Logs** | Eventos discretos com contexto | Detalhe de um caso específico | Volume e custo; use logs estruturados (JSON) |
+| **Traces** | O caminho de uma requisição entre serviços, em spans com tempos | Achar onde está a latência num fluxo distribuído | Precisa de propagação de contexto e amostragem |
+
+```mermaid
+flowchart LR
+    M["Métrica: p99 do checkout subiu"] --> T["Trace: 70% do tempo no serviço de frete"]
+    T --> L["Logs do frete: timeout na API da transportadora"]
+```
+
+O fluxo típico de investigação: a **métrica** avisa, o **trace** localiza, o **log** explica. Ligue os três com o mesmo `trace_id`.
+
+## Frameworks para escolher o que medir
+
+| Framework | Para | Sinais |
+|---|---|---|
+| **USE** | Recursos (CPU, disco, rede, pools) | **U**tilização, **S**aturação (fila de espera), **E**rros |
+| **RED** | Serviços que atendem requisições | **R**ate (vazão), **E**rrors, **D**uration (latência) |
+| **Four Golden Signals** | Visão do serviço pelo usuário | Latência, tráfego, erros, saturação |
+
+Use RED (ou os Golden Signals) para cada serviço e USE para os recursos que ele consome.
+
+## Latência: média engana
+
+Uma média de 120 ms pode esconder 2% das requisições levando 4 s. Use **percentis** (p50, p95, p99) calculados a partir de histogramas. E lembre-se: uma página que faz 20 chamadas tem grande chance de encontrar o p99 de alguma delas.
+
+## SLI, SLO e SLA
+
+- **SLI (indicador)**: a medida. Ex.: proporção de requisições de checkout com sucesso e abaixo de 400 ms.
+- **SLO (objetivo)**: a meta interna. Ex.: 99,9% em uma janela de 28 dias.
+- **SLA (acordo)**: o compromisso contratual, com multa. Deve ser mais frouxo que o SLO.
+
+<Formula
+  name="Error budget"
+  expr="orçamento = (1 − SLO) × total de eventos na janela"
+  terms={[
+    { sym: 'SLO', desc: 'meta, ex.: 0,999' },
+    { sym: 'eventos', desc: 'requisições (ou minutos) na janela do SLO' },
+  ]}
+/>
+
+Com SLO de 99,9% e 30 milhões de requisições no mês, o orçamento é de **30 mil requisições ruins**. Enquanto há orçamento, o time entrega mudanças com mais ousadia. Quando acaba, a prioridade passa a ser confiabilidade.
+
+## Alertas que importam
+
+- Alerte sobre **sintomas** que o usuário sente (SLO em risco), não sobre causas possíveis (CPU alta sem impacto).
+- Use **burn rate**: a velocidade com que o orçamento está sendo consumido. Queimar 2% do orçamento mensal em 1 hora é urgente; 5% em 3 dias é um ticket.
+- Todo alerta que acorda alguém precisa ser acionável e ter um runbook.
+
+<Tradeoffs
+  pros={[
+    'Incidentes detectados e explicados mais rápido (menor MTTD e MTTR).',
+    'Decisões objetivas entre velocidade e confiabilidade com error budgets.',
+    'Entendimento real do comportamento em produção.',
+  ]}
+  cons={[
+    'Custo de armazenamento e ingestão cresce rápido.',
+    'Instrumentação exige disciplina em todos os serviços.',
+    'SLOs mal escolhidos geram alertas inúteis ou falsa tranquilidade.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Instrumente RED em todo serviço desde o primeiro deploy.',
+    'Propague trace context em todas as chamadas entre serviços e filas.',
+    'Defina SLOs para as jornadas de usuário mais importantes primeiro.',
+  ]}
+  avoid={[
+    'Rótulos de métricas com IDs de usuário ou de requisição.',
+    'SLO de 100%: não deixa espaço para mudança e é impossível de cumprir.',
+  ]}
+/>
+
+<Pitfall title="Painel bonito, pergunta nenhuma">
+Dezenas de gráficos que ninguém sabe interpretar não são observabilidade. Comece pelas perguntas: "os usuários conseguem pagar?", "quanto tempo leva?". Depois crie os sinais que as respondem.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre monitoramento e observabilidade?', a: 'Monitoramento responde perguntas conhecidas com sinais pré-definidos. Observabilidade permite investigar perguntas novas a partir de dados ricos e correlacionáveis, sem novo deploy.' },
+    { q: 'O que mede o método RED?', a: 'Rate (requisições por segundo), Errors (taxa de falha) e Duration (distribuição de latência) de cada serviço.' },
+    { q: 'Com SLO de 99,95% e 10 milhões de requisições no mês, qual o error budget?', a: '(1 − 0,9995) × 10.000.000 = 5.000 requisições com falha ou lentas.' },
+    { q: 'Por que alertar por burn rate em vez de taxa de erro fixa?', a: 'Porque considera o impacto acumulado no SLO: diferencia um pico curto e tolerável de uma degradação que vai esgotar o orçamento.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'performance/load-testing', 'reliability/spof-disaster-recovery', 'performance/littles-law']} />
+
+## Para aprofundar
+
+- Google, *Site Reliability Engineering* (2016), capítulos sobre SLOs e monitoramento.
+- Brendan Gregg, *The USE Method* (brendangregg.com).
+- Tom Wilkie, *The RED Method: key metrics for microservices architecture* (2018).
+- Charity Majors, Liz Fong-Jones e George Miranda, *Observability Engineering* (2022).

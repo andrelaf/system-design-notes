@@ -1,0 +1,100 @@
+---
+title: Service mesh
+description: Uma camada de infraestrutura para tráfego entre serviços, com mTLS, retries, roteamento e telemetria fora do código da aplicação.
+level: advanced
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **service mesh** tira da aplicação as preocupações de rede entre serviços (criptografia, identidade, retries, timeouts, balanceamento, roteamento por versão e métricas) e as coloca numa camada de infraestrutura. Um **plano de dados** de proxies intercepta o tráfego; um **plano de controle** distribui configuração e certificados. Ganha-se uniformidade entre linguagens; paga-se em recursos, latência e complexidade operacional.
+</TLDR>
+
+## O problema
+
+Com 80 serviços em 4 linguagens, cada time implementa à sua maneira retries, timeouts, mTLS e métricas. Cada biblioteca tem bugs e versões próprias. Mudar a política de retry da empresa exige alterar e reimplantar dezenas de serviços.
+
+## Arquitetura
+
+```mermaid
+flowchart TB
+    CP["Plano de controle<br/>políticas, certificados, descoberta"]
+    subgraph PodA["Pod A"]
+        A["Serviço A"] <--> PA["Proxy"]
+    end
+    subgraph PodB["Pod B"]
+        B["Serviço B"] <--> PB["Proxy"]
+    end
+    PA <-->|"mTLS"| PB
+    CP -. "configuração" .-> PA
+    CP -. "configuração" .-> PB
+```
+
+- **Plano de dados**: proxies (normalmente Envoy) por onde passa todo o tráfego entre serviços.
+- **Plano de controle**: transforma políticas declarativas em configuração para os proxies e emite certificados de identidade.
+
+## Modelos
+
+| Modelo | Como funciona | Vantagem | Custo |
+|---|---|---|---|
+| **Sidecar** | Um proxy por instância, no mesmo pod | Isolamento forte, maduro | Memória e CPU em cada pod; latência de dois saltos extras |
+| **Sem sidecar (ambient / por nó)** | Proxy compartilhado por nó para L4, proxies L7 opcionais por serviço | Menos recursos, upgrades sem reiniciar apps | Modelo mais novo |
+| **Biblioteca (proxyless)** | O próprio cliente gRPC recebe configuração do plano de controle | Sem salto extra | Limitado às linguagens e protocolos suportados |
+
+## Funcionalidades comuns
+
+- **mTLS automático** e identidade por serviço: zero trust entre serviços, sem gerenciar certificados à mão.
+- **Autorização**: "só o serviço de pedidos pode chamar pagamentos".
+- **Resiliência**: timeouts, retries com orçamento, circuit breaking e detecção de outliers.
+- **Gestão de tráfego**: canary por porcentagem, roteamento por cabeçalho, espelhamento de tráfego (shadow), injeção de falhas para testes.
+- **Telemetria uniforme**: métricas RED e spans de trace para toda chamada, em qualquer linguagem.
+
+<Tradeoffs
+  pros={[
+    'Políticas de segurança e resiliência consistentes em todos os serviços.',
+    'Independência de linguagem: o código da aplicação fica mais simples.',
+    'Canary, shadow e injeção de falhas sem mudar a aplicação.',
+  ]}
+  cons={[
+    'Consumo de recursos e latência adicionais por chamada.',
+    'Um sistema distribuído complexo a mais para operar e atualizar.',
+    'Depuração mais difícil: a falha pode estar no proxy ou na configuração.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Dezenas de serviços, várias linguagens e necessidade de mTLS em todo o tráfego interno.',
+    'Plataforma com time dedicado para operá-la.',
+    'Uso frequente de canary, espelhamento e políticas de tráfego.',
+  ]}
+  avoid={[
+    'Poucos serviços numa só linguagem: uma boa biblioteca resolve.',
+    'Times sem capacidade de operar a malha, que se torna um risco por si só.',
+  ]}
+/>
+
+<Pitfall title="Retries no código e na malha ao mesmo tempo">
+Se a aplicação tenta 3 vezes e o proxy também tenta 3 vezes, uma falha gera 9 chamadas. Defina em que camada fica cada política de resiliência e remova a duplicada.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre plano de dados e plano de controle?', a: 'O plano de dados são os proxies que carregam o tráfego. O plano de controle configura esses proxies e gerencia identidades e políticas, fora do caminho das requisições.' },
+    { q: 'Qual o principal benefício de segurança de uma malha?', a: 'mTLS automático com identidade por serviço, permitindo criptografia e autorização entre serviços sem código na aplicação.' },
+    { q: 'Qual o custo do modelo sidecar?', a: 'Um proxy por instância consome CPU e memória e adiciona latência em cada chamada, além de exigir reinício dos pods para atualizar o proxy.' },
+    { q: 'Service mesh substitui o API Gateway?', a: 'Não. O gateway gerencia tráfego de entrada vindo de clientes externos (norte-sul); a malha gerencia tráfego entre serviços internos (leste-oeste).' },
+  ]}
+/>
+
+<Related slugs={['architecture/api-gateway', 'architecture/load-balancing', 'reliability/resilience-patterns', 'delivery/deployment-strategies']} />
+
+## Para aprofundar
+
+- William Morgan, *What's a service mesh? And why do I need one?* (Buoyant, 2017).
+- Documentação do Istio, *Ambient mode overview*.
+- Documentação do Envoy, *What is Envoy*.

@@ -1,0 +1,126 @@
+---
+title: Caching
+description: "Keeping expensive answers close to whoever asks, and the two hard problems that come along: invalidation and stampedes."
+level: fundamental
+sidebar:
+  order: 7
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A cache is a fast, disposable copy of data that is expensive to get. It cuts latency and shields the source, but creates a second version of the truth. The decisions are **where** to put it, **how** to fill and update it, **when** to expire it and **what to do** when many requests miss at once.
+</TLDR>
+
+## Why it works
+
+Real access is not uniform. A small slice of data gets most reads: the product on the home page, the profile of whoever is online, the config read on every request. Keeping that hot slice in memory serves most reads without touching the source.
+
+<Formula
+  name="Effective latency with a cache"
+  expr="T = h × T_cache + (1 − h) × T_origin"
+  terms={[
+    { sym: 'h', desc: 'hit ratio, from 0 to 1' },
+    { sym: 'T_cache', desc: 'time to read from the cache' },
+    { sym: 'T_origin', desc: 'time to read from the source, including the miss overhead' },
+  ]}
+/>
+
+With a 1 ms cache, a 40 ms database and a 90% hit ratio: T = 0.9 × 1 + 0.1 × 40 = **4.9 ms**. Raising the hit ratio to 98% gives **1.8 ms** and cuts database load from 10% to 2% of reads. The last few percentage points of hit ratio are worth a lot.
+
+## Where the cache lives
+
+```mermaid
+flowchart LR
+    U["Browser"] --> CDN["CDN / edge"] --> GW["Gateway"] --> APP["Application<br/>local cache"] --> DC["Distributed cache<br/>Redis, Memcached"] --> DB[("Database")]
+```
+
+| Layer | Latency | Scope | Watch out |
+|---|---|---|---|
+| Browser / client | no network | one user | Hard to invalidate; use `Cache-Control` and URL versioning |
+| CDN | a few ms | all users in a region | Do not cache personalized responses by mistake |
+| Application memory | nanoseconds | one instance | Each instance has its own copy; they drift apart |
+| Distributed cache | ~1 ms | all instances | One more system to run and size |
+
+## Read and write patterns
+
+| Pattern | Flow | When to use |
+|---|---|---|
+| **Cache-aside** | The app reads the cache; on a miss, fetches from the source and writes to the cache. | The most common pattern; the cache holds only what is requested. |
+| **Read-through** | The cache itself fetches from the source on a miss. | When the library or provider offers it. |
+| **Write-through** | Writes to cache and source in the same operation. | Data read right after writing; the cache is never stale. |
+| **Write-behind** | Writes to the cache and flushes to the source later, in batches. | Very write-heavy, loss-tolerant data (counters). |
+| **Write-around** | Writes only to the source; the cache fills on the next read. | Data written and rarely re-read. |
+
+## Expiration and eviction
+
+- **TTL**: data expires after a time. Simple, and bounds how long data can be stale.
+- **LRU**: evicts what has gone unused the longest. A good general default.
+- **LFU**: evicts the least used. Protects popular items from being pushed out by a one-off scan.
+- **Explicit invalidation**: on write, delete or update the key. Fresher, but more coupled.
+
+In practice, combine invalidation on write with a TTL as a safety net.
+
+## Cache stampede
+
+A very hot key expires. In the same millisecond, 3 thousand requests miss and hit the database at once to recompute the same value. The database falls over, and the cache never gets refilled.
+
+Defenses:
+
+- **Request coalescing**: only one request recomputes; the others wait for its result (per-key lock or *single flight*).
+- **TTL with jitter**: spread expirations (`TTL = 300 s ± 10%`) so keys created together do not expire together.
+- **Probabilistic early expiration**: near the end of the TTL, a random request refreshes the key before it expires.
+- **Stale-while-revalidate**: serve the expired value while a background job fetches the new one.
+
+<Tradeoffs
+  pros={[
+    'Much lower read latency.',
+    'Shields the data source and postpones scaling the database.',
+    'Absorbs read spikes on popular data.',
+  ]}
+  cons={[
+    'Data can be stale.',
+    'Correct invalidation is hard, especially for derived data.',
+    'Creates a dependency: a cold cache after a restart can take down the source.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Reads far outnumber writes.',
+    'Results are expensive to compute and reusable across users.',
+    'Data tolerates a few seconds of delay.',
+  ]}
+  avoid={[
+    'Data that must always be current, like a balance before a debit.',
+    'Access patterns without repetition, where the hit ratio would be low.',
+    'As a patch for queries an index would fix.',
+  ]}
+/>
+
+<Pitfall title="A race between invalidating and refilling">
+A write updates the database and deletes the key. Meanwhile, a read that started earlier fetched the old value and writes it to the cache after the invalidation. The stale value stays until the TTL. Mitigate with versioned keys, short TTLs or deleting again after a short delay.
+</Pitfall>
+
+<Pitfall title="Cache as a database">
+If the system cannot work with an empty cache, the cache has become a database without durability. Plan warm-up after restarts and make sure the source can handle cold-cache load, or throttle until it warms up.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'With a 2 ms cache, a 50 ms origin and a 95% hit ratio, what is the average latency?', a: 'T = 0.95 × 2 + 0.05 × 50 = 1.9 + 2.5 = 4.4 ms.' },
+    { q: 'What is the difference between cache-aside and read-through?', a: 'In cache-aside, the application fetches from the source and fills the cache on a miss. In read-through, the cache does it transparently.' },
+    { q: 'What is a cache stampede and two ways to prevent it?', a: 'Many requests missing the same key at once and overloading the source. Prevent it with request coalescing (only one recomputes) and TTL jitter or early refresh.' },
+    { q: 'Why is write-behind risky?', a: 'The write is acknowledged before reaching durable storage. If the cache dies before flushing, the data is lost.' },
+  ]}
+/>
+
+<Related slugs={['data/consistency-models', 'data/databases-indexing', 'performance/littles-law', 'architecture/load-balancing']} />
+
+## Further reading
+
+- Rajesh Nishtala et al., *Scaling Memcache at Facebook* (NSDI, 2013).
+- Andrea Vattani et al., *Optimal Probabilistic Cache Stampede Prevention* (VLDB, 2015).
+- RFC 9111, *HTTP Caching*.

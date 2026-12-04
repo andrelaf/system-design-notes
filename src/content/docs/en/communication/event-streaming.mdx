@@ -1,0 +1,134 @@
+---
+title: Event streaming and Kafka
+description: The partitioned log as an event backbone, with partitions, consumer groups, retention and replay.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A streaming platform like Kafka is not a queue that deletes messages once read: it is a **persistent, partitioned, replicated log**. Consumers keep their own position (offset) and can reread the past. That enables many independent consumers, reprocessing and very high throughput, at the cost of thinking about partitions, keys and ordering.
+</TLDR>
+
+## Queue versus log
+
+| | Traditional queue | Log (Kafka, Redpanda, Pulsar) |
+|---|---|---|
+| After consumption | Message removed | Message stays until retention expires |
+| Read position | Controlled by the broker | Controlled by the consumer (offset) |
+| New consumer | Only sees new messages | Can read from the beginning |
+| Reprocessing | Hard | Just rewind the offset |
+| Throughput | High | Very high (sequential batched writes) |
+
+## Anatomy
+
+```mermaid
+flowchart LR
+    P["Producers"] -->|"key = order_id"| T
+    subgraph T["Topic orders"]
+        P0["Partition 0"]
+        P1["Partition 1"]
+        P2["Partition 2"]
+    end
+    P0 --> GA1["Billing: consumer 1"]
+    P1 --> GA1
+    P2 --> GA2["Billing: consumer 2"]
+    P0 --> GB["Analytics: single consumer"]
+    P1 --> GB
+    P2 --> GB
+```
+
+- **Topic**: a category of events (`orders`).
+- **Partition**: an ordered, immutable log. The topic is split into partitions for parallelism. **Order only exists within a partition.**
+- **Key**: picks the partition (`hash(key) % partitions`). Same key, same partition, guaranteed order for that entity.
+- **Offset**: a message's position in the partition.
+- **Consumer group**: a set of consumers sharing the partitions. Each partition is read by **one** consumer in the group. Different groups read the same topic independently.
+- **Replicas**: each partition has a leader and followers on other brokers. `acks=all` with `min.insync.replicas=2` avoids losing acknowledged data if a broker dies.
+
+## Sizing partitions
+
+A consumer group's maximum parallelism is the number of partitions: with 12 partitions, a 13th consumer sits idle.
+
+<Formula
+  name="Partitions needed (estimate)"
+  expr="partitions ≥ max(throughput ÷ per_producer, throughput ÷ per_consumer)"
+  terms={[
+    { sym: 'throughput', desc: 'expected messages or MB per second on the topic' },
+    { sym: 'per_consumer', desc: 'what one consumer processes, measured in a test' },
+  ]}
+/>
+
+If the topic receives 6 thousand messages/s and each consumer handles 400/s, you need at least 15 partitions, plus room for growth. Adding partitions later changes key mapping and may break ordering during the transition.
+
+## Guarantees and semantics
+
+- **Idempotent producer**: avoids duplicates caused by the producer's own retries.
+- **Transactions**: read from one topic, process and write to another with a single effect within Kafka.
+- **Commit offsets after processing**: guarantees at least once. If the consumer dies after processing and before committing, it reprocesses: the consumer must be idempotent.
+
+## Retention and compaction
+
+- **By time or size**: keep the last 7 days, for example.
+- **Key compaction**: keep only the latest value per key. The topic becomes a "table" of current state, useful to rebuild caches and projections.
+
+## Typical uses
+
+- An **event bus** between services.
+- **CDC**: database changes published as events (Debezium).
+- **Data pipelines** to data lakes and analytics.
+- **Stream processing**: windowed aggregations, stream joins, fraud detection (Kafka Streams, Flink).
+- **Event sourcing and rebuildable projections**.
+
+<Tradeoffs
+  pros={[
+    'Very high throughput and durability through replication.',
+    'Replay: new consumers and fixes can reread the past.',
+    'Many independent consumers over the same data.',
+  ]}
+  cons={[
+    'Ordering only per partition; picking the wrong key is costly.',
+    'Complex operations: brokers, partitions, rebalances, quotas.',
+    'No per-message routing, nor native priority or delayed queues.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Events consumed by many systems, with replay needs.',
+    'High, continuous volume (telemetry, clicks, transactions).',
+    'Data integration via CDC and analytical pipelines.',
+  ]}
+  avoid={[
+    'Task queues with priorities, per-message delays or complex routing.',
+    'Low volume, where a managed queue is far simpler.',
+  ]}
+/>
+
+<Pitfall title="A hot partition from a popular key">
+If 30% of events share the same key (a big seller, a giant tenant), one partition gets 30% of the load and its consumer becomes the bottleneck while the others wait. Review key distribution before choosing the strategy.
+</Pitfall>
+
+<Pitfall title="Slow processing triggers rebalancing">
+If a consumer takes longer than the maximum poll interval, the group assumes it died and reassigns its partitions. In-flight messages are delivered to another consumer, causing duplicates and more slowness. Tune batch size and the maximum interval, or process asynchronously.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why does Kafka only guarantee order within a partition?', a: 'Each partition is an independent log, written and read in parallel with the others. Global order would require a single partition, eliminating parallelism.' },
+    { q: 'With 8 partitions and 10 consumers in the same group, how many work?', a: 'Eight. Each partition is assigned to a single consumer in the group, and the other two sit idle as spares.' },
+    { q: 'What is a compacted topic?', a: 'A topic where Kafka keeps only the latest value per key, acting as a snapshot of each entity\'s current state.' },
+    { q: 'When should you commit the offset for "at least once"?', a: 'After successfully processing the message. If it fails before the commit, the message is reread and reprocessed.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'distributed-patterns/event-sourcing', 'distributed-patterns/cqrs', 'data/sharding']} />
+
+## Further reading
+
+- Jay Kreps, *The Log: What every software engineer should know about real-time data's unifying abstraction* (2013).
+- Jay Kreps, Neha Narkhede and Jun Rao, *Kafka: a Distributed Messaging System for Log Processing* (NetDB, 2011).
+- Apache Kafka documentation, *Design*.

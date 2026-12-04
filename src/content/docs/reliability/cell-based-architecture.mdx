@@ -1,0 +1,119 @@
+---
+title: Arquitetura celular
+description: Replicar a pilha inteira em unidades independentes para que nenhuma falha atinja todos os clientes de uma vez.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma **célula** é uma cópia completa e independente do sistema (serviços, filas, bancos) que atende só uma fração dos clientes. Um **roteador** fino na frente decide a célula de cada requisição. Uma falha, um deploy ruim ou um cliente abusivo afeta uma célula, não a plataforma. É o bulkhead levado ao nível da arquitetura inteira.
+</TLDR>
+
+## O problema
+
+Mesmo com réplicas, multi-zona e bulkheads, muitos incidentes graves vêm de algo que todos compartilham: uma configuração errada propagada para toda a frota, um banco central saturado, um deploy com bug, uma "poison pill" que derruba todo consumidor que a lê. Se tudo é um único sistema lógico, o raio de impacto é sempre 100%.
+
+## Anatomia
+
+```mermaid
+flowchart TB
+    U["Clientes"] --> R["Roteador de células<br/>fino e muito simples"]
+    R -->|"tenants A-F"| C1
+    R -->|"tenants G-P"| C2
+    R -->|"tenants Q-Z"| C3
+    subgraph C1["Célula 1"]
+        A1["API"] --> D1[("Banco")]
+    end
+    subgraph C2["Célula 2"]
+        A2["API"] --> D2[("Banco")]
+    end
+    subgraph C3["Célula 3"]
+        A3["API"] --> D3[("Banco")]
+    end
+```
+
+- **Célula**: unidade completa, com capacidade máxima conhecida e testada. Não conversa com outras células no caminho da requisição.
+- **Roteador (camada de partição)**: a única peça compartilhada. Precisa ser o mais simples possível, porque a falha dele atinge todos.
+- **Plano de controle**: cria células, move clientes entre elas e distribui configurações, fora do caminho crítico.
+
+## Isolamento de estado
+
+O ponto central: **cada célula é dona dos dados dos seus clientes**. Se as células compartilham o mesmo banco, não são células, são réplicas de aplicação. Dados realmente globais (catálogo de planos, configurações) são replicados para cada célula como cópia somente leitura.
+
+## Roteamento
+
+| Estratégia | Como funciona | Observação |
+|---|---|---|
+| **Mapa explícito** | Tabela tenant → célula | Permite mover clientes um a um; o mapa precisa de alta disponibilidade e cache |
+| **Hash da chave** | `hash(tenant) % células` | Simples, mas adicionar células remapeia clientes |
+| **Hash consistente** | Anel de células | Adicionar células move poucos clientes |
+| **Por região** | Célula na região do cliente | Combina com requisitos de residência de dados |
+
+Na prática, o mapa explícito com cache local no roteador é o mais comum, porque permite isolar um cliente grande numa célula dedicada.
+
+## Tamanho da célula
+
+- **Células pequenas**: raio de impacto menor e testes de carga fáceis, mas mais custo fixo e mais operação.
+- **Células grandes**: mais eficientes, porém cada falha atinge mais gente.
+
+Defina um **tamanho máximo** testado (ex.: 2 mil tenants ou 15 mil req/s). Ao chegar perto, cria-se uma nova célula em vez de crescer a existente. Isso transforma escala em uma operação repetitiva e conhecida.
+
+## Deploy e mudanças
+
+Células permitem implantar em ondas: primeiro uma célula canário com clientes internos, depois 10% das células, depois o resto. Um bug fica contido na primeira onda.
+
+## Recuperação
+
+- **Failover de célula**: cada célula tem réplica em outra zona ou região, ou uma célula de espera recebe os clientes.
+- **Migração de clientes**: copiar dados, manter sincronizado (CDC), virar o mapa no roteador, desligar a origem. Precisa ser automatizado e ensaiado, porque é também a ferramenta de rebalanceamento.
+
+<Tradeoffs
+  pros={[
+    'Raio de impacto limitado a uma fração dos clientes.',
+    'Escala por repetição de unidades testadas, com limites conhecidos.',
+    'Deploys progressivos naturais e isolamento de clientes barulhentos.',
+  ]}
+  cons={[
+    'Custo de infraestrutura maior: cada célula tem sua capacidade ociosa.',
+    'Operações e consultas entre clientes de células diferentes ficam difíceis.',
+    'Exige plano de controle maduro: criação, migração e observabilidade por célula.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Plataformas multi-tenant em que um incidente global tem custo muito alto.',
+    'Sistemas que já sofreram falhas causadas por configuração ou deploy global.',
+    'Quando existe uma chave natural de particionamento (tenant, conta, região).',
+  ]}
+  avoid={[
+    'Sistemas pequenos ou em fase inicial: o custo fixo não se paga.',
+    'Domínios em que quase toda operação cruza dados de muitos clientes.',
+  ]}
+/>
+
+<Pitfall title="Dependência compartilhada escondida">
+Células independentes que usam o mesmo serviço de autenticação, o mesmo cluster de filas ou a mesma chave de API externa voltam a ter um ponto comum de falha. Liste explicitamente o que é global e trate cada item como risco.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre uma célula e uma réplica?', a: 'Uma réplica tem os mesmos dados e serve os mesmos clientes. Uma célula é dona exclusiva dos dados de uma fração dos clientes e não depende das outras células.' },
+    { q: 'Por que o roteador de células deve ser simples?', a: 'Porque é a única peça compartilhada por todos os clientes. Quanto menos lógica, menos chance de ser ele a causa de uma falha global.' },
+    { q: 'O que fazer quando uma célula chega ao tamanho máximo?', a: 'Criar uma nova célula e direcionar novos clientes para ela, ou migrar alguns clientes, em vez de crescer a célula além do limite testado.' },
+    { q: 'Como células ajudam em deploys?', a: 'Permitem implantar em ondas, célula a célula, contendo o impacto de uma versão com bug às primeiras células.' },
+  ]}
+/>
+
+<Related slugs={['reliability/bulkhead', 'data/sharding', 'delivery/deployment-strategies', 'reliability/spof-disaster-recovery']} />
+
+## Para aprofundar
+
+- AWS Well-Architected, *Reducing the Scope of Impact with Cell-Based Architecture* (2023).
+- Peter Vosshall, *How AWS Minimizes the Blast Radius of Failures* (re:Invent, 2018).
+- Slack Engineering, *Slack's Migration to a Cellular Architecture* (2023).

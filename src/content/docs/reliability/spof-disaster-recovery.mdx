@@ -1,0 +1,118 @@
+---
+title: SPOF e Disaster Recovery
+description: Encontrar o que derruba tudo quando falha, e planejar como voltar quando o pior acontecer.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **ponto único de falha (SPOF)** é qualquer componente cuja falha sozinha interrompe o sistema. Elimina-se com redundância, mas redundância custa e nunca é total. **Disaster recovery** é o plano para quando a redundância não basta: perder uma região, um banco corrompido, um erro humano em massa. Ele é medido por dois números: quanto dado se pode perder (**RPO**) e quanto tempo se pode ficar fora (**RTO**).
+</TLDR>
+
+## Encontrando SPOFs
+
+Desenhe o caminho de uma requisição crítica, do DNS ao disco, e pergunte para cada peça: **se isto sumir agora, o que acontece?**
+
+Candidatos frequentes:
+
+- Banco primário sem failover automático.
+- Um único load balancer, NAT gateway ou VPN.
+- Serviços "pequenos" de que todos dependem: autenticação, feature flags, segredos, DNS interno.
+- Um certificado, uma chave de API ou um domínio com renovação manual.
+- Uma pessoa: o único engenheiro que sabe operar aquele sistema.
+- Uma região de nuvem inteira.
+
+## Redundância
+
+| Modelo | Como funciona | Troca |
+|---|---|---|
+| **N+1** | Uma unidade a mais do que o necessário | Sobrevive a uma falha; barato |
+| **N+2** | Duas a mais | Sobrevive a uma falha durante manutenção |
+| **Ativo-passivo** | Um atende, outro espera para assumir | Simples, mas o passivo pode estar quebrado sem ninguém saber |
+| **Ativo-ativo** | Todos atendem tráfego | Capacidade sempre testada; exige lidar com estado em vários lugares |
+
+Redundância só funciona se as cópias **não falham juntas**: zonas diferentes, fornecedores diferentes, versões implantadas em momentos diferentes.
+
+## RPO e RTO
+
+```mermaid
+flowchart LR
+    B["Último backup<br/>ou ponto replicado"] -->|"RPO: dados perdidos"| D["Desastre"]
+    D -->|"RTO: tempo fora do ar"| R["Serviço restaurado"]
+```
+
+- **RPO (Recovery Point Objective)**: quanto tempo de dados se aceita perder. RPO de 15 min exige backups ou replicação pelo menos a cada 15 min.
+- **RTO (Recovery Time Objective)**: quanto tempo até voltar a operar.
+- Métricas de acompanhamento: **MTTD** (tempo para detectar) e **MTTR** (tempo para recuperar).
+
+## Estratégias de DR
+
+| Estratégia | Como funciona | RPO / RTO típicos | Custo |
+|---|---|---|---|
+| **Backup e restore** | Backups em outra região; infraestrutura criada na hora | horas / horas a dias | Baixo |
+| **Pilot light** | Dados replicados; infraestrutura mínima desligada, pronta para subir | minutos / dezenas de minutos | Médio-baixo |
+| **Warm standby** | Cópia reduzida rodando, escalada no desastre | segundos a minutos / minutos | Médio-alto |
+| **Ativo-ativo multi-região** | Todas as regiões atendem; perde-se uma, as outras absorvem | ~zero / ~zero | Alto |
+
+Escolha por fluxo, não pelo sistema inteiro: o pagamento pode merecer warm standby, enquanto relatórios podem ficar com backup e restore.
+
+## Backups que funcionam
+
+- **Regra 3-2-1**: 3 cópias, em 2 mídias diferentes, 1 fora do local principal.
+- **Imutáveis**: protegidos contra exclusão, inclusive por credenciais de administrador (proteção contra ransomware e erro humano).
+- **Testados**: um backup que nunca foi restaurado é só uma esperança. Automatize restaurações periódicas e meça o tempo.
+
+## Testando o plano
+
+- **Game days**: simular a perda de uma zona ou de um banco em horário controlado.
+- **Runbooks**: passo a passo escrito, executável por quem está de plantão às 3 da manhã.
+- **Revisão após incidentes**: cada falha real atualiza a lista de SPOFs e o plano.
+
+<Tradeoffs
+  pros={[
+    'Sobrevivência a falhas que derrubariam o negócio.',
+    'Expectativas claras e combinadas (RPO e RTO) com o negócio.',
+    'Exercícios revelam dependências escondidas antes do incidente real.',
+  ]}
+  cons={[
+    'Redundância multiplica custo de infraestrutura.',
+    'Ativo-ativo multi-região traz complexidade de dados e consistência.',
+    'Planos não exercitados envelhecem e falham quando necessários.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Defina RPO e RTO para todo sistema que guarda dados de clientes.',
+    'Revise SPOFs a cada nova dependência no caminho crítico.',
+  ]}
+  avoid={[
+    'Pagar por ativo-ativo multi-região em sistemas que toleram horas fora do ar.',
+    'Confiar em réplica como backup: ela replica também exclusões e corrupção.',
+  ]}
+/>
+
+<Pitfall title="O failover que nunca foi exercitado">
+A região secundária tem uma versão antiga, as cotas de nuvem não comportam a carga e o DNS tem TTL de 24 horas. Tudo isso só se descobre durante o desastre se o failover nunca foi exercitado.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre RPO e RTO?', a: 'RPO é quanto dado se aceita perder, medido em tempo antes do desastre. RTO é quanto tempo se aceita ficar fora do ar depois dele.' },
+    { q: 'Por que uma réplica não substitui um backup?', a: 'Porque ela replica tudo, inclusive um DELETE acidental, corrupção de dados ou criptografia por ransomware. Backups preservam pontos no tempo.' },
+    { q: 'O que diferencia pilot light de warm standby?', a: 'No pilot light, só os dados estão replicados e a infraestrutura está desligada. No warm standby, uma versão reduzida do sistema já está rodando e só precisa escalar.' },
+    { q: 'Cite um SPOF que não é infraestrutura.', a: 'Uma pessoa que é a única a saber operar um sistema, um certificado com renovação manual, ou uma conta de nuvem com cartão expirado.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'reliability/cell-based-architecture', 'data/replication', 'reliability/observability']} />
+
+## Para aprofundar
+
+- AWS Whitepaper, *Disaster Recovery of Workloads on AWS: Recovery in the Cloud* (2021).
+- Google, *Site Reliability Engineering* (2016), capítulo sobre integridade de dados.

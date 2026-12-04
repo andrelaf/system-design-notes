@@ -1,0 +1,119 @@
+---
+title: Cell-based architecture
+description: Replicating the whole stack into independent units so no failure reaches every customer at once.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **cell** is a complete, independent copy of the system (services, queues, databases) serving only a fraction of customers. A thin **router** in front picks each request's cell. A failure, a bad deploy or an abusive customer affects one cell, not the platform. It is the bulkhead taken to the level of the whole architecture.
+</TLDR>
+
+## The problem
+
+Even with replicas, multiple zones and bulkheads, many severe incidents come from something everyone shares: a bad config pushed to the whole fleet, a saturated central database, a buggy deploy, a "poison pill" message that kills every consumer that reads it. If everything is one logical system, the blast radius is always 100%.
+
+## Anatomy
+
+```mermaid
+flowchart TB
+    U["Customers"] --> R["Cell router<br/>thin and very simple"]
+    R -->|"tenants A-F"| C1
+    R -->|"tenants G-P"| C2
+    R -->|"tenants Q-Z"| C3
+    subgraph C1["Cell 1"]
+        A1["API"] --> D1[("Database")]
+    end
+    subgraph C2["Cell 2"]
+        A2["API"] --> D2[("Database")]
+    end
+    subgraph C3["Cell 3"]
+        A3["API"] --> D3[("Database")]
+    end
+```
+
+- **Cell**: a complete unit with a known, tested maximum capacity. It does not talk to other cells on the request path.
+- **Router (partition layer)**: the only shared piece. It must be as simple as possible, because its failure hits everyone.
+- **Control plane**: creates cells, moves customers between them and distributes configuration, off the critical path.
+
+## State isolation
+
+The key point: **each cell owns its customers' data**. If cells share the same database, they are not cells, just application replicas. Truly global data (plan catalog, settings) is replicated to each cell as a read-only copy.
+
+## Routing
+
+| Strategy | How it works | Note |
+|---|---|---|
+| **Explicit map** | A tenant → cell table | Lets you move customers one by one; the map needs high availability and caching |
+| **Key hash** | `hash(tenant) % cells` | Simple, but adding cells remaps customers |
+| **Consistent hashing** | A ring of cells | Adding cells moves few customers |
+| **By region** | A cell in the customer's region | Fits data residency requirements |
+
+In practice, the explicit map with a local cache in the router is most common, because it lets you isolate a large customer in a dedicated cell.
+
+## Cell size
+
+- **Small cells**: smaller blast radius and easy load tests, but more fixed cost and more operations.
+- **Large cells**: more efficient, but each failure hits more people.
+
+Set a tested **maximum size** (e.g. 2 thousand tenants or 15 thousand req/s). When close to it, create a new cell instead of growing the existing one. Scaling becomes a repetitive, well-known operation.
+
+## Deploys and changes
+
+Cells allow deploying in waves: first a canary cell with internal customers, then 10% of cells, then the rest. A bug stays contained in the first wave.
+
+## Recovery
+
+- **Cell failover**: each cell has a replica in another zone or region, or a standby cell takes over its customers.
+- **Customer migration**: copy data, keep it in sync (CDC), flip the router map, shut down the source. It must be automated and rehearsed, because it is also the rebalancing tool.
+
+<Tradeoffs
+  pros={[
+    'Blast radius limited to a fraction of customers.',
+    'Scaling by repeating tested units with known limits.',
+    'Natural progressive deploys and isolation of noisy customers.',
+  ]}
+  cons={[
+    'Higher infrastructure cost: each cell carries its own idle capacity.',
+    'Operations and queries across customers in different cells get hard.',
+    'Requires a mature control plane: creation, migration and per-cell observability.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Multi-tenant platforms where a global incident is very costly.',
+    'Systems that have already suffered failures caused by global config or deploys.',
+    'When there is a natural partition key (tenant, account, region).',
+  ]}
+  avoid={[
+    'Small or early-stage systems: the fixed cost does not pay off.',
+    'Domains where almost every operation crosses many customers\' data.',
+  ]}
+/>
+
+<Pitfall title="A hidden shared dependency">
+Independent cells that use the same auth service, the same queue cluster or the same external API key share a common point of failure again. List explicitly what is global and treat each item as a risk.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between a cell and a replica?', a: 'A replica has the same data and serves the same customers. A cell exclusively owns the data of a fraction of customers and does not depend on other cells.' },
+    { q: 'Why must the cell router be simple?', a: 'It is the only piece shared by every customer. The less logic it has, the less likely it is to cause a global failure.' },
+    { q: 'What do you do when a cell reaches its maximum size?', a: 'Create a new cell and send new customers there, or migrate some customers, instead of growing the cell beyond its tested limit.' },
+    { q: 'How do cells help with deploys?', a: 'They allow deploying in waves, cell by cell, containing a buggy version to the first cells.' },
+  ]}
+/>
+
+<Related slugs={['reliability/bulkhead', 'data/sharding', 'delivery/deployment-strategies', 'reliability/spof-disaster-recovery']} />
+
+## Further reading
+
+- AWS Well-Architected, *Reducing the Scope of Impact with Cell-Based Architecture* (2023).
+- Peter Vosshall, *How AWS Minimizes the Blast Radius of Failures* (re:Invent, 2018).
+- Slack Engineering, *Slack's Migration to a Cellular Architecture* (2023).

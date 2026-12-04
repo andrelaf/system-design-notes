@@ -1,0 +1,136 @@
+---
+title: Queueing theory
+description: Why latency explodes near 100% utilization, and how variability and server pooling change the math.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Every resource with variable demand forms a queue. Queueing theory shows that waiting time does not grow linearly with utilization: it **explodes** as utilization approaches 100%. Beyond utilization, the **variability** of arrivals and service increases waiting, and **pooling servers behind a single queue** cuts waiting compared to separate queues.
+</TLDR>
+
+## Vocabulary
+
+| Symbol | Meaning |
+|---|---|
+| **λ** | Arrival rate (requests per second) |
+| **μ** | Service rate of one server (requests per second) |
+| **ρ = λ ÷ μ** | Utilization: fraction of time the server is busy |
+| **c** | Number of servers |
+| **W** | Total time in the system (wait + service) |
+
+Kendall's notation describes each model: **M/M/1** means random (Markovian) arrivals, random service time and 1 server. **M/M/c** has c servers sharing one queue.
+
+## The curve behind incidents
+
+For the M/M/1 model:
+
+<Formula
+  name="Time in system, M/M/1"
+  expr="W = 1 ÷ (μ − λ) = S ÷ (1 − ρ)"
+  terms={[
+    { sym: 'S', desc: 'mean service time (1 ÷ μ)' },
+    { sym: 'ρ', desc: 'utilization, between 0 and 1' },
+  ]}
+/>
+
+With a 20 ms mean service time:
+
+| Utilization (ρ) | Multiplier 1 ÷ (1 − ρ) | Mean time in system |
+|---|---|---|
+| 50% | 2× | 40 ms |
+| 70% | 3.3× | 67 ms |
+| 80% | 5× | 100 ms |
+| 90% | 10× | 200 ms |
+| 95% | 20× | 400 ms |
+| 99% | 100× | 2 s |
+
+Going from 80% to 90% utilization **doubles** latency. From 90% to 99%, it multiplies by ten. That is why running "well utilized" servers at 95% is a recipe for unstable response times.
+
+```mermaid
+flowchart LR
+    A["low ρ<br/>queue nearly empty"] --> B["ρ ~ 70-80%<br/>noticeable wait"] --> C["ρ > 90%<br/>small variations<br/>become huge queues"]
+```
+
+## Variability
+
+Two services with the same mean service time can have very different latencies. **Kingman's formula** approximates queue wait for general cases:
+
+<Formula
+  name="Kingman's approximation (G/G/1)"
+  expr="Wq ≈ (ρ ÷ (1 − ρ)) × ((Ca² + Cs²) ÷ 2) × S"
+  terms={[
+    { sym: 'Ca', desc: 'coefficient of variation of arrivals (std dev ÷ mean)' },
+    { sym: 'Cs', desc: 'coefficient of variation of service' },
+    { sym: 'S', desc: 'mean service time' },
+  ]}
+/>
+
+Waiting is the product of three factors: **utilization × variability × service time**. Reducing any of them helps. In particular:
+
+- Very heterogeneous requests in the same queue (one takes 5 ms, another 3 s) raise Cs. Split them into separate queues or pools.
+- Bursty arrivals (jobs scheduled on the full minute, synchronized retries) raise Ca. Spread them with jitter.
+
+## One queue, many servers
+
+Compare 4 supermarket checkouts with 4 separate lines versus 4 checkouts with **a single line**. With one line, no cashier sits idle while customers wait in another line, and one slow customer does not hold up everyone behind them.
+
+In systems: a shared pool of workers consuming from one queue (M/M/c) waits less than splitting traffic statically across servers with their own queues. The same argument favors *least connections* load balancing over random distribution.
+
+## Modeling load
+
+- **Arrival pattern**: constant, daily (business-hour peaks), seasonal, bursty.
+- **Peak factor**: the ratio between peak and average. A system averaging 400 req/s with a factor of 3 must handle 1,200 req/s.
+- **Operation mix**: the share of reads, writes and expensive operations.
+- **Service time tail**: the p99 of service time influences the queue more than the mean suggests.
+
+<Tradeoffs
+  pros={[
+    'Explains, with numbers, why capacity headroom is needed.',
+    'Guides architecture decisions: split queues, pool workers, reduce bursts.',
+    'Estimates latency before building or buying capacity.',
+  ]}
+  cons={[
+    'Models assume distributions reality does not always follow.',
+    'Real systems have chained queues and feedback loops (retries).',
+    'It does not replace measurement: it guides and validates tests.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Setting target utilization for servers, pools and consumers.',
+    'Choosing between dedicated queues and shared pools.',
+    'Explaining to the business why 60% utilization is not waste.',
+  ]}
+  avoid={[
+    'Predicting the exact p99 of a complex system from formulas alone.',
+    'Applying M/M/1 to strongly bursty load without adjusting for variability.',
+  ]}
+/>
+
+<Pitfall title="Autoscaling on CPU at 90%">
+If the autoscaler only adds instances when CPU passes 90%, the system is already on the steep part of the curve while new capacity is still starting. Targets between 50% and 70% leave room to absorb spikes during scale-up time.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'In an M/M/1 with a 10 ms service time, what is the time in system at 75% utilization?', a: 'W = S ÷ (1 − ρ) = 10 ÷ 0.25 = 40 ms.' },
+    { q: 'Why does latency explode near 100% utilization?', a: 'There is no spare capacity to absorb variation: any burst forms a queue, and the queue only drains through the small remaining slack, which tends to zero.' },
+    { q: 'What does Kingman\'s formula teach beyond utilization?', a: 'That variability of arrivals and service multiplies waiting. Reducing bursts and separating heterogeneous requests shrinks queues without changing utilization.' },
+    { q: 'Why is a single queue with many servers better than separate queues?', a: 'No server sits idle while work is waiting, and one slow item does not block a whole queue.' },
+  ]}
+/>
+
+<Related slugs={['performance/littles-law', 'performance/scalability', 'performance/load-testing', 'reliability/bulkhead']} />
+
+## Further reading
+
+- Leonard Kleinrock, *Queueing Systems, Volume 1: Theory* (1975).
+- J. F. C. Kingman, *The single server queue in heavy traffic* (1961).
+- Mor Harchol-Balter, *Performance Modeling and Design of Computer Systems* (2013).

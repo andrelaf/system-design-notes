@@ -1,0 +1,110 @@
+---
+title: CQRS
+description: Separating the model that changes state from the model that answers questions, and when the split pays off.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Command Query Responsibility Segregation** splits the application into two sides: **commands**, which change state and guard business rules, and **queries**, which only read. Each side can have its own model, its own database and its own scale. The price is keeping both in sync, usually asynchronously.
+</TLDR>
+
+## The problem
+
+A single "Order" model must serve two audiences with opposite needs:
+
+- **Writes**: check inventory, apply coupons, block invalid status transitions. They want a normalized, rule-rich model.
+- **Reads**: the "My orders" screen shows product name, photo, delivery status and discounted price, all together and fast. It wants denormalized, display-ready data.
+
+Forcing both into one model produces seven-join queries, ORMs loading huge objects to show three fields, and read-friendly indexes slowing down writes.
+
+## How it works
+
+```mermaid
+flowchart LR
+    UI["Client"] -->|"command: ConfirmOrder"| CMD["Command side<br/>rules and validation"]
+    CMD --> WDB[("Write model")]
+    WDB -->|"events or CDC"| PROJ["Projector"]
+    PROJ --> RDB[("Read model<br/>denormalized")]
+    UI -->|"query: MyOrders"| Q["Query side"]
+    Q --> RDB
+```
+
+- **Command**: an intent to change something (`ConfirmOrder`, `CancelSubscription`). It may be rejected. It returns no read data, at most an identifier and the outcome.
+- **Query**: a question with no side effects (`MyOrders`, `AvailableBalance`).
+- **Projection**: a process that turns write-side changes into views optimized for each screen or use case.
+
+## Adoption levels
+
+CQRS is not all or nothing. From simplest to most complete:
+
+| Level | Separation | Synchronization | Enough when |
+|---|---|---|---|
+| **1. Code** | Separate command and query classes; same database. | None | Organizing a codebase that mixes rules and reports. |
+| **2. Models** | Same database, but read-specific tables or views. | Same transaction or materialized view | Complex reads on a database that still copes. |
+| **3. Replica** | Reads go to replicas of the same database. | Database replication | Scaling reads without changing the model. |
+| **4. Separate stores** | Writes in relational; reads in document, search or cache. | Events or CDC, asynchronous | Read shapes differ a lot or volume is much higher. |
+
+## Eventual consistency in the UI
+
+At level 4, right after a command, the read model may not reflect the change yet. Ways to handle it:
+
+- Return the data needed to update the screen locally from the command (optimistic update).
+- Return the generated version and have the query wait until the projection reaches it.
+- Show honest intermediate states: "Payment processing".
+
+<Tradeoffs
+  pros={[
+    'Each side has a simple model optimized for its job.',
+    'Reads and writes scale independently.',
+    'New views can be added without touching business rules.',
+  ]}
+  cons={[
+    'More moving parts: projectors, queues, two databases to run.',
+    'Reads are eventually consistent relative to writes.',
+    'Projections must be idempotent and rebuildable.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Reads far outnumber writes, or vary much more.',
+    'Rule-rich domains where the write model deserves protection.',
+    'Several views of the same data are needed: search, dashboard, report.',
+  ]}
+  avoid={[
+    'Simple CRUD, where reads and writes have the same shape.',
+    'Teams not ready to run messaging and eventual consistency.',
+    'Screens that must read what they just wrote, with zero tolerance.',
+  ]}
+/>
+
+<Pitfall title="Dual writes instead of projections">
+Writing to the write store and then to the read store in the same handler looks simple, but if the second write fails the models diverge forever. Use an outbox, CDC or persisted events to feed projections.
+</Pitfall>
+
+<Pitfall title="A projection that cannot be rebuilt">
+Projections will have bugs. If you cannot drop the read model and rebuild it from the source (events or a write-store snapshot), every bug becomes a manual migration.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Does CQRS require two databases?', a: 'No. The split can be just in code, or in models within the same database. Separate stores are the most advanced level, used when reads and writes diverge a lot.' },
+    { q: 'How do CQRS and Event Sourcing relate?', a: 'They are independent but pair well: with Event Sourcing, the write side stores events and the read side is made of projections of those events.' },
+    { q: 'How do you handle the delay between a command and a read in the UI?', a: 'Optimistic update with the command\'s own data, waiting for the projection to reach the command\'s version, or showing an explicit intermediate state.' },
+    { q: 'Why must projectors be idempotent?', a: 'Messages can be delivered more than once and projections get reprocessed during rebuilds. Applying the same event twice must not change the result.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/event-sourcing', 'distributed-patterns/saga', 'communication/messaging', 'data/consistency-models']} />
+
+## Further reading
+
+- Bertrand Meyer, *Object-Oriented Software Construction* (1988), origin of the Command-Query Separation principle.
+- Greg Young, *CQRS Documents* (2010).
+- Martin Fowler, *CQRS* (martinfowler.com, 2011).

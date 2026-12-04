@@ -1,0 +1,115 @@
+---
+title: Observability and SLOs
+description: Logs, metrics and traces to understand the system from the inside, and SLIs, SLOs and error budgets to decide when to act.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Monitoring** answers questions you already knew to ask ("is CPU above 80%?"). **Observability** lets you answer new questions about the system without shipping new code ("why are only annual-plan customers on Android slow?"). It rests on **logs**, **metrics** and **traces**, and gains purpose through **SLOs**: reliability targets that say when a problem matters to users.
+</TLDR>
+
+## The three signals
+
+| Signal | What it is | Good for | Watch out |
+|---|---|---|---|
+| **Metrics** | Numbers aggregated over time (counters, gauges, histograms) | Alerts, trends, cheap dashboards | High cardinality (a label per user) explodes cost |
+| **Logs** | Discrete events with context | Detail on a specific case | Volume and cost; use structured (JSON) logs |
+| **Traces** | A request's path across services, in timed spans | Finding where latency lives in a distributed flow | Needs context propagation and sampling |
+
+```mermaid
+flowchart LR
+    M["Metric: checkout p99 went up"] --> T["Trace: 70% of time in the shipping service"]
+    T --> L["Shipping logs: timeout on the carrier API"]
+```
+
+The typical investigation flow: the **metric** warns, the **trace** locates, the **log** explains. Tie all three together with the same `trace_id`.
+
+## Frameworks for choosing what to measure
+
+| Framework | For | Signals |
+|---|---|---|
+| **USE** | Resources (CPU, disk, network, pools) | **U**tilization, **S**aturation (wait queue), **E**rrors |
+| **RED** | Request-serving services | **R**ate (throughput), **E**rrors, **D**uration (latency) |
+| **Four Golden Signals** | The service as users see it | Latency, traffic, errors, saturation |
+
+Use RED (or the Golden Signals) for each service and USE for the resources it consumes.
+
+## Latency: averages lie
+
+A 120 ms average can hide 2% of requests taking 4 s. Use **percentiles** (p50, p95, p99) computed from histograms. And remember: a page making 20 calls has a good chance of hitting the p99 of one of them.
+
+## SLI, SLO and SLA
+
+- **SLI (indicator)**: the measurement. E.g. the share of checkout requests that succeed in under 400 ms.
+- **SLO (objective)**: the internal target. E.g. 99.9% over a 28-day window.
+- **SLA (agreement)**: the contractual commitment, with penalties. It should be looser than the SLO.
+
+<Formula
+  name="Error budget"
+  expr="budget = (1 − SLO) × total events in the window"
+  terms={[
+    { sym: 'SLO', desc: 'target, e.g. 0.999' },
+    { sym: 'events', desc: 'requests (or minutes) in the SLO window' },
+  ]}
+/>
+
+With a 99.9% SLO and 30 million requests a month, the budget is **30 thousand bad requests**. While budget remains, the team ships changes more boldly. When it runs out, reliability becomes the priority.
+
+## Alerts that matter
+
+- Alert on **symptoms** users feel (SLO at risk), not on possible causes (high CPU with no impact).
+- Use **burn rate**: how fast the budget is being consumed. Burning 2% of the monthly budget in 1 hour is urgent; 5% over 3 days is a ticket.
+- Every alert that wakes someone up must be actionable and have a runbook.
+
+<Tradeoffs
+  pros={[
+    'Incidents detected and explained faster (lower MTTD and MTTR).',
+    'Objective trade-offs between speed and reliability with error budgets.',
+    'Real understanding of production behavior.',
+  ]}
+  cons={[
+    'Storage and ingestion cost grows fast.',
+    'Instrumentation requires discipline across every service.',
+    'Badly chosen SLOs cause useless alerts or false comfort.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Instrument RED on every service from the first deploy.',
+    'Propagate trace context on every call between services and queues.',
+    'Define SLOs for the most important user journeys first.',
+  ]}
+  avoid={[
+    'Metric labels with user or request IDs.',
+    'A 100% SLO: it leaves no room for change and is impossible to meet.',
+  ]}
+/>
+
+<Pitfall title="Pretty dashboards, no questions">
+Dozens of charts nobody knows how to read are not observability. Start from questions: "can users pay?", "how long does it take?". Then build the signals that answer them.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between monitoring and observability?', a: 'Monitoring answers known questions with predefined signals. Observability lets you investigate new questions from rich, correlatable data, without a new deploy.' },
+    { q: 'What does the RED method measure?', a: 'Rate (requests per second), Errors (failure rate) and Duration (latency distribution) for each service.' },
+    { q: 'With a 99.95% SLO and 10 million requests a month, what is the error budget?', a: '(1 − 0.9995) × 10,000,000 = 5,000 failed or slow requests.' },
+    { q: 'Why alert on burn rate instead of a fixed error rate?', a: 'It accounts for cumulative impact on the SLO: it separates a short, tolerable spike from a degradation that will exhaust the budget.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'performance/load-testing', 'reliability/spof-disaster-recovery', 'performance/littles-law']} />
+
+## Further reading
+
+- Google, *Site Reliability Engineering* (2016), chapters on SLOs and monitoring.
+- Brendan Gregg, *The USE Method* (brendangregg.com).
+- Tom Wilkie, *The RED Method: key metrics for microservices architecture* (2018).
+- Charity Majors, Liz Fong-Jones and George Miranda, *Observability Engineering* (2022).

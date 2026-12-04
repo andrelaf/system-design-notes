@@ -1,0 +1,100 @@
+---
+title: Service mesh
+description: An infrastructure layer for service-to-service traffic, with mTLS, retries, routing and telemetry outside application code.
+level: advanced
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **service mesh** takes network concerns between services (encryption, identity, retries, timeouts, balancing, version routing and metrics) out of the application and puts them in an infrastructure layer. A **data plane** of proxies intercepts traffic; a **control plane** distributes configuration and certificates. You gain uniformity across languages; you pay in resources, latency and operational complexity.
+</TLDR>
+
+## The problem
+
+With 80 services in 4 languages, each team implements retries, timeouts, mTLS and metrics its own way. Each library has its own bugs and versions. Changing the company's retry policy means changing and redeploying dozens of services.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    CP["Control plane<br/>policies, certificates, discovery"]
+    subgraph PodA["Pod A"]
+        A["Service A"] <--> PA["Proxy"]
+    end
+    subgraph PodB["Pod B"]
+        B["Service B"] <--> PB["Proxy"]
+    end
+    PA <-->|"mTLS"| PB
+    CP -. "configuration" .-> PA
+    CP -. "configuration" .-> PB
+```
+
+- **Data plane**: proxies (usually Envoy) through which all service-to-service traffic flows.
+- **Control plane**: turns declarative policies into proxy configuration and issues identity certificates.
+
+## Models
+
+| Model | How it works | Advantage | Cost |
+|---|---|---|---|
+| **Sidecar** | One proxy per instance, in the same pod | Strong isolation, mature | Memory and CPU in every pod; two extra hops of latency |
+| **Sidecarless (ambient / per node)** | A shared per-node proxy for L4, optional per-service L7 proxies | Fewer resources, upgrades without restarting apps | Newer model |
+| **Library (proxyless)** | The gRPC client itself receives control-plane config | No extra hop | Limited to supported languages and protocols |
+
+## Common features
+
+- **Automatic mTLS** and per-service identity: zero trust between services, without managing certificates by hand.
+- **Authorization**: "only the orders service may call payments".
+- **Resilience**: timeouts, budgeted retries, circuit breaking and outlier detection.
+- **Traffic management**: percentage canaries, header routing, traffic mirroring (shadow), fault injection for testing.
+- **Uniform telemetry**: RED metrics and trace spans for every call, in any language.
+
+<Tradeoffs
+  pros={[
+    'Consistent security and resilience policies across all services.',
+    'Language independence: application code gets simpler.',
+    'Canary, shadow and fault injection without changing the application.',
+  ]}
+  cons={[
+    'Extra resource usage and latency per call.',
+    'Another complex distributed system to run and upgrade.',
+    'Harder debugging: the failure may be in the proxy or its configuration.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Dozens of services, several languages and a need for mTLS on all internal traffic.',
+    'A platform with a dedicated team to run it.',
+    'Frequent use of canaries, mirroring and traffic policies.',
+  ]}
+  avoid={[
+    'A few services in one language: a good library does the job.',
+    'Teams without the capacity to run the mesh, which becomes a risk in itself.',
+  ]}
+/>
+
+<Pitfall title="Retries in code and in the mesh at once">
+If the application tries 3 times and the proxy also tries 3 times, one failure produces 9 calls. Decide which layer owns each resilience policy and remove the duplicate.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between the data plane and the control plane?', a: 'The data plane is the proxies carrying traffic. The control plane configures those proxies and manages identities and policies, off the request path.' },
+    { q: 'What is the main security benefit of a mesh?', a: 'Automatic mTLS with per-service identity, enabling encryption and authorization between services without application code.' },
+    { q: 'What does the sidecar model cost?', a: 'One proxy per instance consumes CPU and memory and adds latency to every call, and upgrading the proxy requires restarting pods.' },
+    { q: 'Does a service mesh replace the API Gateway?', a: 'No. The gateway handles inbound traffic from external clients (north-south); the mesh handles traffic between internal services (east-west).' },
+  ]}
+/>
+
+<Related slugs={['architecture/api-gateway', 'architecture/load-balancing', 'reliability/resilience-patterns', 'delivery/deployment-strategies']} />
+
+## Further reading
+
+- William Morgan, *What's a service mesh? And why do I need one?* (Buoyant, 2017).
+- Istio documentation, *Ambient mode overview*.
+- Envoy documentation, *What is Envoy*.

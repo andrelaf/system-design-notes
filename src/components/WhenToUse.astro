@@ -1,0 +1,16 @@
+---
+import { t } from './i18n';
+interface Props { use: string[]; avoid: string[] }
+const { use, avoid } = Astro.props;
+const s = t(Astro.locals.starlightRoute?.lang);
+---
+<div class="sdn-split sdn-when not-content">
+	<div class="sdn-col sdn-col--pro">
+		<p class="sdn-label">{s.use}</p>
+		<ul>{use.map((u) => <li>{u}</li>)}</ul>
+	</div>
+	<div class="sdn-col sdn-col--con">
+		<p class="sdn-label">{s.avoid}</p>
+		<ul>{avoid.map((a) => <li>{a}</li>)}</ul>
+	</div>
+</div>

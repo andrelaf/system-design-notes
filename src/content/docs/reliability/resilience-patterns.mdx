@@ -1,0 +1,141 @@
+---
+title: Padrões de resiliência
+description: Timeouts, retries, circuit breakers, fallback e controle de carga para que uma falha local não vire um incidente global.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Resiliência é a capacidade de **continuar entregando valor enquanto algo falha** e de voltar ao normal sozinho. Em sistemas distribuídos, o perigo não é uma dependência cair, é ela ficar **lenta** e arrastar todo mundo junto. Os padrões básicos são: limitar a espera (**timeout**), tentar de novo com critério (**retry com backoff**), parar de insistir (**circuit breaker**), ter um plano B (**fallback**) e recusar trabalho antes de afundar (**load shedding**).
+</TLDR>
+
+## Medindo disponibilidade
+
+<Formula
+  name="Disponibilidade"
+  expr="A = MTBF ÷ (MTBF + MTTR)"
+  terms={[
+    { sym: 'MTBF', desc: 'tempo médio entre falhas' },
+    { sym: 'MTTR', desc: 'tempo médio para recuperar' },
+  ]}
+/>
+
+| Disponibilidade | Indisponibilidade por mês | Por ano |
+|---|---|---|
+| 99% | ~7 h 18 min | ~3,65 dias |
+| 99,9% | ~43 min | ~8 h 46 min |
+| 99,95% | ~22 min | ~4 h 23 min |
+| 99,99% | ~4 min 23 s | ~53 min |
+
+Há duas alavancas: falhar menos (MTBF) ou recuperar mais rápido (MTTR). Na prática, **reduzir MTTR costuma ser mais barato**: detecção rápida, rollback automático, failover testado.
+
+Dependências em série multiplicam: um serviço que chama cinco dependências de 99,9% em sequência tem, no máximo, 0,999⁵ ≈ **99,5%**.
+
+## Timeouts
+
+Toda chamada de rede precisa de um limite. Sem ele, uma dependência travada segura threads e conexões indefinidamente e, pela [Lei de Little](../../performance/littles-law/), a concorrência explode.
+
+- Defina o timeout a partir do **p99 real** da dependência, com folga, não de um valor padrão de 30 s.
+- Use **orçamento de tempo** (deadline propagation): se o cliente espera 800 ms no total, a terceira chamada não pode ter um timeout de 2 s.
+
+## Retries com backoff e jitter
+
+Falhas transitórias (um pacote perdido, uma réplica reiniciando) somem numa segunda tentativa. Mas retries ingênuos multiplicam a carga justamente quando a dependência está fraca.
+
+```mermaid
+flowchart LR
+    T1["Tentativa 1"] -->|"falhou"| W1["espera ~100 ms"] --> T2["Tentativa 2"] -->|"falhou"| W2["espera ~200 ms"] --> T3["Tentativa 3"] -->|"falhou"| F["Desiste e propaga o erro"]
+```
+
+- **Backoff exponencial**: cada espera dobra.
+- **Jitter**: espera aleatória dentro do intervalo, para que milhares de clientes não tentem de novo no mesmo instante.
+- **Limite de tentativas** e **orçamento de retry** (ex.: retries são no máximo 10% das requisições).
+- **Só repita o que é seguro**: operações idempotentes, ou com chave de idempotência.
+- **Retry em uma camada só**: se cliente, gateway e serviço fazem 3 tentativas cada, uma falha vira 27 chamadas.
+
+## Circuit breaker
+
+```mermaid
+stateDiagram-v2
+    [*] --> Fechado
+    Fechado --> Aberto: taxa de erro acima do limite
+    Aberto --> SemiAberto: após tempo de espera
+    SemiAberto --> Fechado: chamadas de teste ok
+    SemiAberto --> Aberto: chamada de teste falhou
+```
+
+- **Fechado**: chamadas passam normalmente; o breaker conta erros e lentidões.
+- **Aberto**: chamadas falham imediatamente, sem tocar a dependência. Ela ganha tempo para se recuperar e o chamador não desperdiça recursos.
+- **Semiaberto**: algumas chamadas de teste decidem se fecha ou reabre.
+
+## Fallback e degradação graciosa
+
+Quando a dependência não responde, o que é melhor do que um erro?
+
+- Valor em cache, mesmo que antigo ("preço de 5 minutos atrás").
+- Resposta padrão ("recomendações populares" em vez de personalizadas).
+- Funcionalidade reduzida: o checkout funciona, o cálculo de frete estimado some.
+- Enfileirar para depois: "seu pedido foi recebido e será confirmado por e-mail".
+
+Defina com o produto **quais funcionalidades são essenciais** e quais podem desligar. Isso precisa existir antes do incidente.
+
+## Controle de carga
+
+- **Rate limiting**: limita requisições por cliente ou chave, protegendo contra abuso e vizinhos barulhentos.
+- **Load shedding**: quando a fila ou a latência passam do limite, recusa rápido (HTTP 503) em vez de aceitar trabalho que vai expirar. Priorize tráfego crítico.
+- **Backpressure**: o consumidor sinaliza ao produtor que está saturado (filas limitadas, janelas de fluxo), em vez de acumular memória até morrer.
+
+## Lease: posse com prazo
+
+Quando só um nó pode fazer algo de cada vez (ser líder, processar uma partição), use uma **lease**: uma posse que expira sozinha se não for renovada. Se o dono travar ou ficar isolado, a lease vence e outro assume, sem depender de alguém detectar a falha. Combine com fencing tokens para que um dono antigo, que acordou atrasado, não consiga mais escrever.
+
+<Tradeoffs
+  pros={[
+    'Falhas ficam contidas e não se propagam em cascata.',
+    'Recuperação automática, sem intervenção humana.',
+    'Experiência degradada em vez de indisponibilidade total.',
+  ]}
+  cons={[
+    'Mais configuração para calibrar: limites mal ajustados causam falsos positivos.',
+    'Fallbacks são caminhos pouco exercitados e podem ter bugs próprios.',
+    'Retries mal feitos amplificam incidentes.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Toda chamada de rede: timeout sempre.',
+    'Dependências instáveis ou compartilhadas: circuit breaker e fallback.',
+    'Serviços expostos a picos: rate limiting e load shedding.',
+  ]}
+  avoid={[
+    'Retries em operações não idempotentes sem chave de idempotência.',
+    'Fallbacks que escondem falhas sem gerar alerta.',
+  ]}
+/>
+
+<Pitfall title="Tempestade de retries">
+Uma dependência degrada, todos os clientes tentam de novo ao mesmo tempo, a carga triplica e ela não volta nunca. Backoff com jitter, orçamento de retry e circuit breaker existem justamente para quebrar esse ciclo.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que uma dependência lenta é pior que uma fora do ar?', a: 'Porque a falha rápida libera recursos imediatamente, enquanto a lentidão segura threads e conexões, esgotando pools e propagando a falha para quem chama.' },
+    { q: 'Para que serve o jitter no backoff?', a: 'Para espalhar no tempo as novas tentativas de muitos clientes, evitando que todos atinjam a dependência ao mesmo tempo.' },
+    { q: 'Quais são os três estados de um circuit breaker?', a: 'Fechado (passa tudo e mede), aberto (falha imediatamente) e semiaberto (deixa passar chamadas de teste para decidir se fecha).' },
+    { q: 'Qual a disponibilidade máxima de um fluxo com 4 dependências em série de 99,95% cada?', a: '0,9995⁴ ≈ 99,8%.' },
+  ]}
+/>
+
+<Related slugs={['reliability/bulkhead', 'reliability/observability', 'performance/littles-law', 'reliability/spof-disaster-recovery']} />
+
+## Para aprofundar
+
+- Michael Nygard, *Release It!* (2ª ed., 2018).
+- Marc Brooker, *Exponential Backoff and Jitter* (AWS Architecture Blog, 2015).
+- Google, *Site Reliability Engineering* (2016), capítulos sobre sobrecarga e falhas em cascata.

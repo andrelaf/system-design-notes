@@ -1,0 +1,127 @@
+---
+title: Messaging and events
+description: Commands and events, queues and topics, delivery guarantees and the patterns that make asynchronous communication reliable.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In asynchronous communication, the producer hands a message to an intermediary (broker) and **moves on**, without waiting for the consumer. That decouples availability, absorbs spikes and lets several systems react to the same fact. In exchange, new questions appear: can a message arrive twice? Out of order? Never? What do you do with the one that always fails?
+</TLDR>
+
+## Message, command and event
+
+| | Command | Event |
+|---|---|---|
+| Meaning | "Do this" | "This happened" |
+| Example | `IssueInvoice` | `OrderPaid` |
+| Recipients | One responsible consumer | Zero or many interested parties |
+| Who knows whom | The producer knows who should act | The producer does not know who listens |
+| Naming | Imperative verb | Past-tense fact |
+
+Both travel as **messages**. The difference is intent, and it changes coupling: events keep the producer unaware of who reacts, which makes it easy to add consumers without touching it.
+
+## Queues and topics
+
+```mermaid
+flowchart LR
+    subgraph Q["Queue: point to point"]
+        P1["Producer"] --> FQ["Queue"] --> W1["Worker A"]
+        FQ --> W2["Worker B"]
+    end
+    subgraph T["Topic: publish/subscribe"]
+        P2["Producer"] --> TP["Topic"] --> S1["Billing"]
+        TP --> S2["Email"]
+        TP --> S3["Analytics"]
+    end
+```
+
+- **Queue (point-to-point)**: each message is processed by **one** consumer. Several workers share the work (competing consumers).
+- **Topic (pub/sub)**: each message is delivered to **every** subscription. Each subscription may have several workers.
+
+## Delivery guarantees
+
+| Guarantee | Behavior | How it happens |
+|---|---|---|
+| **At most once** | May lose; never duplicates | Acknowledge before processing |
+| **At least once** | Never loses; may duplicate | Acknowledge after processing; a crash mid-way means redelivery |
+| **Exactly once** | A single effect | In practice: at least once + idempotent consumer, or broker transactions in limited scopes |
+
+The healthy default is **at least once with idempotent consumers**: store processed message IDs, use upserts or conditional operations.
+
+## Ordering
+
+Global order is expensive and rarely needed. What usually matters is order **per entity** (all events for order 42 in sequence). Brokers handle this with an ordering or partition key: messages with the same key go to the same queue or partition and are consumed in order.
+
+Even so, retries can reorder. Carrying a **version** or sequence number in the message lets the consumer discard events older than its current state.
+
+## Essential patterns
+
+- **Dead letter queue (DLQ)**: after N attempts, a message that always fails goes to a separate queue instead of blocking the others (the "poison pill"). Monitor the DLQ and have a reprocessing tool.
+- **Delayed retry**: waiting queues with growing delays, instead of retrying immediately.
+- **Transactional outbox**: write the message in the same transaction as the business data and publish later (see [Saga and Outbox](../../distributed-patterns/saga/)).
+- **Asynchronous request-reply**: the command carries a `reply_to` and a `correlation_id`; the answer arrives on another queue.
+- **Claim check**: large payloads go to storage, and the message carries only the reference.
+- **Fan-out**: one event, several independent consumers, each at its own pace.
+
+## Protocols and brokers
+
+| Broker | Model | Highlight |
+|---|---|---|
+| **RabbitMQ** (AMQP) | Queues, exchanges and flexible routing | Rich routing, per-message acknowledgments |
+| **Amazon SQS / SNS** | Managed queue / managed topic | Zero operations, automatic scaling |
+| **Kafka** | Partitioned, persistent log | Replay, very high throughput, long retention ([streaming](../event-streaming/)) |
+| **NATS** | Lightweight pub/sub, with JetStream for persistence | Very low latency, simple to run |
+| **MQTT** | Lightweight pub/sub for devices | IoT, unreliable networks |
+
+<Tradeoffs
+  pros={[
+    'Producer and consumer do not need to be up at the same time.',
+    'Absorbs spikes: the queue grows and consumers drain it at their pace.',
+    'New consumers join without changing the producer.',
+  ]}
+  cons={[
+    'Eventual consistency between the systems involved.',
+    'Duplicates, reordering and poison messages need handling.',
+    'Tracing a flow requires correlation and distributed tracing.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'The caller does not need the result to answer the user.',
+    'Several systems must react to the same fact.',
+    'Heavy or slow work that can run in the background.',
+    'Integrating systems with different availability or pace.',
+  ]}
+  avoid={[
+    'Queries where the user waits for the answer on the same screen.',
+    'Using a queue as a long-term database without thought-out retention.',
+  ]}
+/>
+
+<Pitfall title="An unbounded queue as an infinite buffer">
+A queue that grows without limit hides that consumers cannot keep up. By the time someone notices, there are hours of delay. Monitor the age of the oldest message and lag, and define what happens when they cross a threshold.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between a command and an event?', a: 'A command asks a specific recipient to act ("do it"). An event reports a fact that already happened ("it happened") to whoever wants to listen, without knowing who that is.' },
+    { q: 'How do you get "exactly once" in practice?', a: 'With at-least-once delivery and idempotent consumers, which produce the same effect if the same message arrives again.' },
+    { q: 'What is a dead letter queue for?', a: 'Isolating messages that fail repeatedly so they do not block the rest, and enabling analysis and reprocessing.' },
+    { q: 'How do you guarantee per-entity order?', a: 'Use the entity ID as the ordering or partition key, so its messages go through the same queue or partition and are consumed in sequence.' },
+  ]}
+/>
+
+<Related slugs={['communication/event-streaming', 'distributed-patterns/saga', 'communication/sync-apis', 'distributed-patterns/cqrs']} />
+
+## Further reading
+
+- Gregor Hohpe and Bobby Woolf, *Enterprise Integration Patterns* (2003).
+- RabbitMQ documentation, *Reliability Guide*.
+- Martin Fowler, *What do you mean by "Event-Driven"?* (2017).

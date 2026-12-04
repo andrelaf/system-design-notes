@@ -1,0 +1,144 @@
+---
+title: Saga and Outbox
+description: Business transactions spanning several services without distributed locks, using compensations and reliable event publishing.
+level: advanced
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **saga** breaks a long transaction into local steps, each with its own transaction and a **compensating action** that undoes its business effect if a later step fails. Coordination can be central (**orchestration**) or spread through events (**choreography**). The **outbox** pattern ensures each step stores its state and publishes its message without losing either.
+</TLDR>
+
+## The problem
+
+A purchase involves three services, each with its own database: **Orders**, **Payments** and **Inventory**. No ACID transaction spans all three. The classic protocol for this, two-phase commit (2PC), holds resources while waiting for every participant and hangs if the coordinator dies. In systems that must stay up, that is rarely acceptable.
+
+The idea, described by Hector Garcia-Molina and Kenneth Salem in 1987 for long-lived database transactions, is to give up global isolation and only guarantee that **either every step completes, or the completed ones are compensated**.
+
+## Steps and compensations
+
+| Step | Action | Compensation |
+|---|---|---|
+| 1 | Create order as `PENDING` | Mark order as `CANCELLED` |
+| 2 | Reserve items in inventory | Release the reservation |
+| 3 | Charge the card | Refund the charge |
+| 4 | Confirm order | (last step, none needed) |
+
+Compensating is **not deleting**: it is a new business operation that neutralizes the effect. The refund shows on the statement; history remains.
+
+Order steps so the ones most likely to fail and easiest to compensate come first. Charging the card, which is costly to refund, should come after reserving inventory, which is cheap to release.
+
+## Orchestration
+
+A central component, the orchestrator, knows the flow and tells each service to run its step.
+
+```mermaid
+sequenceDiagram
+    participant O as Orchestrator
+    participant I as Inventory
+    participant P as Payments
+    O->>I: Reserve items
+    I-->>O: Reserved
+    O->>P: Charge $320
+    P-->>O: Declined
+    O->>I: Release reservation (compensation)
+    I-->>O: Released
+    Note over O: Order CANCELLED
+```
+
+## Choreography
+
+There is no center. Each service reacts to events and publishes its own.
+
+```mermaid
+flowchart LR
+    P1["Orders"] -->|"OrderCreated"| E1["Inventory"]
+    E1 -->|"ItemsReserved"| PG["Payments"]
+    PG -->|"PaymentDeclined"| E1
+    PG -->|"PaymentDeclined"| P1
+```
+
+| | Orchestration | Choreography |
+|---|---|---|
+| Flow visibility | In one place | Spread across services |
+| Coupling | Orchestrator knows everyone | Services only know events |
+| Good for | Long flows with many branches and deadlines | Short flows with 2 or 3 participants |
+| Risk | Orchestrator becomes a "god" with too much logic | Cyclic dependencies and hard-to-trace flows |
+
+## The dual write problem
+
+Each step must do two things: **update its database** and **publish a message**. If it writes to the database and crashes before publishing, the saga stalls. If it publishes and the database transaction fails, other services act on something that never happened.
+
+### Transactional outbox
+
+```mermaid
+flowchart LR
+    S["Service"] -->|"same transaction"| DB[("Business table<br/>+ outbox table")]
+    DB --> R["Relay: polling or CDC"]
+    R --> B["Message broker"]
+```
+
+1. In the **same local transaction**, the service writes the business change and inserts the message into an `outbox` table.
+2. A separate process (relay) reads the outbox, via polling or CDC, and publishes to the broker.
+3. Once the broker confirms, it marks the message as sent.
+
+Because the relay may publish the same message twice (crash after publishing, before marking), **consumers must be idempotent**: they store processed message IDs, or perform operations that yield the same result when repeated.
+
+## Traceability and recovery
+
+- **Saga log**: the orchestrator persists each instance's state (current step, results, attempts). After a restart, it resumes where it stopped.
+- **Correlation ID**: a unique saga identifier on every message and log line, to assemble the timeline.
+- **Timeouts and deadlines**: a step with no answer needs an explicit decision: retry, compensate or escalate to a human.
+- **Compensations fail too**: they need retries and, ultimately, a manual intervention queue.
+
+<Tradeoffs
+  pros={[
+    'Business consistency across services without distributed locks.',
+    'Each service keeps its own database and autonomy.',
+    'Partial failures have an explicit recovery path.',
+  ]}
+  cons={[
+    'No isolation: others may see intermediate states (pending order, reserved stock).',
+    'Compensations must be designed, tested and maintained.',
+    'Debugging requires distributed tracing and correlated logs.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Business processes spanning services with their own databases.',
+    'Long flows with human waits or slow external integrations.',
+    'When each step has a clear business compensation.',
+  ]}
+  avoid={[
+    'Data that could live in one service and a local transaction.',
+    'Steps impossible to compensate, such as sending an email, unless they are the last step.',
+    'Choreography with more than 4 or 5 participants.',
+  ]}
+/>
+
+<Pitfall title="Lack of isolation">
+Between step 2 and the compensation, reserved stock shows as unavailable to other customers. That is fine if intentional. Use semantic states (`RESERVED`, `PENDING`) and handle them in reads, instead of pretending they do not exist.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why not use two-phase commit between microservices?', a: 'It holds resources while waiting for every participant, couples everyone\'s availability, and can hang indefinitely if the coordinator fails.' },
+    { q: 'What is the difference between compensating and rolling back?', a: 'Rollback undoes an uncommitted transaction without a trace. Compensation is a new business transaction that neutralizes a committed one, and it is recorded.' },
+    { q: 'What problem does the outbox solve?', a: 'Dual writes: storing in the database and publishing a message atomically. The message is written in the same local transaction and published later by a relay.' },
+    { q: 'Why must saga consumers be idempotent?', a: 'Brokers and relays deliver at least once. The same message may arrive twice, and the effect must be the same.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/cqrs', 'distributed-patterns/event-sourcing', 'communication/messaging', 'data/acid-base']} />
+
+## Further reading
+
+- Hector Garcia-Molina and Kenneth Salem, *Sagas* (SIGMOD, 1987).
+- Chris Richardson, *Microservices Patterns* (2018), chapters on sagas and the outbox.
+- Caitie McCaffrey, *Distributed Sagas: A Protocol for Coordinating Microservices* (2017).

@@ -1,0 +1,70 @@
+---
+title: Design system
+description: Tokens and components used across the notes, demonstrated live.
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Formula, Flashcards, Related, LittleCalculator } from '../../../components';
+
+This page is the living reference for components. Every note is written in MDX using only these blocks.
+
+## Foundations
+
+- **Typography**: Geist for text, Geist Mono for numbers, formulas and labels.
+- **Color**: a single terracotta accent on slate neutrals. Green only marks gains.
+- **Shape**: 10 px corners on containers, 6 px on inner elements, pill shape only for the level badge.
+- **Themes**: light and dark, following the system preference.
+
+## Components
+
+### TLDR
+
+```mdx
+<TLDR>The core idea in up to three sentences.</TLDR>
+```
+
+<TLDR>The core idea in up to three sentences.</TLDR>
+
+### Tradeoffs
+
+```mdx
+<Tradeoffs pros={['Benefit']} cons={['Cost']} />
+```
+
+<Tradeoffs pros={['Fast reads', 'Less database load']} cons={['Data may be stale', 'One more moving part to run']} />
+
+### WhenToUse
+
+<WhenToUse use={['Data tolerates a few seconds of delay']} avoid={['Every read must see the latest write']} />
+
+### Pitfall
+
+<Pitfall title="Example pitfall">A short explanation of the mistake and how to avoid it.</Pitfall>
+
+### Formula
+
+<Formula name="Availability" expr="A = MTBF ÷ (MTBF + MTTR)" terms={[{ sym: 'MTBF', desc: 'mean time between failures' }, { sym: 'MTTR', desc: 'mean time to recover' }]} />
+
+### Flashcards
+
+<Flashcards cards={[{ q: 'Review question?', a: 'The answer shows up when you open the card.' }]} />
+
+### Calculator
+
+<LittleCalculator />
+
+### Related
+
+<Related slugs={['data/cap-pacelc', 'performance/littles-law']} />
+
+## Diagrams
+
+Diagrams are written in Mermaid inside the note and adapt to the theme.
+
+```mermaid
+flowchart LR
+    C[Client] --> LB[Load balancer]
+    LB --> S1[Service A]
+    LB --> S2[Service B]
+    S1 --> DB[(Database)]
+    S2 --> DB
+```

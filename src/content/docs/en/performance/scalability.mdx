@@ -1,0 +1,145 @@
+---
+title: Performance, capacity and scale
+description: Three words that sound like synonyms, the mathematical limits of scaling and the Scale Cube as a map of strategies.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Performance** is how fast the system serves a request. **Capacity** is how much work it handles before degrading. **Scalability** is how well capacity grows when you add resources. A system can be fast and not scale, or scale well and be slow. Scaling has mathematical limits (Amdahl, USL), and the **Scale Cube** organizes the three ways to grow: clone, decompose and partition.
+</TLDR>
+
+## Three concepts, three questions
+
+| Concept | Question | Metrics |
+|---|---|---|
+| **Performance** | How long does one request take? | Latency (p50, p95, p99), response time |
+| **Capacity** | How much before breaking the SLO? | Maximum sustainable throughput, utilization, saturation |
+| **Scalability** | If I double resources, does capacity double? | Scaling efficiency (actual gain ÷ ideal gain) |
+
+Latency and throughput are related but not the same: an 8-lane highway has more throughput than a 2-lane one, while each car's travel time may be identical.
+
+## Vertical and horizontal
+
+| | Vertical (scale up) | Horizontal (scale out) |
+|---|---|---|
+| How | A bigger machine: more CPU, memory, disk | More identical machines |
+| Advantage | No application changes | No practical ceiling; tolerates node failure |
+| Limit | Hardware ceiling; cost grows faster than linear | Requires stateless apps or partitioned data |
+| Good for | Databases, the first step | Stateless services, workers, caches |
+
+## The limits of scaling
+
+### Amdahl's Law
+
+If part of the work is inherently serial, it caps the gain from parallelizing the rest.
+
+<Formula
+  name="Amdahl's Law"
+  expr="S(N) = 1 ÷ ((1 − p) + p ÷ N)"
+  terms={[
+    { sym: 'S(N)', desc: 'speedup with N processors or nodes' },
+    { sym: 'p', desc: 'parallelizable fraction of the work' },
+    { sym: 'N', desc: 'number of processors or nodes' },
+  ]}
+/>
+
+With 95% parallelizable, the maximum gain, with infinite nodes, is 1 ÷ 0.05 = **20×**. With 64 nodes, the gain is about 15×.
+
+### Universal Scalability Law (USL)
+
+Neil Gunther added a second brake: **coherency**, the cost of nodes talking to each other to keep data consistent (locks, cache invalidation, consensus).
+
+<Formula
+  name="USL"
+  expr="C(N) = N ÷ (1 + α(N − 1) + βN(N − 1))"
+  terms={[
+    { sym: 'α', desc: 'contention: waiting for shared resources' },
+    { sym: 'β', desc: 'coherency: synchronization cost between pairs of nodes' },
+  ]}
+/>
+
+With β > 0, the curve peaks and then **drops**: adding nodes starts to reduce capacity. That is why some clusters get worse as they grow.
+
+```mermaid
+flowchart LR
+    A["Linear: ideal"] --- B["Amdahl: flattens<br/>due to contention"] --- C["USL: peaks<br/>and regresses due to coherency"]
+```
+
+## Scale Cube
+
+Proposed by Martin Abbott and Michael Fisher, it organizes three independent growth axes:
+
+```mermaid
+flowchart TB
+    X["X axis: clone<br/>N identical copies behind a load balancer"]
+    Y["Y axis: decompose by function<br/>different services for different responsibilities"]
+    Z["Z axis: partition by data<br/>each copy serves a subset of customers or keys"]
+```
+
+| Axis | Strategy | Solves | Cost |
+|---|---|---|---|
+| **X** | Horizontal cloning | Read and processing throughput | Low; requires no local state |
+| **Y** | Functional decomposition (services) | Independent teams, scaling per function | Communication and consistency across services |
+| **Z** | Partitioning (sharding, cells) | Data and write volume, fault isolation | Routing and cross-partition queries |
+
+Mature systems combine all three: services (Y), each with several replicas (X), with data partitioned by customer (Z).
+
+## Capacity planning
+
+1. **Measure demand**: current throughput, monthly growth, seasonality (Black Friday, payroll, month-end).
+2. **Measure unit cost**: how much CPU, memory and database each request consumes, ideally via load tests.
+3. **Find the bottleneck**: the first resource to saturate defines capacity.
+4. **Plan with headroom**: size for the forecast peak plus margin (commonly 30% to 50%).
+5. **Revisit** after every significant change in architecture or user behavior.
+
+<Tradeoffs
+  pros={[
+    'Horizontal scaling gives near-unlimited growth and fault tolerance.',
+    'Vertical scaling is simple and leaves the application untouched.',
+    'The Scale Cube makes explicit which problem each strategy solves.',
+  ]}
+  cons={[
+    'Horizontal scaling requires stateless apps and partitioned data.',
+    'Coordination between nodes has a cost that grows with cluster size.',
+    'Oversizing wastes money; undersizing causes incidents.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'X axis first: the cheapest when the service is stateless.',
+    'Z axis when data or write volume outgrows a single node.',
+    'Y axis when different teams or functions must scale and evolve separately.',
+  ]}
+  avoid={[
+    'Scaling out a service whose bottleneck is a shared database.',
+    'Splitting into microservices just to fix a throughput problem.',
+  ]}
+/>
+
+<Pitfall title="Scaling the wrong layer">
+Doubling API instances does not help if the database is already saturated: it only adds concurrency against it and may worsen latency. Find the bottleneck before scaling.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between latency and throughput?', a: 'Latency is the time of a single operation. Throughput is how many operations finish per unit of time. Parallelism raises throughput without necessarily lowering latency.' },
+    { q: 'With 90% of the work parallelizable, what is the maximum gain under Amdahl\'s Law?', a: '1 ÷ (1 − 0.9) = 10×, even with infinite nodes.' },
+    { q: 'What does the USL add to Amdahl\'s Law?', a: 'The coherency term: the cost of synchronizing nodes with each other. It makes capacity peak and then fall with more nodes.' },
+    { q: 'What are the three axes of the Scale Cube?', a: 'X: clone identical copies. Y: decompose by function. Z: partition by data or customer.' },
+  ]}
+/>
+
+<Related slugs={['performance/littles-law', 'performance/queueing-theory', 'performance/load-testing', 'data/sharding']} />
+
+## Further reading
+
+- Gene Amdahl, *Validity of the Single Processor Approach to Achieving Large Scale Computing Capabilities* (1967).
+- Neil Gunther, *Guerrilla Capacity Planning* (2007).
+- Martin Abbott and Michael Fisher, *The Art of Scalability* (2009).

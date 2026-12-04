@@ -1,0 +1,118 @@
+---
+title: SPOF and disaster recovery
+description: Finding what takes everything down when it fails, and planning how to come back when the worst happens.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **single point of failure (SPOF)** is any component whose failure alone stops the system. You remove it with redundancy, but redundancy costs money and is never total. **Disaster recovery** is the plan for when redundancy is not enough: losing a region, a corrupted database, a mass human error. It is measured by two numbers: how much data you can lose (**RPO**) and how long you can be down (**RTO**).
+</TLDR>
+
+## Finding SPOFs
+
+Draw the path of a critical request, from DNS to disk, and ask of each piece: **if this vanished right now, what happens?**
+
+Frequent candidates:
+
+- A primary database without automatic failover.
+- A single load balancer, NAT gateway or VPN.
+- "Small" services everyone depends on: auth, feature flags, secrets, internal DNS.
+- A certificate, API key or domain with manual renewal.
+- A person: the only engineer who knows how to run that system.
+- An entire cloud region.
+
+## Redundancy
+
+| Model | How it works | Trade-off |
+|---|---|---|
+| **N+1** | One unit more than needed | Survives one failure; cheap |
+| **N+2** | Two more | Survives a failure during maintenance |
+| **Active-passive** | One serves, another waits to take over | Simple, but the passive one may be broken without anyone knowing |
+| **Active-active** | All serve traffic | Capacity always tested; requires handling state in several places |
+
+Redundancy only works if the copies **do not fail together**: different zones, different vendors, versions deployed at different times.
+
+## RPO and RTO
+
+```mermaid
+flowchart LR
+    B["Last backup<br/>or replicated point"] -->|"RPO: data lost"| D["Disaster"]
+    D -->|"RTO: time down"| R["Service restored"]
+```
+
+- **RPO (Recovery Point Objective)**: how much data, in time, you accept losing. An RPO of 15 min requires backups or replication at least every 15 min.
+- **RTO (Recovery Time Objective)**: how long until you operate again.
+- Tracking metrics: **MTTD** (time to detect) and **MTTR** (time to recover).
+
+## DR strategies
+
+| Strategy | How it works | Typical RPO / RTO | Cost |
+|---|---|---|---|
+| **Backup and restore** | Backups in another region; infrastructure built on demand | hours / hours to days | Low |
+| **Pilot light** | Data replicated; minimal infrastructure off, ready to start | minutes / tens of minutes | Medium-low |
+| **Warm standby** | A scaled-down copy running, scaled up on disaster | seconds to minutes / minutes | Medium-high |
+| **Multi-region active-active** | All regions serve; lose one, the others absorb it | ~zero / ~zero | High |
+
+Choose per flow, not for the whole system: payments may deserve a warm standby while reports can live with backup and restore.
+
+## Backups that work
+
+- **3-2-1 rule**: 3 copies, on 2 different media, 1 off the main site.
+- **Immutable**: protected from deletion, even by admin credentials (protection against ransomware and human error).
+- **Tested**: a backup never restored is just a hope. Automate periodic restores and measure the time.
+
+## Testing the plan
+
+- **Game days**: simulate losing a zone or a database at a controlled time.
+- **Runbooks**: written step by step, runnable by whoever is on call at 3 a.m.
+- **Post-incident reviews**: every real failure updates the SPOF list and the plan.
+
+<Tradeoffs
+  pros={[
+    'Surviving failures that would take down the business.',
+    'Clear, agreed expectations (RPO and RTO) with the business.',
+    'Exercises reveal hidden dependencies before the real incident.',
+  ]}
+  cons={[
+    'Redundancy multiplies infrastructure cost.',
+    'Multi-region active-active brings data and consistency complexity.',
+    'Unexercised plans age and fail when needed.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Define RPO and RTO for every system that stores customer data.',
+    'Review SPOFs whenever a new dependency enters the critical path.',
+  ]}
+  avoid={[
+    'Paying for multi-region active-active on systems that tolerate hours of downtime.',
+    'Trusting a replica as a backup: it also replicates deletions and corruption.',
+  ]}
+/>
+
+<Pitfall title="The failover nobody ever exercised">
+The secondary region runs an old version, cloud quotas cannot take the load and DNS has a 24-hour TTL. If failover was never exercised, all of this only surfaces during the disaster.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between RPO and RTO?', a: 'RPO is how much data you accept losing, measured in time before the disaster. RTO is how long you accept being down after it.' },
+    { q: 'Why is a replica not a backup?', a: 'It replicates everything, including an accidental DELETE, data corruption or ransomware encryption. Backups preserve points in time.' },
+    { q: 'What separates pilot light from warm standby?', a: 'In pilot light, only data is replicated and infrastructure is off. In warm standby, a scaled-down version of the system is already running and only needs to scale up.' },
+    { q: 'Name a SPOF that is not infrastructure.', a: 'A person who is the only one able to run a system, a manually renewed certificate, or a cloud account with an expired card.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'reliability/cell-based-architecture', 'data/replication', 'reliability/observability']} />
+
+## Further reading
+
+- AWS Whitepaper, *Disaster Recovery of Workloads on AWS: Recovery in the Cloud* (2021).
+- Google, *Site Reliability Engineering* (2016), chapter on data integrity.

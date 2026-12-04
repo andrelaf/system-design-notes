@@ -1,0 +1,96 @@
+---
+title: Backend for Frontend (BFF)
+description: Um back-end por experiência de usuário, para que cada front-end receba exatamente o que precisa sem acoplar os demais.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **BFF** é uma camada de back-end dedicada a **um front-end específico** (app mobile, web, TV, parceiro). Ele compõe chamadas a vários serviços, adapta formatos e entrega uma resposta pronta para aquela tela. Cada experiência evolui no seu ritmo, sem uma API genérica tentando agradar a todos.
+</TLDR>
+
+## O problema
+
+Uma API única de propósito geral atende web e mobile. O mobile precisa de respostas pequenas, por causa de rede lenta e bateria; a web quer mais detalhes numa só chamada. Cada mudança para um cliente arrisca quebrar o outro, e o time da API vira gargalo de todos os times de front-end.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    APP["App mobile"] --> BM["BFF mobile"]
+    WEB["Web"] --> BW["BFF web"]
+    BM --> S1["Pedidos"]
+    BM --> S2["Catálogo"]
+    BW --> S1
+    BW --> S2
+    BW --> S3["Recomendações"]
+```
+
+Normalmente o BFF pertence ao **mesmo time** do front-end que ele serve.
+
+## Responsabilidades
+
+- **Composição de APIs**: uma tela de "detalhe do pedido" chama pedidos, entregas e catálogo em paralelo e devolve um único JSON.
+- **Adaptação**: renomear, resumir e formatar campos para a tela (datas, moedas, textos de status).
+- **Segregação de canais**: regras de apresentação próprias de cada canal, como paginação menor no mobile ou campos extras para TV.
+- **Versionamento por cliente**: apps mobile antigos continuam em produção por meses; o BFF mobile mantém contratos antigos sem afetar a web.
+- **Microfrontends**: em arquiteturas com microfrontends, cada parte da interface pode ter seu BFF ou compartilhar um por domínio.
+
+## Resiliência e raio de impacto
+
+Como cada BFF serve um canal, uma falha ou um pico no BFF web não derruba o app. Dentro do BFF:
+
+- Chame serviços em **paralelo** e com **timeouts** curtos.
+- Use **respostas parciais**: se as recomendações falharem, a tela de pedido ainda aparece sem elas.
+- Meça latência e erros **por tela**, que é como o usuário percebe o sistema.
+
+<Tradeoffs
+  pros={[
+    'Cada front-end recebe exatamente o que precisa, em uma chamada.',
+    'Times de produto evoluem front e back juntos, com autonomia.',
+    'Falhas e versões ficam isoladas por canal.',
+  ]}
+  cons={[
+    'Duplicação de lógica entre BFFs, se não houver disciplina.',
+    'Mais serviços para implantar e operar.',
+    'Risco de regras de negócio escaparem para os BFFs.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Vários canais com necessidades de dados claramente diferentes.',
+    'Times de front-end que precisam entregar sem esperar um time central de API.',
+    'Apps mobile com versões antigas que precisam continuar funcionando.',
+  ]}
+  avoid={[
+    'Um único front-end: um BFF só adiciona um salto.',
+    'Quando GraphQL já resolve a variação de formatos entre clientes.',
+    'Como lugar para regras de domínio, que devem ficar nos serviços.',
+  ]}
+/>
+
+<Pitfall title="BFF que vira serviço de domínio">
+Calcular preço, validar estoque ou aplicar regra de desconto dentro do BFF faz com que web e mobile tenham regras divergentes. O BFF compõe e formata; as decisões de negócio ficam nos serviços de domínio.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre API Gateway e BFF?', a: 'O gateway é genérico e trata preocupações transversais para todos os clientes. O BFF é específico de um front-end e compõe e adapta dados para aquela experiência.' },
+    { q: 'Quem deve ser dono do BFF?', a: 'Preferencialmente o time do front-end que ele serve, para que ambos evoluam juntos.' },
+    { q: 'Como um BFF lida com a falha de um serviço secundário?', a: 'Com timeouts e respostas parciais: devolve a tela sem a seção que falhou, em vez de falhar a requisição inteira.' },
+    { q: 'Que lógica não deve ficar no BFF?', a: 'Regras de negócio, como cálculo de preço e validações de domínio, que precisam ser iguais para todos os canais.' },
+  ]}
+/>
+
+<Related slugs={['architecture/api-gateway', 'communication/sync-apis', 'reliability/resilience-patterns', 'architecture/monolith-microservices']} />
+
+## Para aprofundar
+
+- Sam Newman, *Pattern: Backends For Frontends* (samnewman.io, 2015).
+- Phil Calçado, *The Back-end for Front-end Pattern* (2015).

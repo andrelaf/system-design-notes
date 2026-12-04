@@ -1,0 +1,127 @@
+---
+title: Mensageria e eventos
+description: Comandos e eventos, filas e tópicos, garantias de entrega e os padrões que tornam a comunicação assíncrona confiável.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Na comunicação assíncrona, o produtor entrega uma mensagem a um intermediário (broker) e **segue em frente**, sem esperar o consumidor. Isso desacopla disponibilidade, absorve picos e permite que vários sistemas reajam ao mesmo fato. Em troca, surgem perguntas novas: a mensagem pode chegar duas vezes? Fora de ordem? Nunca? O que fazer com a que sempre falha?
+</TLDR>
+
+## Mensagem, comando e evento
+
+| | Comando | Evento |
+|---|---|---|
+| Significado | "Faça isto" | "Isto aconteceu" |
+| Exemplo | `EmitirNotaFiscal` | `PedidoPago` |
+| Destinatários | Um consumidor responsável | Zero ou muitos interessados |
+| Quem conhece quem | O produtor sabe quem deve agir | O produtor não sabe quem escuta |
+| Nome | Verbo no imperativo | Fato no passado |
+
+Ambos viajam como **mensagens**. A diferença é de intenção, e ela muda o acoplamento: eventos deixam o produtor ignorante de quem reage, o que facilita adicionar consumidores sem mexer nele.
+
+## Filas e tópicos
+
+```mermaid
+flowchart LR
+    subgraph Q["Fila: ponto a ponto"]
+        P1["Produtor"] --> FQ["Fila"] --> W1["Worker A"]
+        FQ --> W2["Worker B"]
+    end
+    subgraph T["Tópico: publish/subscribe"]
+        P2["Produtor"] --> TP["Tópico"] --> S1["Faturamento"]
+        TP --> S2["E-mail"]
+        TP --> S3["Analytics"]
+    end
+```
+
+- **Fila (point-to-point)**: cada mensagem é processada por **um** consumidor. Vários workers dividem o trabalho (competing consumers).
+- **Tópico (pub/sub)**: cada mensagem é entregue a **todas** as assinaturas. Cada assinatura pode ter vários workers.
+
+## Garantias de entrega
+
+| Garantia | Comportamento | Como acontece |
+|---|---|---|
+| **No máximo uma vez** | Pode perder; nunca duplica | Confirma antes de processar |
+| **Pelo menos uma vez** | Nunca perde; pode duplicar | Confirma depois de processar; se cair no meio, recebe de novo |
+| **Exatamente uma vez** | Efeito único | Na prática: pelo menos uma vez + consumidor idempotente, ou transações do próprio broker em escopos limitados |
+
+O padrão saudável é **pelo menos uma vez com consumidores idempotentes**: guardar IDs de mensagens processadas, usar upserts ou operações condicionais.
+
+## Ordem
+
+Ordem global é cara e raramente necessária. O que normalmente importa é a ordem **por entidade** (todos os eventos do pedido 42 em sequência). Brokers resolvem isso com uma chave de ordenação ou de partição: mensagens com a mesma chave vão para a mesma fila ou partição e são consumidas em ordem.
+
+Mesmo assim, retries podem reordenar. Carregar uma **versão** ou sequência na mensagem permite ao consumidor descartar eventos mais velhos que o estado atual.
+
+## Padrões essenciais
+
+- **Dead letter queue (DLQ)**: após N tentativas, a mensagem que sempre falha vai para uma fila separada, em vez de bloquear as outras (a "poison pill"). Monitore a DLQ e tenha uma ferramenta de reprocessamento.
+- **Retry com atraso**: filas de espera com tempos crescentes, em vez de tentar de novo imediatamente.
+- **Outbox transacional**: grava a mensagem na mesma transação do dado de negócio e publica depois (veja [Saga e Outbox](../../distributed-patterns/saga/)).
+- **Request-reply assíncrono**: o comando leva um `reply_to` e um `correlation_id`; a resposta chega por outra fila.
+- **Claim check**: mensagens grandes vão para um storage, e a mensagem carrega só a referência.
+- **Fan-out**: um evento, vários consumidores independentes, cada um no seu ritmo.
+
+## Protocolos e brokers
+
+| Broker | Modelo | Destaque |
+|---|---|---|
+| **RabbitMQ** (AMQP) | Filas, exchanges e roteamento flexível | Roteamento rico, confirmações por mensagem |
+| **Amazon SQS / SNS** | Fila gerenciada / tópico gerenciado | Zero operação, escala automática |
+| **Kafka** | Log particionado e persistente | Replay, altíssima vazão, retenção longa ([streaming](../event-streaming/)) |
+| **NATS** | Pub/sub leve, com JetStream para persistência | Latência muito baixa, simples de operar |
+| **MQTT** | Pub/sub leve para dispositivos | IoT, redes instáveis |
+
+<Tradeoffs
+  pros={[
+    'Produtor e consumidor não precisam estar no ar ao mesmo tempo.',
+    'Absorve picos: a fila cresce e os consumidores drenam no seu ritmo.',
+    'Novos consumidores entram sem alterar o produtor.',
+  ]}
+  cons={[
+    'Consistência eventual entre os sistemas envolvidos.',
+    'Duplicatas, reordenação e mensagens envenenadas precisam de tratamento.',
+    'Rastrear um fluxo exige correlação e tracing distribuído.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'O chamador não precisa do resultado para responder ao usuário.',
+    'Vários sistemas precisam reagir ao mesmo fato.',
+    'Trabalho pesado ou demorado que pode ser processado em segundo plano.',
+    'Integrar sistemas com disponibilidades ou ritmos diferentes.',
+  ]}
+  avoid={[
+    'Consultas em que o usuário espera a resposta na mesma tela.',
+    'Usar fila como banco de dados de longo prazo sem retenção pensada.',
+  ]}
+/>
+
+<Pitfall title="Fila sem limite como amortecedor infinito">
+Uma fila que cresce sem limite esconde que os consumidores não dão conta. Quando alguém percebe, há horas de atraso. Monitore idade da mensagem mais antiga e lag, e defina o que fazer quando passam do limite.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre comando e evento?', a: 'Comando pede uma ação a um destinatário específico ("faça"). Evento informa um fato já ocorrido ("aconteceu") a quem quiser ouvir, sem conhecer os interessados.' },
+    { q: 'Como obter "exatamente uma vez" na prática?', a: 'Com entrega pelo menos uma vez e consumidores idempotentes, que produzem o mesmo efeito se a mesma mensagem chegar de novo.' },
+    { q: 'Para que serve uma dead letter queue?', a: 'Isolar mensagens que falham repetidamente, para que não bloqueiem o processamento das demais, e permitir análise e reprocessamento.' },
+    { q: 'Como garantir ordem por entidade?', a: 'Usando a ID da entidade como chave de ordenação ou partição, para que suas mensagens sigam pela mesma fila ou partição e sejam consumidas em sequência.' },
+  ]}
+/>
+
+<Related slugs={['communication/event-streaming', 'distributed-patterns/saga', 'communication/sync-apis', 'distributed-patterns/cqrs']} />
+
+## Para aprofundar
+
+- Gregor Hohpe e Bobby Woolf, *Enterprise Integration Patterns* (2003).
+- Documentação do RabbitMQ, *Reliability Guide*.
+- Martin Fowler, *What do you mean by "Event-Driven"?* (2017).

@@ -1,0 +1,115 @@
+---
+title: Armazenamento e RAID
+description: Bloco, arquivo e objeto, as métricas que definem um disco e como RAID troca capacidade por desempenho e redundância.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Armazenamento se escolhe por **interface** (bloco, arquivo ou objeto) e por **perfil de desempenho** (IOPS, vazão e latência). **RAID** combina vários discos para ganhar desempenho, redundância ou os dois, sempre ao custo de capacidade útil. Nenhum RAID é backup.
+</TLDR>
+
+## As três dimensões de um disco
+
+| Métrica | O que mede | Importa para |
+|---|---|---|
+| **IOPS** | Operações de leitura e escrita por segundo | Bancos de dados, acessos aleatórios pequenos |
+| **Vazão** (MB/s) | Volume transferido por segundo | Backups, vídeo, analytics, leituras sequenciais grandes |
+| **Latência** | Tempo de uma operação individual | Tudo que é síncrono, especialmente commits de banco |
+
+<Formula
+  name="Relação entre vazão e IOPS"
+  expr="vazão = IOPS × tamanho do bloco"
+  terms={[
+    { sym: 'tamanho do bloco', desc: 'tamanho de cada operação de I/O (4 KB, 64 KB, 1 MB...)' },
+  ]}
+/>
+
+Um volume com 16 mil IOPS em blocos de 16 KB entrega cerca de 250 MB/s. Com blocos de 4 KB, os mesmos 16 mil IOPS dão só 62,5 MB/s.
+
+Ordens de grandeza de latência: HDD de 5 a 10 ms (movimento mecânico), SSD SATA perto de 0,1 ms, NVMe local de 20 a 100 µs, disco de rede na nuvem de 0,5 a 2 ms.
+
+## Bloco, arquivo e objeto
+
+| Tipo | Interface | Exemplos | Bom para | Limitação |
+|---|---|---|---|---|
+| **Bloco** | Volume bruto, formatado pelo sistema operacional | EBS, discos locais, SAN | Bancos de dados, sistemas de arquivos de VMs | Normalmente anexado a uma máquina por vez |
+| **Arquivo** | Hierarquia de pastas, compartilhada pela rede (NFS, SMB) | EFS, Azure Files, NAS | Conteúdo compartilhado entre servidores | Desempenho e travas sob muitos acessos concorrentes |
+| **Objeto** | API HTTP: chave para blob com metadados | S3, GCS, Azure Blob | Mídia, backups, data lakes, arquivos estáticos | Sem edição parcial; latência maior por operação |
+
+```mermaid
+flowchart LR
+    APP["Aplicação"] -->|"SQL"| DB["Banco"] --> BL[("Bloco")]
+    APP -->|"read/write em /mnt"| FS[("Arquivo")]
+    APP -->|"PUT/GET por HTTP"| OB[("Objeto")]
+```
+
+## RAID
+
+RAID (Redundant Array of Independent Disks) combina discos num único volume lógico.
+
+| Nível | Como funciona | Capacidade útil (n discos) | Tolera | Desempenho |
+|---|---|---|---|---|
+| **RAID 0** | Divide os dados em faixas (striping) | n | Nenhuma falha | Melhor leitura e escrita |
+| **RAID 1** | Espelha os dados | 1 disco | n − 1 falhas | Leitura boa, escrita igual a um disco |
+| **RAID 5** | Faixas com paridade distribuída | n − 1 | 1 falha | Leitura boa, escrita penalizada pelo cálculo de paridade |
+| **RAID 6** | Faixas com paridade dupla | n − 2 | 2 falhas | Escrita mais penalizada que RAID 5 |
+| **RAID 10** | Espelhos combinados em faixas | n ÷ 2 | 1 por par espelhado | Ótimo em leitura e escrita |
+
+Com discos grandes, a **reconstrução** após uma falha leva horas ou dias, período em que o RAID 5 fica sem redundância e sob estresse. Por isso RAID 6 e RAID 10 são preferidos para discos grandes e dados críticos.
+
+Na nuvem, volumes gerenciados já são replicados internamente; RAID 0 entre volumes ainda aparece como forma de somar IOPS e vazão.
+
+## Sistemas de arquivos
+
+Organizam blocos em arquivos e diretórios. O **journaling** (ext4, XFS, NTFS) registra as alterações antes de aplicá-las, evitando corrupção em quedas. Sistemas com **copy-on-write** (ZFS, Btrfs) acrescentam snapshots baratos e checksums contra corrupção silenciosa.
+
+<Tradeoffs
+  pros={[
+    'Objeto: escala e durabilidade praticamente ilimitadas a baixo custo.',
+    'Bloco: menor latência e controle total para bancos de dados.',
+    'RAID: tolerância a falha de disco e soma de desempenho.',
+  ]}
+  cons={[
+    'Objeto: latência por operação e sem edição parcial.',
+    'Arquivo compartilhado: gargalos e travas com muitos clientes.',
+    'RAID: perde capacidade útil e não protege contra exclusão ou corrupção lógica.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Bloco para bancos de dados e cargas sensíveis a latência.',
+    'Objeto para arquivos enviados por usuários, backups e dados analíticos.',
+    'RAID 10 para bancos em discos próprios com muitas escritas.',
+  ]}
+  avoid={[
+    'Arquivo compartilhado via rede como banco de dados improvisado.',
+    'RAID 5 com discos muito grandes em dados críticos.',
+  ]}
+/>
+
+<Pitfall title="RAID não é backup">
+RAID protege contra a falha física de um disco. Um `DELETE` errado, um ransomware ou um bug que corrompe dados são replicados imediatamente para todos os discos do arranjo. Backups com versões e cópias fora do sistema continuam obrigatórios.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre IOPS e vazão?', a: 'IOPS conta operações por segundo; vazão mede bytes por segundo. Vazão = IOPS × tamanho de cada operação.' },
+    { q: 'Quanto de capacidade útil um RAID 6 com 8 discos de 4 TB oferece?', a: '(8 − 2) × 4 TB = 24 TB, tolerando a falha de até 2 discos.' },
+    { q: 'Quando usar armazenamento de objeto em vez de bloco?', a: 'Para dados acessados por inteiro via rede (mídia, backups, arquivos estáticos, data lakes), quando escala e custo importam mais que latência por operação.' },
+    { q: 'Por que RAID 5 é arriscado com discos grandes?', a: 'Porque a reconstrução após uma falha leva muito tempo, e uma segunda falha ou um erro de leitura nesse período causa perda de dados.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'reliability/spof-disaster-recovery', 'foundations/networking', 'data/replication']} />
+
+## Para aprofundar
+
+- David Patterson, Garth Gibson e Randy Katz, *A Case for Redundant Arrays of Inexpensive Disks (RAID)* (SIGMOD, 1988).
+- Remzi e Andrea Arpaci-Dusseau, *Operating Systems: Three Easy Pieces*, capítulos sobre persistência (disponível online).

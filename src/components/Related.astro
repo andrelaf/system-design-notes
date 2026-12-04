@@ -1,0 +1,25 @@
+---
+import { getCollection } from 'astro:content';
+import { t, noteHref, localePrefix } from './i18n';
+interface Props { slugs: string[] }
+const lang = Astro.locals.starlightRoute?.lang;
+const s = t(lang);
+// Planned notes may not exist yet: they render as "in progress" instead of a broken link.
+const docs = new Map((await getCollection('docs')).map((d) => [d.id, d]));
+const items = Astro.props.slugs.map((slug) => {
+	const entry = docs.get(`${localePrefix(lang)}${slug}`);
+	return { slug, title: entry?.data.title, description: entry?.data.description };
+});
+---
+<nav class="sdn-related not-content" aria-label={s.related}>
+	<p class="sdn-label">{s.related}</p>
+	<ul>
+		{items.map((item) =>
+			item.title ? (
+				<li><a href={noteHref(item.slug, lang)}><strong>{item.title}</strong>{item.description && <span>{item.description}</span>}</a></li>
+			) : (
+				<li class="sdn-related--soon"><strong>{item.slug.split('/').pop()}</strong><span>{s.soon}</span></li>
+			),
+		)}
+	</ul>
+</nav>

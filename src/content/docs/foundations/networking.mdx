@@ -1,0 +1,136 @@
+---
+title: Redes e protocolos
+description: O caminho de uma requisição, das camadas do modelo OSI ao TCP, UDP, HTTP, TLS e DNS, com foco no que afeta latência e confiabilidade.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Toda chamada entre serviços atravessa uma pilha de protocolos, e cada camada adiciona garantias e custos. Para System Design, importa saber **quantas viagens de ida e volta** uma conexão exige (TCP, TLS), **o que cada protocolo garante** (ordem, entrega, criptografia) e **onde o tempo é gasto**: distância física, handshakes e filas.
+</TLDR>
+
+## As camadas
+
+| Camada OSI | Função | Exemplos | Onde aparece no dia a dia |
+|---|---|---|---|
+| 7 Aplicação | Semântica da aplicação | HTTP, gRPC, DNS, SMTP | APIs, balanceadores L7 |
+| 6 Apresentação | Formato e criptografia | TLS, codificações | Certificados, compressão |
+| 5 Sessão | Controle de diálogo | (geralmente embutida em outras) | Retomada de sessão TLS |
+| 4 Transporte | Entrega entre processos | TCP, UDP, QUIC | Portas, balanceadores L4 |
+| 3 Rede | Endereçamento e roteamento | IP, ICMP | Sub-redes, rotas, VPCs |
+| 2 Enlace | Quadros num mesmo meio | Ethernet, Wi-Fi | Switches, MAC |
+| 1 Física | Bits no meio físico | Fibra, cobre, rádio | Cabos e latência de propagação |
+
+O modelo TCP/IP agrupa isso em quatro camadas (aplicação, transporte, internet, enlace), mais próximo do que se implementa de fato.
+
+## TCP e UDP
+
+| | TCP | UDP |
+|---|---|---|
+| Conexão | Handshake de 3 vias antes de enviar dados | Não há |
+| Entrega | Confiável, com retransmissão | Melhor esforço |
+| Ordem | Garantida | Não garantida |
+| Controle de fluxo e congestionamento | Sim | Não (a aplicação decide) |
+| Usado em | HTTP/1.1, HTTP/2, bancos, a maioria das APIs | DNS, streaming de mídia, jogos, QUIC |
+
+**Head-of-line blocking**: no TCP, um pacote perdido segura todos os seguintes até ser retransmitido, mesmo que pertençam a requisições diferentes multiplexadas na mesma conexão.
+
+## A conta da latência
+
+```mermaid
+sequenceDiagram
+    participant C as Cliente
+    participant S as Servidor
+    C->>S: SYN
+    S-->>C: SYN-ACK
+    C->>S: ACK + ClientHello (TLS 1.3)
+    S-->>C: ServerHello, certificado, Finished
+    C->>S: Requisição HTTP
+    S-->>C: Resposta
+```
+
+Uma conexão nova com TCP e TLS 1.3 gasta cerca de **2 RTTs** antes da primeira resposta (com TLS 1.2, cerca de 3). Entre São Paulo e Virgínia, o RTT é de 110 a 130 ms: só os handshakes custam mais de 200 ms.
+
+<Formula
+  name="Limite físico de latência"
+  expr="RTT mínimo ≈ 2 × distância ÷ (≈ 200.000 km/s)"
+  terms={[
+    { sym: 'distância', desc: 'caminho percorrido pela fibra, sempre maior que a linha reta' },
+    { sym: '200.000 km/s', desc: 'velocidade aproximada da luz na fibra (cerca de 2/3 da velocidade no vácuo)' },
+  ]}
+/>
+
+Por isso, **reutilizar conexões** (keep-alive, pools) e **aproximar dados dos usuários** (CDN, réplicas regionais) costumam ganhar mais do que otimizar código.
+
+## Evolução do HTTP
+
+| Versão | Transporte | Novidade | Limitação |
+|---|---|---|---|
+| HTTP/1.1 | TCP | Keep-alive | Uma requisição por vez por conexão; navegadores abrem várias conexões |
+| HTTP/2 | TCP | Multiplexação, compressão de cabeçalhos | Head-of-line blocking do TCP |
+| HTTP/3 | QUIC (sobre UDP) | Streams independentes, handshake de 1 RTT ou 0-RTT, migração de conexão | Alguns firewalls bloqueiam UDP |
+
+## TLS
+
+O TLS garante **confidencialidade** (criptografia), **integridade** (detecta adulteração) e **autenticidade** (certificado prova a identidade do servidor). Pontos práticos:
+
+- TLS 1.3 reduz o handshake para 1 RTT e permite 0-RTT na retomada (com risco de replay em requisições não idempotentes).
+- **mTLS**: os dois lados apresentam certificado; base da identidade entre serviços.
+- Certificados expiram: automatize a renovação e monitore as datas.
+
+## DNS
+
+Traduz nomes em endereços. Uma consulta nova pode passar pelo resolvedor local, servidores raiz, do TLD e autoritativos. O **TTL** controla o cache:
+
+- TTL alto: menos consultas e mais resiliência a falhas do DNS, mas mudanças demoram a propagar.
+- TTL baixo: troca rápida de destino (failover), mais consultas e mais dependência do DNS.
+
+<Tradeoffs
+  pros={[
+    'TCP: confiabilidade e ordem sem esforço da aplicação.',
+    'UDP e QUIC: menor latência e controle fino para tempo real.',
+    'HTTP/2 e HTTP/3: muitas requisições numa conexão só.',
+  ]}
+  cons={[
+    'Handshakes custam RTTs, caros entre regiões distantes.',
+    'Head-of-line blocking no TCP afeta conexões multiplexadas.',
+    'DNS com cache longo atrasa failovers.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Reutilize conexões com pools e keep-alive em toda comunicação entre serviços.',
+    'Use HTTP/2 ou gRPC entre serviços internos com muitas chamadas.',
+    'Considere HTTP/3 para clientes móveis em redes instáveis.',
+  ]}
+  avoid={[
+    'Abrir uma conexão TLS nova por requisição.',
+    'Depender de failover por DNS com TTL de horas.',
+  ]}
+/>
+
+<Pitfall title="Esgotamento de portas efêmeras">
+Serviços que abrem e fecham milhares de conexões de saída por segundo podem esgotar as portas locais disponíveis (conexões em TIME_WAIT). O sintoma são falhas intermitentes de conexão sob carga. A solução é reutilizar conexões com pools.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Quantos RTTs uma nova conexão HTTPS com TLS 1.3 gasta antes da primeira resposta?', a: 'Cerca de 2: um para o handshake TCP e um para o TLS 1.3, com a requisição seguindo junto da finalização do handshake.' },
+    { q: 'O que é head-of-line blocking no TCP?', a: 'Um pacote perdido impede a entrega dos pacotes seguintes até ser retransmitido, mesmo que eles pertençam a outras requisições na mesma conexão.' },
+    { q: 'Por que o HTTP/3 usa QUIC sobre UDP?', a: 'Para ter streams independentes (sem head-of-line blocking entre eles), handshake mais rápido e migração de conexão quando o IP do cliente muda.' },
+    { q: 'Qual o efeito de um TTL de DNS alto?', a: 'Menos consultas e mais tolerância a falhas do DNS, mas mudanças de endereço demoram a chegar aos clientes, atrasando failovers.' },
+  ]}
+/>
+
+<Related slugs={['architecture/load-balancing', 'communication/sync-apis', 'foundations/storage', 'data/caching']} />
+
+## Para aprofundar
+
+- Ilya Grigorik, *High Performance Browser Networking* (O'Reilly, 2013, disponível online).
+- RFC 9000, *QUIC*; RFC 8446, *TLS 1.3*; RFC 9114, *HTTP/3*.

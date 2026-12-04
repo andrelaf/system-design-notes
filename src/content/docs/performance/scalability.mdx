@@ -1,0 +1,145 @@
+---
+title: Performance, capacidade e escala
+description: Três palavras que parecem sinônimos, os limites matemáticos de escalar e o Scale Cube como mapa de estratégias.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Performance** é quão rápido o sistema atende uma requisição. **Capacidade** é quanto trabalho ele aguenta antes de degradar. **Escalabilidade** é quão bem a capacidade cresce quando se adicionam recursos. Um sistema pode ser rápido e não escalar, ou escalar bem e ser lento. Escalar tem limites matemáticos (Amdahl, USL), e o **Scale Cube** organiza as três formas de crescer: clonar, decompor e particionar.
+</TLDR>
+
+## Três conceitos, três perguntas
+
+| Conceito | Pergunta | Métricas |
+|---|---|---|
+| **Performance** | Quanto tempo uma requisição leva? | Latência (p50, p95, p99), tempo de resposta |
+| **Capacidade** | Quanto aguenta antes de violar o SLO? | Vazão máxima sustentável, utilização, saturação |
+| **Escalabilidade** | Se eu dobrar recursos, a capacidade dobra? | Eficiência de escala (ganho real ÷ ganho ideal) |
+
+Latência e vazão se relacionam, mas não são a mesma coisa: uma rodovia de 8 faixas tem mais vazão que uma de 2, e o tempo de viagem de cada carro pode ser o mesmo.
+
+## Vertical e horizontal
+
+| | Vertical (scale up) | Horizontal (scale out) |
+|---|---|---|
+| Como | Máquina maior: mais CPU, memória, disco | Mais máquinas iguais |
+| Vantagem | Nenhuma mudança na aplicação | Sem teto prático; tolera falha de nós |
+| Limite | Teto de hardware; custo cresce mais que linear | Exige aplicação sem estado ou dados particionados |
+| Bom para | Bancos de dados, primeiro passo | Serviços stateless, workers, caches |
+
+## Os limites de escalar
+
+### Lei de Amdahl
+
+Se uma parte do trabalho é inerentemente serial, ela limita o ganho de paralelizar o resto.
+
+<Formula
+  name="Lei de Amdahl"
+  expr="S(N) = 1 ÷ ((1 − p) + p ÷ N)"
+  terms={[
+    { sym: 'S(N)', desc: 'ganho de velocidade com N processadores ou nós' },
+    { sym: 'p', desc: 'fração paralelizável do trabalho' },
+    { sym: 'N', desc: 'número de processadores ou nós' },
+  ]}
+/>
+
+Com 95% paralelizável, o ganho máximo, com infinitos nós, é 1 ÷ 0,05 = **20×**. Com 64 nós, o ganho é de cerca de 15×.
+
+### Lei Universal de Escalabilidade (USL)
+
+Neil Gunther acrescentou um segundo freio: a **coerência**, o custo de os nós conversarem entre si para manter dados consistentes (locks, invalidação de cache, consenso).
+
+<Formula
+  name="USL"
+  expr="C(N) = N ÷ (1 + α(N − 1) + βN(N − 1))"
+  terms={[
+    { sym: 'α', desc: 'contenção: espera por recursos compartilhados' },
+    { sym: 'β', desc: 'coerência: custo de sincronização entre pares de nós' },
+  ]}
+/>
+
+Com β > 0, a curva atinge um pico e depois **cai**: adicionar nós passa a reduzir a capacidade. É por isso que alguns clusters pioram ao crescer.
+
+```mermaid
+flowchart LR
+    A["Linear: ideal"] --- B["Amdahl: achata<br/>por contenção"] --- C["USL: atinge pico<br/>e retrocede por coerência"]
+```
+
+## Scale Cube
+
+Proposto por Martin Abbott e Michael Fisher, organiza três eixos independentes de crescimento:
+
+```mermaid
+flowchart TB
+    X["Eixo X: clonar<br/>N cópias idênticas atrás de um balanceador"]
+    Y["Eixo Y: decompor por função<br/>serviços diferentes para responsabilidades diferentes"]
+    Z["Eixo Z: particionar por dado<br/>cada cópia atende um subconjunto de clientes ou chaves"]
+```
+
+| Eixo | Estratégia | Resolve | Custo |
+|---|---|---|---|
+| **X** | Clonagem horizontal | Vazão de leitura e de processamento | Pouco; exige ausência de estado local |
+| **Y** | Decomposição funcional (serviços) | Times independentes, escala por função | Comunicação e consistência entre serviços |
+| **Z** | Particionamento (sharding, células) | Volume de dados e escrita, isolamento de falhas | Roteamento e consultas entre partições |
+
+Sistemas maduros combinam os três: serviços (Y), cada um com várias réplicas (X), com dados particionados por cliente (Z).
+
+## Planejamento de capacidade
+
+1. **Meça a demanda**: vazão atual, crescimento mensal, sazonalidade (Black Friday, folha de pagamento, fim de mês).
+2. **Meça o custo por unidade**: quanto de CPU, memória e banco cada requisição consome, de preferência por teste de carga.
+3. **Ache o gargalo**: o primeiro recurso a saturar define a capacidade.
+4. **Projete com folga**: dimensione para o pico previsto, mais margem (comumente 30% a 50%).
+5. **Revise** a cada mudança significativa de arquitetura ou de comportamento dos usuários.
+
+<Tradeoffs
+  pros={[
+    'Escala horizontal dá crescimento quase ilimitado e tolerância a falhas.',
+    'Escala vertical é simples e não muda a aplicação.',
+    'O Scale Cube deixa explícito qual problema cada estratégia resolve.',
+  ]}
+  cons={[
+    'Escala horizontal exige aplicação sem estado e dados particionados.',
+    'Coordenação entre nós cobra um preço que cresce com o tamanho do cluster.',
+    'Superdimensionar desperdiça dinheiro; subdimensionar gera incidentes.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Eixo X primeiro: é o mais barato quando o serviço é stateless.',
+    'Eixo Z quando o volume de dados ou de escrita passa do que um nó suporta.',
+    'Eixo Y quando times ou funções diferentes precisam escalar e evoluir separadamente.',
+  ]}
+  avoid={[
+    'Escalar horizontalmente um serviço cujo gargalo é um banco compartilhado.',
+    'Decompor em microsserviços só para resolver um problema de vazão.',
+  ]}
+/>
+
+<Pitfall title="Escalar a camada errada">
+Dobrar as instâncias da API não ajuda se o banco já está saturado: só aumenta a concorrência sobre ele e pode piorar a latência. Encontre o gargalo antes de escalar.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre latência e vazão?', a: 'Latência é o tempo de uma operação individual. Vazão é quantas operações são concluídas por unidade de tempo. Paralelismo aumenta vazão sem necessariamente reduzir latência.' },
+    { q: 'Com 90% do trabalho paralelizável, qual o ganho máximo pela Lei de Amdahl?', a: '1 ÷ (1 − 0,9) = 10×, mesmo com infinitos nós.' },
+    { q: 'O que a USL acrescenta à Lei de Amdahl?', a: 'O termo de coerência: o custo de sincronizar nós entre si. Ele faz a capacidade atingir um pico e cair com mais nós.' },
+    { q: 'Quais são os três eixos do Scale Cube?', a: 'X: clonar cópias idênticas. Y: decompor por função. Z: particionar por dado ou cliente.' },
+  ]}
+/>
+
+<Related slugs={['performance/littles-law', 'performance/queueing-theory', 'performance/load-testing', 'data/sharding']} />
+
+## Para aprofundar
+
+- Gene Amdahl, *Validity of the Single Processor Approach to Achieving Large Scale Computing Capabilities* (1967).
+- Neil Gunther, *Guerrilla Capacity Planning* (2007).
+- Martin Abbott e Michael Fisher, *The Art of Scalability* (2009).

@@ -1,0 +1,122 @@
+---
+title: Deployment strategies
+description: Big bang, rolling, blue-green, canary, shadow and feature flags, compared by risk, cost and rollback speed.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Most incidents start with a change. Deployment strategies control **how many users see the new version**, **for how long** and **how fast you can go back**. Separating **deploying** (the code is in production) from **releasing** (users see the feature) is the idea that makes frequent changes safe.
+</TLDR>
+
+## Comparison
+
+| Strategy | How it works | Blast radius | Rollback | Extra cost |
+|---|---|---|---|---|
+| **Big bang** | Stop everything, swap everything, start | 100% | Slow: redeploy the previous version | None, but needs a maintenance window |
+| **Rolling update** | Replaces instances gradually | Grows gradually | Medium: roll back | Little |
+| **Blue-green** | Two full environments; traffic flips from one to the other | 100% at the flip | Instant: flip back | Double infrastructure during the switch |
+| **Canary** | A small fraction of traffic goes to the new version; grows if metrics look good | Small and controlled | Instant: zero the canary | Weighted routing and good observability |
+| **Shadow (mirror)** | The new version receives a copy of real traffic without answering users | Zero for users | Not applicable | Duplicate infrastructure; side effects must be neutralized |
+| **Feature flag** | Code deployed off, enabled by configuration for groups | Controlled by rule | Instant: turn the flag off | Managing the flags' lifecycle |
+| **By shard or cell** | Deploy to one customer partition at a time | One cell | Fast, per cell | Requires a partitioned architecture |
+
+## Canary in practice
+
+```mermaid
+flowchart LR
+    D["Deploy v2"] --> C1["1% of traffic"] --> A1{"Metrics ok?"}
+    A1 -->|"yes"| C2["10%"] --> A2{"Metrics ok?"}
+    A2 -->|"yes"| C3["50%"] --> C4["100%"]
+    A1 -->|"no"| R["Automatic rollback"]
+    A2 -->|"no"| R
+```
+
+- Compare canary and current version **side by side** over the same period: error rate, p99 latency, business metrics (conversion, approved payments).
+- Automate the decision: canary analysis with limits defined up front.
+- Too little traffic gives no statistical significance; give each stage enough time.
+
+## Blue-green
+
+```mermaid
+flowchart LR
+    U["Users"] --> R["Router"]
+    R -->|"active"| B["Blue: v1"]
+    R -. "after validation" .-> G["Green: v2"]
+```
+
+The new version comes up fully in the idle environment, is tested with synthetic traffic and gets the flip. The old environment stays on standby until there is confidence in the new version.
+
+## Feature flags
+
+They let you deploy inactive code and turn it on by percentage, region, customer type or internal users.
+
+- **Release flags**: temporary, for gradual rollout. They should be removed afterwards.
+- **Ops flags / kill switches**: turn off expensive features during incidents.
+- **Experiments**: A/B tests.
+
+Forgotten flags become debt: dead code paths and combinations nobody tested. Give each one an owner and an expiry date.
+
+## Database migrations and schema versioning
+
+Code can roll back in seconds; the database schema cannot. Use the **expand and contract** pattern:
+
+1. **Expand**: add the new column or table without removing anything. Both code versions work.
+2. **Migrate**: the new version writes both formats; a job backfills old data.
+3. **Switch reads** to the new format.
+4. **Contract**: once stable, remove the old format in a separate deploy.
+
+Each step is compatible with the previous and next versions, keeping rollback possible.
+
+<Tradeoffs
+  pros={[
+    'Gradual exposure limits the impact of bugs.',
+    'Fast rollback cuts MTTR for change-induced incidents.',
+    'Separating deploy from release enables frequent, low-risk delivery.',
+  ]}
+  cons={[
+    'Canary and blue-green need mature routing and observability.',
+    'Coexisting versions require compatible contracts and schemas.',
+    'Feature flags pile up complexity if not removed.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Rolling as the default for stateless services.',
+    'Canary for changes to critical flows with enough traffic.',
+    'Blue-green when rollback must be instant and complete.',
+    'Shadow to validate rewrites or new engines with real traffic.',
+  ]}
+  avoid={[
+    'Big bang on systems that cannot have a maintenance window.',
+    'Shadow on operations with side effects (charging, sending email) without isolating them.',
+    'Dropping columns in the same deploy that stops using them.',
+  ]}
+/>
+
+<Pitfall title="Rollback blocked by the database">
+The new version renames a column. It fails, the team rolls the code back, and the old version cannot find the column under its original name. Rolling back code does not undo the migration. Schema changes must always be compatible with both versions.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between deploy and release?', a: 'Deploy puts code in production. Release makes the feature visible to users. Feature flags let you do them at different times.' },
+    { q: 'When should you prefer canary over blue-green?', a: 'When you want to limit exposure to a small share of users and decide based on real metrics. Blue-green exposes everyone at once but flips back instantly.' },
+    { q: 'What is shadow deployment?', a: 'Sending a copy of real traffic to the new version without it answering users, to compare results and performance with no risk.' },
+    { q: 'Explain the expand and contract pattern.', a: 'Schema changes in compatible steps: add the new, write to both, migrate reads, and only then remove the old, keeping rollback possible at every step.' },
+  ]}
+/>
+
+<Related slugs={['reliability/cell-based-architecture', 'reliability/observability', 'architecture/service-mesh', 'reliability/resilience-patterns']} />
+
+## Further reading
+
+- Jez Humble and David Farley, *Continuous Delivery* (2010).
+- Danilo Sato, *CanaryRelease* and *ParallelChange* (martinfowler.com).
+- Pete Hodgson, *Feature Toggles (aka Feature Flags)* (martinfowler.com, 2017).

@@ -1,0 +1,136 @@
+---
+title: Networking and protocols
+description: The path of a request, from the OSI layers to TCP, UDP, HTTP, TLS and DNS, focusing on what affects latency and reliability.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Every call between services crosses a protocol stack, and each layer adds guarantees and costs. For System Design, what matters is **how many round trips** a connection needs (TCP, TLS), **what each protocol guarantees** (ordering, delivery, encryption) and **where time goes**: physical distance, handshakes and queues.
+</TLDR>
+
+## The layers
+
+| OSI layer | Role | Examples | Where you meet it |
+|---|---|---|---|
+| 7 Application | Application semantics | HTTP, gRPC, DNS, SMTP | APIs, L7 load balancers |
+| 6 Presentation | Format and encryption | TLS, encodings | Certificates, compression |
+| 5 Session | Dialogue control | (usually folded into others) | TLS session resumption |
+| 4 Transport | Process-to-process delivery | TCP, UDP, QUIC | Ports, L4 load balancers |
+| 3 Network | Addressing and routing | IP, ICMP | Subnets, routes, VPCs |
+| 2 Data link | Frames on one medium | Ethernet, Wi-Fi | Switches, MAC |
+| 1 Physical | Bits on the medium | Fiber, copper, radio | Cables and propagation delay |
+
+The TCP/IP model groups these into four layers (application, transport, internet, link), closer to what is actually implemented.
+
+## TCP and UDP
+
+| | TCP | UDP |
+|---|---|---|
+| Connection | 3-way handshake before sending data | None |
+| Delivery | Reliable, with retransmission | Best effort |
+| Ordering | Guaranteed | Not guaranteed |
+| Flow and congestion control | Yes | No (the application decides) |
+| Used in | HTTP/1.1, HTTP/2, databases, most APIs | DNS, media streaming, games, QUIC |
+
+**Head-of-line blocking**: in TCP, one lost packet holds up all following ones until retransmitted, even if they belong to different requests multiplexed on the same connection.
+
+## Doing the latency math
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    C->>S: SYN
+    S-->>C: SYN-ACK
+    C->>S: ACK + ClientHello (TLS 1.3)
+    S-->>C: ServerHello, certificate, Finished
+    C->>S: HTTP request
+    S-->>C: Response
+```
+
+A new connection with TCP and TLS 1.3 spends about **2 RTTs** before the first response (with TLS 1.2, about 3). Between São Paulo and Virginia, the RTT is 110 to 130 ms: the handshakes alone cost over 200 ms.
+
+<Formula
+  name="Physical latency floor"
+  expr="minimum RTT ≈ 2 × distance ÷ (≈ 200,000 km/s)"
+  terms={[
+    { sym: 'distance', desc: 'path taken by the fiber, always longer than a straight line' },
+    { sym: '200,000 km/s', desc: 'approximate speed of light in fiber (about 2/3 of its speed in vacuum)' },
+  ]}
+/>
+
+That is why **reusing connections** (keep-alive, pools) and **bringing data closer to users** (CDN, regional replicas) usually win more than optimizing code.
+
+## HTTP over time
+
+| Version | Transport | New | Limitation |
+|---|---|---|---|
+| HTTP/1.1 | TCP | Keep-alive | One request at a time per connection; browsers open several connections |
+| HTTP/2 | TCP | Multiplexing, header compression | TCP head-of-line blocking |
+| HTTP/3 | QUIC (over UDP) | Independent streams, 1-RTT or 0-RTT handshake, connection migration | Some firewalls block UDP |
+
+## TLS
+
+TLS provides **confidentiality** (encryption), **integrity** (tamper detection) and **authenticity** (a certificate proves the server's identity). In practice:
+
+- TLS 1.3 cuts the handshake to 1 RTT and allows 0-RTT on resumption (with replay risk for non-idempotent requests).
+- **mTLS**: both sides present certificates; the basis of service-to-service identity.
+- Certificates expire: automate renewal and monitor dates.
+
+## DNS
+
+Turns names into addresses. A fresh lookup may go through the local resolver, root servers, the TLD and authoritative servers. The **TTL** controls caching:
+
+- High TTL: fewer lookups and more resilience to DNS failures, but changes take long to propagate.
+- Low TTL: fast target switching (failover), more lookups and more dependence on DNS.
+
+<Tradeoffs
+  pros={[
+    'TCP: reliability and ordering with no effort from the application.',
+    'UDP and QUIC: lower latency and fine control for real time.',
+    'HTTP/2 and HTTP/3: many requests on a single connection.',
+  ]}
+  cons={[
+    'Handshakes cost RTTs, expensive across distant regions.',
+    'TCP head-of-line blocking hurts multiplexed connections.',
+    'DNS with long caching delays failovers.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Reuse connections with pools and keep-alive for all service-to-service traffic.',
+    'Use HTTP/2 or gRPC between chatty internal services.',
+    'Consider HTTP/3 for mobile clients on unstable networks.',
+  ]}
+  avoid={[
+    'Opening a new TLS connection per request.',
+    'Relying on DNS failover with hour-long TTLs.',
+  ]}
+/>
+
+<Pitfall title="Ephemeral port exhaustion">
+Services opening and closing thousands of outbound connections per second can exhaust available local ports (connections in TIME_WAIT). The symptom is intermittent connection failures under load. The fix is reusing connections with pools.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'How many RTTs does a new HTTPS connection with TLS 1.3 take before the first response?', a: 'About 2: one for the TCP handshake and one for TLS 1.3, with the request sent along with the handshake\'s completion.' },
+    { q: 'What is TCP head-of-line blocking?', a: 'One lost packet prevents delivery of the following packets until it is retransmitted, even if they belong to other requests on the same connection.' },
+    { q: 'Why does HTTP/3 use QUIC over UDP?', a: 'To get independent streams (no head-of-line blocking between them), a faster handshake and connection migration when the client\'s IP changes.' },
+    { q: 'What is the effect of a high DNS TTL?', a: 'Fewer lookups and more tolerance to DNS failures, but address changes take longer to reach clients, delaying failovers.' },
+  ]}
+/>
+
+<Related slugs={['architecture/load-balancing', 'communication/sync-apis', 'foundations/storage', 'data/caching']} />
+
+## Further reading
+
+- Ilya Grigorik, *High Performance Browser Networking* (O'Reilly, 2013, available online).
+- RFC 9000, *QUIC*; RFC 8446, *TLS 1.3*; RFC 9114, *HTTP/3*.

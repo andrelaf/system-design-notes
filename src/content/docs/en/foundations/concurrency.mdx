@@ -1,0 +1,124 @@
+---
+title: Concurrency and parallelism
+description: Processes, threads, execution models and the classic problems of sharing state, with the tools to solve them.
+level: fundamental
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Concurrency** is dealing with several tasks at once by interleaving them; **parallelism** is literally running them at the same time, on different cores. Concurrency is about structure, parallelism is about execution. The shared challenge is **shared state**: without coordination you get race conditions; with too much coordination you get deadlocks and contention.
+</TLDR>
+
+## Process, thread and coroutine
+
+| | Process | OS thread | Lightweight thread / coroutine |
+|---|---|---|---|
+| Memory | Isolated | Shared with the process | Shared |
+| Creation cost | High | Medium (~1 MB stack) | Low (KB) |
+| Context switch | Expensive (kernel) | Medium (kernel) | Cheap (runtime) |
+| Failure | Isolated | May take down the process | May take down the process |
+| Examples | Gunicorn workers, PostgreSQL processes | Java threads, pthreads | Goroutines, Java virtual threads, async/await |
+
+## Concurrency versus parallelism
+
+```mermaid
+flowchart TB
+    subgraph CC["Concurrency on one core"]
+        direction LR
+        A1["A"] --> B1["B"] --> A2["A"] --> C1["C"] --> B2["B"]
+    end
+    subgraph PP["Parallelism on three cores"]
+        direction LR
+        N1["Core 1: A"]
+        N2["Core 2: B"]
+        N3["Core 3: C"]
+    end
+```
+
+- A web server with async I/O on one thread serves thousands of **concurrent** connections, because almost all the time is spent waiting on the network.
+- Image processing split across 8 cores is **parallel**, because the bottleneck is CPU.
+
+**Rule of thumb**: I/O-bound work gains from concurrency; CPU-bound work gains from parallelism, up to the number of cores.
+
+## Internal and external parallelism
+
+- **External**: several independent processes or instances serve different requests (horizontal scaling). Simple, because they share no memory.
+- **Internal**: a single task is split into parts processed in parallel (fork/join, map/reduce). More complex, because it requires splitting, coordinating and merging results.
+
+## Classic problems
+
+| Problem | What happens | Example |
+|---|---|---|
+| **Race condition** | The result depends on execution order | Two threads run `balance = balance - 100` and one subtraction is lost |
+| **Deadlock** | Two tasks wait on each other forever | A holds X and waits for Y; B holds Y and waits for X |
+| **Starvation** | A task never gets the resource | Priorities that always favor other tasks |
+| **Livelock** | Tasks react to each other without progress | Two people stepping aside the same way in a hallway |
+| **Contention** | Many tasks fighting for the same lock | A global counter updated by every thread |
+
+## Tools
+
+- **Mutex / lock**: one thread at a time in the critical section. Keep the section short.
+- **Read-write lock**: many readers or one writer.
+- **Semaphore**: caps simultaneous access at N (useful as a [bulkhead](../../reliability/bulkhead/)).
+- **Atomic operations and CAS** (compare-and-swap): lock-free updates for counters and pointers.
+- **Immutability**: data that never changes needs no lock.
+- **Message passing**: instead of sharing memory, tasks communicate through channels (actor model, Go channels).
+- **Confinement**: each piece of data belongs to a single thread or partition (the Kafka and Redis model).
+
+To avoid deadlocks: acquire locks **always in the same order**, use timeouts on acquisition and prefer lock-free structures when possible.
+
+## The same problems at distributed scale
+
+Race conditions also happen between services: two instances read the same record, decide and write. The equivalent tools are **optimistic version control**, **conditional updates**, **distributed locks with leases** and **partitioning** work by key so only one consumer handles each entity.
+
+<Tradeoffs
+  pros={[
+    'Concurrency: uses I/O wait time and serves more clients.',
+    'Parallelism: shortens heavy CPU tasks.',
+    'Share-nothing models (messages, confinement) eliminate entire classes of bugs.',
+  ]}
+  cons={[
+    'Concurrency bugs are non-deterministic and hard to reproduce.',
+    'Too many locks serialize work and cancel the gain.',
+    'More threads mean more memory and context switches.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Async I/O or lightweight threads for servers with many connections.',
+    'Data parallelism for heavy, divisible processing.',
+    'Immutability and message passing as design defaults.',
+  ]}
+  avoid={[
+    'One OS thread per request on high-concurrency servers.',
+    'Global locks on hot paths.',
+    'More CPU threads than cores for CPU-bound work.',
+  ]}
+/>
+
+<Pitfall title="Blocking the event loop">
+In async models (Node.js, asyncio), a single heavy synchronous operation, such as parsing a huge JSON or cryptography, freezes every connection served by that loop. Move CPU work to separate workers.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between concurrency and parallelism?', a: 'Concurrency is structuring a program to handle several tasks at once by interleaving them. Parallelism is running several tasks simultaneously on different cores.' },
+    { q: 'What are the four conditions for a deadlock?', a: 'Mutual exclusion, hold and wait, no preemption and circular wait. Breaking any one prevents deadlock; the most common is a fixed lock acquisition order.' },
+    { q: 'What is compare-and-swap?', a: 'An atomic operation that changes a value only if it still equals the expected one. It enables lock-free updates, retrying if another process changed the value first.' },
+    { q: 'Why do goroutines and virtual threads allow millions of tasks?', a: 'They are managed by the runtime, with small stacks and cheap context switches, instead of mapping each to an OS thread.' },
+  ]}
+/>
+
+<Related slugs={['performance/scalability', 'reliability/bulkhead', 'data/acid-base', 'performance/littles-law']} />
+
+## Further reading
+
+- Rob Pike, *Concurrency is not Parallelism* (talk, 2012).
+- Edward Coffman et al., *System Deadlocks* (Computing Surveys, 1971).
+- Brian Goetz et al., *Java Concurrency in Practice* (2006).

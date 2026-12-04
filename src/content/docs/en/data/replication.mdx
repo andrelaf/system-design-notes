@@ -1,0 +1,127 @@
+---
+title: Replication
+description: Keeping copies of the same data on several machines to survive failures and scale reads, and the side effects that come with it.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Replicating means keeping the same information on more than one node. It serves to **tolerate failures**, **scale reads** and **bring data closer to users**. The core decisions are **who accepts writes** (one leader, several leaders or none) and **when a write is acknowledged** (before or after it reaches the replicas).
+</TLDR>
+
+## Why replicate
+
+- **Availability**: if a node dies, another takes over.
+- **Durability**: data survives losing a disk or a zone.
+- **Read scale**: several replicas share the queries.
+- **Geographic latency**: replicas close to users in each region.
+
+Replication does **not** scale writes in single-leader setups: every write still goes through the same node. That is what [sharding](../sharding/) is for.
+
+## Topologies
+
+```mermaid
+flowchart TB
+    subgraph SL["Single leader"]
+        C1["Writes"] --> L["Leader"]
+        L --> F1["Follower"]
+        L --> F2["Follower"]
+    end
+    subgraph ML["Multi-leader"]
+        LA["Leader region A"] <--> LB["Leader region B"]
+    end
+    subgraph LL["Leaderless"]
+        CL["Client"] --> NA["Node 1"]
+        CL --> NB["Node 2"]
+        CL --> NC["Node 3"]
+    end
+```
+
+| Topology | How it works | Strength | Weakness |
+|---|---|---|---|
+| **Single leader** | All writes go to the leader, which propagates to followers. | Clear write order, no conflicts. | Leader is a write bottleneck; failover is delicate. |
+| **Multi-leader** | Each region has a leader that accepts writes and syncs with the others. | Local writes per region; tolerates region loss. | Concurrent write conflicts need resolution. |
+| **Leaderless** | The client writes to and reads from several nodes, using quorums. | No failover; high availability. | Reads may diverge; needs repair (read repair, anti-entropy). |
+
+## Synchronous, asynchronous or semi-synchronous
+
+| Mode | The leader acknowledges when... | Gain | Risk |
+|---|---|---|---|
+| **Synchronous** | every replica has written | No loss on failover | One slow replica stalls every write |
+| **Asynchronous** | it has written itself | Minimal latency | Acknowledged writes may be lost if the leader dies |
+| **Semi-synchronous** | at least one replica has written | A common production balance | Still depends on the chosen replica being healthy |
+
+## What gets replicated
+
+- **Statements**: ships the SQL. Simple, but functions like `NOW()` or `RANDOM()` produce different results on each node.
+- **Physical log (WAL shipping)**: ships byte changes to pages. Exact, but tied to the engine version.
+- **Logical log (row-based / CDC)**: ships "row X changed from A to B". Version-independent and feeds other systems, such as search, caches and data lakes.
+
+## Replication lag
+
+With asynchronous replicas there is always a delay, usually milliseconds, but it can reach minutes under load or during maintenance. It causes the anomalies described in [consistency models](../consistency-models/): not seeing your own write, data "going back in time", reading answers before questions.
+
+Track lag as a first-class metric and define what the application does when it crosses a threshold, for example removing the replica from the read pool.
+
+## Failover
+
+When the leader fails, someone must:
+
+1. **Detect** the failure, usually via heartbeat timeout.
+2. **Elect** a new leader, preferably the most up-to-date replica.
+3. **Redirect** clients and other replicas to it.
+
+<Pitfall title="Split brain">
+If the old leader was not dead, only isolated, it may keep accepting writes while the new leader does too. Two leaders diverge and one side's writes get discarded. Mitigations: quorum-based election, fencing tokens (storage rejects writes from a leader with an older epoch) and STONITH, which forcibly shuts down the old node.
+</Pitfall>
+
+<Pitfall title="A poorly tuned detection timeout">
+Too short causes needless failovers during GC or network blips, each with data loss risk. Too long leaves the system without writes for longer. Tune it from real observed latency, not default values.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Survives losing nodes, disks and zones.',
+    'Scales reads almost linearly with the number of replicas.',
+    'Serves users in several regions with low latency.',
+  ]}
+  cons={[
+    'Asynchronous replication opens windows of stale reads and loss on failover.',
+    'Multi-leader and leaderless need a conflict resolution strategy.',
+    'Automatic failover is one of the riskiest parts of operations.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Single leader with read replicas: the default choice for most systems.',
+    'Multi-leader: apps active in several regions, or offline-first (each device is a leader).',
+    'Leaderless: very high write availability and tolerance for conflicts.',
+  ]}
+  avoid={[
+    'Reading from an asynchronous replica right after the same user writes.',
+    'Multi-leader for data with strict invariants, such as balances and inventory.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Does replication increase write capacity?', a: 'Not with a single leader: every write goes through the leader and is repeated on each replica. To scale writes you need partitioning (sharding).' },
+    { q: 'What are fencing tokens?', a: 'Increasing numbers assigned to each new leader. Storage rejects operations with a token lower than the last one seen, preventing an old but still alive leader from corrupting data.' },
+    { q: 'Why is statement-based replication fragile?', a: 'Non-deterministic statements (NOW(), RANDOM(), concurrent auto-increment) may produce different results on each replica.' },
+    { q: 'How are conflicts resolved in multi-leader setups?', a: 'Avoid them (always route a record to the same leader), last-write-wins with a reliable clock, CRDTs that merge automatically, or keep both versions and resolve in the application.' },
+  ]}
+/>
+
+<Related slugs={['data/consistency-models', 'data/sharding', 'data/cap-pacelc', 'reliability/spof-disaster-recovery']} />
+
+## Further reading
+
+- Martin Kleppmann, *Designing Data-Intensive Applications* (2017), chapter on replication.
+- Giuseppe DeCandia et al., *Dynamo: Amazon's Highly Available Key-value Store* (SOSP, 2007).
+- PostgreSQL documentation, *High Availability, Load Balancing, and Replication*.

@@ -1,0 +1,100 @@
+---
+title: Janelas quebradas no software
+description: Como pequenos sinais de descuido aceleram a degradação de um sistema, e práticas para manter o padrão alto.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+A teoria das janelas quebradas, vinda da criminologia, propõe que sinais visíveis de abandono incentivam mais abandono. Em software, o mesmo vale: um teste ignorado, um alerta que todos silenciam e um "TODO" de dois anos comunicam que **ali o padrão é baixo**, e cada pessoa que passa deixa o lugar um pouco pior. Consertar cedo é mais barato que conviver com a degradação.
+</TLDR>
+
+## A origem
+
+James Q. Wilson e George Kelling publicaram a ideia em 1982: um prédio com uma janela quebrada que não é consertada logo terá outras quebradas, porque o sinal é de que ninguém se importa. A teoria é debatida na criminologia, mas a metáfora ficou popular na engenharia de software com *The Pragmatic Programmer*, de Andrew Hunt e David Thomas.
+
+## Janelas quebradas comuns
+
+| Sinal | Mensagem implícita |
+|---|---|
+| Testes marcados como ignorados ou intermitentes | "Testes falhando são normais aqui" |
+| Alertas que disparam todo dia e ninguém olha | "Alertas não significam nada" |
+| Warnings de compilação aos milhares | "Mais um não faz diferença" |
+| Código comentado e funções mortas | "Ninguém sabe o que pode ser apagado" |
+| Documentação desatualizada | "Não confie no que está escrito" |
+| Dependências anos atrasadas | "Atualizar é perigoso demais" |
+| Pipeline de CI lento e instável | "Contornar o processo é aceitável" |
+
+## Por que isso importa em System Design
+
+- **Confiabilidade**: um sistema cujos alertas ninguém lê esconde o incidente real no ruído.
+- **Segurança**: dependências esquecidas acumulam vulnerabilidades conhecidas.
+- **Velocidade**: em código degradado, cada mudança é mais lenta e mais arriscada, e o time passa a evitar refatorações.
+- **Cultura**: pessoas novas aprendem o padrão pelo que veem, não pelo que está no guia.
+
+```mermaid
+flowchart LR
+    A["Pequeno descuido tolerado"] --> B["Sinal de que o padrão é baixo"] --> C["Mais atalhos"] --> D["Sistema mais difícil de mudar"] --> E["Menos tempo para consertar"] --> A
+```
+
+## Práticas que mantêm as janelas inteiras
+
+- **Regra do escoteiro**: deixe o código um pouco melhor do que encontrou, em cada mudança.
+- **Zero tolerância a testes intermitentes**: conserte, ou remova e abra um item com dono e prazo.
+- **Alertas acionáveis ou nenhum alerta**: todo alerta que não leva a uma ação é apagado ou ajustado.
+- **Orçamento explícito para manutenção**: uma fração fixa da capacidade do time para dívida técnica.
+- **Automação de higiene**: atualização automática de dependências, linters e formatadores no CI.
+- **Revisões pós-incidente sem culpa**, com ações que são de fato concluídas.
+
+## Equilíbrio
+
+Nem toda imperfeição precisa ser resolvida hoje. A diferença está entre **dívida consciente** (registrada, com dono e plano) e **descuido normalizado** (que ninguém vê mais). O objetivo é que cada atalho seja uma decisão, não um hábito.
+
+<Tradeoffs
+  pros={[
+    'Mantém o sistema fácil de mudar e de operar ao longo do tempo.',
+    'Sinais confiáveis: testes e alertas voltam a significar algo.',
+    'Cultura de cuidado que se propaga para quem chega.',
+  ]}
+  cons={[
+    'Exige tempo contínuo que compete com funcionalidades novas.',
+    'Pode virar perfeccionismo se não houver priorização.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Ao herdar um sistema: identifique e conserte primeiro os sinais mais visíveis.',
+    'Em revisões de código e de incidentes, como critério de qualidade.',
+  ]}
+  avoid={[
+    'Como justificativa para reescrever sistemas inteiros sem necessidade.',
+    'Tratando qualquer divergência de estilo como janela quebrada.',
+  ]}
+/>
+
+<Pitfall title="Silenciar o alerta em vez de entendê-lo">
+Um alerta que dispara toda noite é silenciado "temporariamente". Três meses depois, o mesmo sinal indicava um problema real, que ninguém viu. Ajuste o limite, corrija a causa ou apague o alerta, mas não o deixe em silêncio indefinido.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma janela quebrada em software?', a: 'Um sinal visível de descuido tolerado (teste ignorado, alerta silenciado, código morto) que comunica um padrão baixo e incentiva novos descuidos.' },
+    { q: 'Qual a diferença entre dívida técnica consciente e janela quebrada?', a: 'Dívida consciente é uma decisão registrada, com dono e plano de pagamento. Janela quebrada é descuido normalizado que ninguém acompanha.' },
+    { q: 'Por que testes intermitentes são tão prejudiciais?', a: 'Porque ensinam o time a ignorar falhas. Quando um teste realmente detecta um bug, a falha é tratada como mais um ruído.' },
+    { q: 'O que é a regra do escoteiro?', a: 'Deixar o código um pouco melhor do que estava em cada mudança, para que a qualidade melhore continuamente em vez de degradar.' },
+  ]}
+/>
+
+<Related slugs={['reliability/observability', 'delivery/deployment-strategies', 'architecture/monolith-microservices', 'reliability/spof-disaster-recovery']} />
+
+## Para aprofundar
+
+- James Q. Wilson e George L. Kelling, *Broken Windows* (The Atlantic, 1982).
+- Andrew Hunt e David Thomas, *The Pragmatic Programmer* (1999; edição de 20 anos, 2019).
+- Robert C. Martin, *Clean Code* (2008), sobre a regra do escoteiro.

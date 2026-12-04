@@ -1,0 +1,151 @@
+---
+title: Synchronous APIs
+description: REST, gRPC, GraphQL, WebSocket and webhooks compared by what each solves, and what each costs.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In synchronous communication, the caller **waits for the answer** to continue. It is easy to understand and debug, but it couples the caller's availability and latency to the callee's. **REST** is the universal standard for resources over HTTP; **gRPC** is a typed, binary contract for high-performance service-to-service calls; **GraphQL** lets the client pick fields; **WebSocket** keeps a bidirectional channel open; **webhooks** flip the direction and notify when something happens.
+</TLDR>
+
+## The hidden cost of synchronous calls
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as Orders
+    participant B as Inventory
+    participant P as Payments
+    C->>A: POST /orders
+    A->>B: reserve
+    B-->>A: ok (40 ms)
+    A->>P: charge
+    P-->>A: ok (300 ms)
+    A-->>C: 201 Created (~360 ms)
+```
+
+Total latency is the **sum** of serial calls, and availability is the **product**. Every synchronous dependency on the critical path needs a timeout, and many need [resilience patterns](../../reliability/resilience-patterns/).
+
+## REST
+
+An architectural style described by Roy Fielding in 2000. Instead of calling functions, the client manipulates **resources** identified by URLs, using HTTP verbs.
+
+| Verb | Use | Safe | Idempotent |
+|---|---|---|---|
+| `GET` | Read | yes | yes |
+| `POST` | Create or trigger an action | no | no |
+| `PUT` | Replace entirely | no | yes |
+| `PATCH` | Partial update | no | not necessarily |
+| `DELETE` | Remove | no | yes |
+
+Principles that matter in practice:
+
+- **Stateless between requests**: each carries everything it needs (token, context). Any instance can serve it.
+- **Uniform interface**: URLs as nouns (`/orders/42/items`), correct status codes (`201`, `404`, `409`, `429`, `503`).
+- **Cacheable**: `GET` with `Cache-Control` and `ETag` leverages browser and CDN caches.
+- **Idempotent POST**: an `Idempotency-Key` header lets the client retry a creation without duplicating the order.
+- **Cursor pagination** and explicit **versioning** (`/v2/` or a header).
+
+## RPC and gRPC
+
+RPC (Remote Procedure Call) makes a network call look like a local function call. **gRPC** is the most popular modern take:
+
+- A contract in **Protocol Buffers** (`.proto`), with client and server code generated for many languages.
+- Compact binary serialization and **HTTP/2** multiplexing many calls over one connection.
+- Four modes: unary, server streaming, client streaming and bidirectional.
+- **Deadlines** propagated natively across services.
+
+The cost: browsers do not speak gRPC directly (it needs gRPC-Web or a proxy), and binary messages are harder to inspect.
+
+## GraphQL
+
+A single endpoint where the client describes exactly the fields it wants:
+
+```graphql
+query {
+  order(id: 42) {
+    status
+    items { name quantity }
+    customer { name }
+  }
+}
+```
+
+- Solves **over-fetching** (getting too many fields) and **under-fetching** (needing several calls).
+- A typed, introspectable schema, great for tooling.
+- Costs: HTTP caching is less natural (everything is a POST to one endpoint), risk of expensive nested queries (depth and complexity limits) and the **N+1** problem in resolvers (solved with batching, such as DataLoader).
+
+## WebSocket
+
+A long-lived TCP connection, started over HTTP, where client and server send messages at any time. Ideal for chat, real-time collaboration, quotes and games.
+
+Challenges: stateful connections complicate load balancing and deploys (connections must be drained), and scaling requires distributing messages across instances (internal pub/sub). When only the server sends, **Server-Sent Events** is simpler.
+
+## Webhooks
+
+The provider makes an HTTP call to a client URL when an event happens ("payment approved"). It avoids polling, but requires:
+
+- A **signature** (HMAC) so the receiver can verify the origin.
+- **Retries** with backoff by the provider, and **idempotency** at the receiver, since the same event may arrive more than once.
+- Answering fast (`2xx`) and processing asynchronously.
+
+## Comparison
+
+| | REST | gRPC | GraphQL | WebSocket | Webhook |
+|---|---|---|---|---|---|
+| Best for | Public APIs, CRUD | Service to service | Varied front ends | Bidirectional real time | Notifying external systems |
+| Format | JSON (text) | Protobuf (binary) | JSON | Any | JSON |
+| Contract | OpenAPI (optional) | `.proto` (required) | Schema (required) | Custom | Provider docs |
+| HTTP caching | Natural | No | Hard | No | Not applicable |
+
+<Tradeoffs
+  pros={[
+    'A simple mental model: question and answer.',
+    'Errors surface immediately to the caller.',
+    'Mature tools to debug, test and document.',
+  ]}
+  cons={[
+    'Couples availability and latency in a chain.',
+    'Spikes at the caller become spikes at the callee.',
+    'Long chains of synchronous calls are fragile.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'When the caller needs the answer to continue (queries, validation).',
+    'REST for public APIs and integrations; gRPC between high-volume internal services.',
+    'GraphQL when several clients need different shapes of the same data.',
+  ]}
+  avoid={[
+    'Chains of 4 or 5 synchronous calls on a request path.',
+    'Long processes (minutes) waiting on an HTTP response: use asynchronous processing.',
+  ]}
+/>
+
+<Pitfall title="Retrying POST without idempotency">
+The client sends `POST /payments`, the response is lost to a timeout and it retries. Without an idempotency key, the customer is charged twice.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between PUT and PATCH?', a: 'PUT replaces the whole resource and is idempotent. PATCH changes part of it and is not necessarily idempotent (e.g. incrementing a counter).' },
+    { q: 'Why is gRPC more efficient than REST with JSON?', a: 'Compact binary serialization, a contract that avoids generic parsing, and HTTP/2 multiplexing calls on a single connection.' },
+    { q: 'What is the N+1 problem in GraphQL?', a: 'A resolver that, for a list of N items, makes one database query per item. It is solved by batching lookups (DataLoader).' },
+    { q: 'How do you receive webhooks safely and reliably?', a: 'Verify the HMAC signature, answer fast with 2xx, process asynchronously and handle duplicate deliveries with idempotency.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'architecture/api-gateway', 'architecture/bff', 'reliability/resilience-patterns']} />
+
+## Further reading
+
+- Roy Fielding, *Architectural Styles and the Design of Network-based Software Architectures* (dissertation, 2000).
+- RFC 9110, *HTTP Semantics*.
+- Official gRPC documentation and the GraphQL specification.

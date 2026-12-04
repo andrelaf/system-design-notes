@@ -1,0 +1,96 @@
+---
+title: Backend for Frontend (BFF)
+description: One back end per user experience, so each front end gets exactly what it needs without coupling the others.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **BFF** is a back-end layer dedicated to **one specific front end** (mobile app, web, TV, partner). It composes calls to several services, adapts formats and returns a response ready for that screen. Each experience evolves at its own pace, without a generic API trying to please everyone.
+</TLDR>
+
+## The problem
+
+A single general-purpose API serves web and mobile. Mobile needs small responses because of slow networks and battery; web wants more detail in one call. Every change for one client risks breaking the other, and the API team becomes a bottleneck for every front-end team.
+
+## How it works
+
+```mermaid
+flowchart LR
+    APP["Mobile app"] --> BM["Mobile BFF"]
+    WEB["Web"] --> BW["Web BFF"]
+    BM --> S1["Orders"]
+    BM --> S2["Catalog"]
+    BW --> S1
+    BW --> S2
+    BW --> S3["Recommendations"]
+```
+
+The BFF usually belongs to the **same team** as the front end it serves.
+
+## Responsibilities
+
+- **API composition**: an "order details" screen calls orders, deliveries and catalog in parallel and returns a single JSON.
+- **Adaptation**: rename, summarize and format fields for the screen (dates, currency, status texts).
+- **Channel segregation**: presentation rules specific to each channel, such as smaller pages on mobile or extra fields for TV.
+- **Per-client versioning**: old mobile app versions stay in production for months; the mobile BFF keeps old contracts without affecting web.
+- **Micro-frontends**: in micro-frontend architectures, each part of the UI may have its own BFF or share one per domain.
+
+## Resilience and blast radius
+
+Since each BFF serves one channel, a failure or spike in the web BFF does not take down the app. Inside the BFF:
+
+- Call services in **parallel** with short **timeouts**.
+- Use **partial responses**: if recommendations fail, the order screen still shows without them.
+- Measure latency and errors **per screen**, which is how users perceive the system.
+
+<Tradeoffs
+  pros={[
+    'Each front end gets exactly what it needs, in one call.',
+    'Product teams evolve front and back together, autonomously.',
+    'Failures and versions stay isolated per channel.',
+  ]}
+  cons={[
+    'Logic duplicated across BFFs, without discipline.',
+    'More services to deploy and run.',
+    'Risk of business rules leaking into BFFs.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Several channels with clearly different data needs.',
+    'Front-end teams that must ship without waiting on a central API team.',
+    'Mobile apps with old versions that must keep working.',
+  ]}
+  avoid={[
+    'A single front end: a BFF only adds a hop.',
+    'When GraphQL already handles shape variation across clients.',
+    'As a home for domain rules, which belong in services.',
+  ]}
+/>
+
+<Pitfall title="A BFF that becomes a domain service">
+Computing prices, validating stock or applying discount rules inside the BFF leads web and mobile to diverging rules. The BFF composes and formats; business decisions stay in domain services.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between an API Gateway and a BFF?', a: 'The gateway is generic and handles cross-cutting concerns for all clients. The BFF is specific to one front end and composes and adapts data for that experience.' },
+    { q: 'Who should own the BFF?', a: 'Preferably the team of the front end it serves, so both evolve together.' },
+    { q: 'How does a BFF handle a secondary service failing?', a: 'With timeouts and partial responses: it returns the screen without the failed section instead of failing the whole request.' },
+    { q: 'What logic should not live in the BFF?', a: 'Business rules, such as pricing and domain validations, which must be the same for every channel.' },
+  ]}
+/>
+
+<Related slugs={['architecture/api-gateway', 'communication/sync-apis', 'reliability/resilience-patterns', 'architecture/monolith-microservices']} />
+
+## Further reading
+
+- Sam Newman, *Pattern: Backends For Frontends* (samnewman.io, 2015).
+- Phil Calçado, *The Back-end for Front-end Pattern* (2015).

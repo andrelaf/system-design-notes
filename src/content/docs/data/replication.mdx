@@ -1,0 +1,127 @@
+---
+title: Replicação
+description: Manter cópias do mesmo dado em várias máquinas para sobreviver a falhas e escalar leituras, e os efeitos colaterais disso.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Replicar é manter a mesma informação em mais de um nó. Serve para **tolerar falhas**, **escalar leituras** e **aproximar dados dos usuários**. As decisões centrais são **quem aceita escritas** (um líder, vários líderes ou nenhum) e **quando a escrita é confirmada** (antes ou depois de chegar às réplicas).
+</TLDR>
+
+## Por que replicar
+
+- **Disponibilidade**: se um nó morre, outro assume.
+- **Durabilidade**: o dado sobrevive à perda de um disco ou de uma zona.
+- **Escala de leitura**: várias réplicas dividem as consultas.
+- **Latência geográfica**: réplicas perto dos usuários em cada região.
+
+Replicação **não** escala escritas em modelos de líder único: todas passam pelo mesmo nó. Para isso existe [sharding](../sharding/).
+
+## Topologias
+
+```mermaid
+flowchart TB
+    subgraph SL["Líder único"]
+        C1["Escritas"] --> L["Líder"]
+        L --> F1["Seguidor"]
+        L --> F2["Seguidor"]
+    end
+    subgraph ML["Multi-líder"]
+        LA["Líder região A"] <--> LB["Líder região B"]
+    end
+    subgraph LL["Sem líder"]
+        CL["Cliente"] --> NA["Nó 1"]
+        CL --> NB["Nó 2"]
+        CL --> NC["Nó 3"]
+    end
+```
+
+| Topologia | Como funciona | Ponto forte | Ponto fraco |
+|---|---|---|---|
+| **Líder único** | Todas as escritas vão ao líder, que propaga aos seguidores. | Ordem de escrita clara, sem conflitos. | Líder é gargalo de escrita; failover é delicado. |
+| **Multi-líder** | Cada região tem um líder que aceita escritas e sincroniza com os demais. | Escrita local em cada região; tolera queda de região. | Conflitos de escrita concorrente precisam de resolução. |
+| **Sem líder** | O cliente escreve em vários nós e lê de vários, usando quóruns. | Sem failover; alta disponibilidade. | Leituras podem divergir; exige reparo (read repair, anti-entropy). |
+
+## Síncrona, assíncrona ou semi-síncrona
+
+| Modo | O líder confirma quando... | Ganho | Risco |
+|---|---|---|---|
+| **Síncrona** | todas as réplicas gravaram | Nenhuma perda em failover | Uma réplica lenta trava todas as escritas |
+| **Assíncrona** | ele mesmo gravou | Latência mínima | Escritas confirmadas podem se perder se o líder cair |
+| **Semi-síncrona** | pelo menos uma réplica gravou | Equilíbrio comum em produção | Ainda depende da réplica escolhida estar saudável |
+
+## O que é replicado
+
+- **Comandos (statement-based)**: envia o SQL. Simples, mas funções como `NOW()` ou `RANDOM()` geram resultados diferentes em cada nó.
+- **Log físico (WAL shipping)**: envia as alterações de bytes nas páginas. Exato, mas amarrado à versão do motor.
+- **Log lógico (row-based / CDC)**: envia "linha X mudou de A para B". Independe de versão e alimenta outros sistemas, como buscas, caches e data lakes.
+
+## Lag de replicação
+
+Com réplicas assíncronas, existe sempre um atraso, normalmente de milissegundos, mas que pode chegar a minutos sob carga ou durante manutenção. Ele causa as anomalias descritas em [modelos de consistência](../consistency-models/): não ver a própria escrita, ver o dado "voltar no tempo", ler respostas antes das perguntas.
+
+Monitore o lag como métrica de primeira classe e defina o que a aplicação faz quando ele passa de um limite, por exemplo tirar a réplica do pool de leitura.
+
+## Failover
+
+Quando o líder falha, alguém precisa:
+
+1. **Detectar** a falha, normalmente por timeout de heartbeat.
+2. **Eleger** um novo líder, de preferência a réplica mais atualizada.
+3. **Redirecionar** clientes e demais réplicas para ele.
+
+<Pitfall title="Split brain">
+Se o líder antigo não estava morto, só isolado, ele pode continuar aceitando escritas enquanto o novo líder também aceita. Dois líderes divergem e um dos lados terá escritas descartadas. Mitigações: quórum para eleição, fencing tokens (o armazenamento rejeita escritas de um líder com época antiga) e STONITH, que desliga à força o nó antigo.
+</Pitfall>
+
+<Pitfall title="Timeout de detecção mal calibrado">
+Curto demais gera failovers desnecessários durante picos de GC ou de rede, cada um com risco de perda de dados. Longo demais deixa o sistema sem escrita por mais tempo. Calibre com base na latência real observada, não em valores padrão.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Sobrevive à perda de nós, discos e zonas.',
+    'Escala leituras quase linearmente com o número de réplicas.',
+    'Permite servir usuários de várias regiões com baixa latência.',
+  ]}
+  cons={[
+    'Replicação assíncrona abre janelas de leitura desatualizada e de perda em failover.',
+    'Multi-líder e sem líder exigem estratégia de resolução de conflitos.',
+    'Failover automático é uma das partes mais arriscadas da operação.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Líder único com réplicas de leitura: a escolha padrão para a maioria dos sistemas.',
+    'Multi-líder: aplicações ativas em várias regiões, ou offline-first (cada dispositivo é um líder).',
+    'Sem líder: altíssima disponibilidade de escrita e tolerância a conflitos.',
+  ]}
+  avoid={[
+    'Ler de réplica assíncrona logo após o próprio usuário escrever.',
+    'Multi-líder para dados com invariantes rígidos, como saldo e estoque.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Replicação aumenta a capacidade de escrita?', a: 'Não em líder único: toda escrita passa pelo líder e é repetida em cada réplica. Para escalar escrita é preciso particionar (sharding).' },
+    { q: 'O que são fencing tokens?', a: 'Números crescentes atribuídos a cada novo líder. O armazenamento rejeita operações com token menor que o último visto, impedindo que um líder antigo, ainda vivo, corrompa dados.' },
+    { q: 'Por que replicação baseada em comandos SQL é frágil?', a: 'Porque comandos não determinísticos (NOW(), RANDOM(), autoincremento concorrente) podem produzir resultados diferentes em cada réplica.' },
+    { q: 'Como resolver conflitos em multi-líder?', a: 'Evitar (rotear cada registro sempre ao mesmo líder), last-write-wins com relógio confiável, CRDTs que mesclam automaticamente, ou guardar as versões e resolver na aplicação.' },
+  ]}
+/>
+
+<Related slugs={['data/consistency-models', 'data/sharding', 'data/cap-pacelc', 'reliability/spof-disaster-recovery']} />
+
+## Para aprofundar
+
+- Martin Kleppmann, *Designing Data-Intensive Applications* (2017), capítulo sobre replicação.
+- Giuseppe DeCandia et al., *Dynamo: Amazon's Highly Available Key-value Store* (SOSP, 2007).
+- Documentação do PostgreSQL, *High Availability, Load Balancing, and Replication*.

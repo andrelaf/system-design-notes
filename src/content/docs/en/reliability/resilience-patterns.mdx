@@ -1,0 +1,141 @@
+---
+title: Resilience patterns
+description: Timeouts, retries, circuit breakers, fallbacks and load control so a local failure does not become a global incident.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Resilience is the ability to **keep delivering value while something fails** and to return to normal on its own. In distributed systems, the danger is not a dependency going down, it is a dependency getting **slow** and dragging everyone with it. The basic patterns are: bound the wait (**timeout**), retry with judgment (**retry with backoff**), stop insisting (**circuit breaker**), have a plan B (**fallback**) and refuse work before sinking (**load shedding**).
+</TLDR>
+
+## Measuring availability
+
+<Formula
+  name="Availability"
+  expr="A = MTBF ÷ (MTBF + MTTR)"
+  terms={[
+    { sym: 'MTBF', desc: 'mean time between failures' },
+    { sym: 'MTTR', desc: 'mean time to recover' },
+  ]}
+/>
+
+| Availability | Downtime per month | Per year |
+|---|---|---|
+| 99% | ~7 h 18 min | ~3.65 days |
+| 99.9% | ~43 min | ~8 h 46 min |
+| 99.95% | ~22 min | ~4 h 23 min |
+| 99.99% | ~4 min 23 s | ~53 min |
+
+There are two levers: fail less (MTBF) or recover faster (MTTR). In practice, **cutting MTTR is usually cheaper**: fast detection, automatic rollback, tested failover.
+
+Serial dependencies multiply: a service calling five 99.9% dependencies in sequence has at most 0.999⁵ ≈ **99.5%**.
+
+## Timeouts
+
+Every network call needs a limit. Without one, a stuck dependency holds threads and connections forever and, by [Little's Law](../../performance/littles-law/), concurrency explodes.
+
+- Set the timeout from the dependency's **real p99**, plus headroom, not a 30 s default.
+- Use a **time budget** (deadline propagation): if the client waits 800 ms total, the third call cannot have a 2 s timeout.
+
+## Retries with backoff and jitter
+
+Transient failures (a lost packet, a restarting replica) vanish on a second attempt. But naive retries multiply load exactly when the dependency is weak.
+
+```mermaid
+flowchart LR
+    T1["Attempt 1"] -->|"failed"| W1["wait ~100 ms"] --> T2["Attempt 2"] -->|"failed"| W2["wait ~200 ms"] --> T3["Attempt 3"] -->|"failed"| F["Give up and propagate the error"]
+```
+
+- **Exponential backoff**: each wait doubles.
+- **Jitter**: a random wait within the interval, so thousands of clients do not retry at the same instant.
+- **Attempt limits** and a **retry budget** (e.g. retries are at most 10% of requests).
+- **Only retry what is safe**: idempotent operations, or ones with an idempotency key.
+- **Retry in one layer only**: if client, gateway and service each try 3 times, one failure becomes 27 calls.
+
+## Circuit breaker
+
+```mermaid
+stateDiagram-v2
+    [*] --> Closed
+    Closed --> Open: error rate above threshold
+    Open --> HalfOpen: after a cooldown
+    HalfOpen --> Closed: test calls succeed
+    HalfOpen --> Open: a test call fails
+```
+
+- **Closed**: calls pass normally; the breaker counts errors and slow calls.
+- **Open**: calls fail immediately without touching the dependency. It gets time to recover and the caller stops wasting resources.
+- **Half-open**: a few test calls decide whether to close or reopen.
+
+## Fallback and graceful degradation
+
+When the dependency does not answer, what beats an error?
+
+- A cached value, even if old ("price from 5 minutes ago").
+- A default answer ("popular picks" instead of personalized ones).
+- Reduced functionality: checkout works, the shipping estimate disappears.
+- Queue for later: "your order was received and will be confirmed by email".
+
+Agree with product on **which features are essential** and which can switch off. That must exist before the incident.
+
+## Load control
+
+- **Rate limiting**: caps requests per client or key, protecting against abuse and noisy neighbors.
+- **Load shedding**: when queue or latency crosses a limit, reject fast (HTTP 503) instead of accepting work that will time out. Prioritize critical traffic.
+- **Backpressure**: the consumer signals the producer that it is saturated (bounded queues, flow windows), instead of piling up memory until it dies.
+
+## Lease: ownership with a deadline
+
+When only one node may do something at a time (be leader, process a partition), use a **lease**: ownership that expires by itself unless renewed. If the owner hangs or gets isolated, the lease runs out and another takes over, without anyone having to detect the failure. Combine it with fencing tokens so an old owner that wakes up late can no longer write.
+
+<Tradeoffs
+  pros={[
+    'Failures stay contained and do not cascade.',
+    'Automatic recovery, without human intervention.',
+    'A degraded experience instead of total unavailability.',
+  ]}
+  cons={[
+    'More settings to tune: badly tuned thresholds cause false positives.',
+    'Fallbacks are rarely exercised paths and can have their own bugs.',
+    'Poorly built retries amplify incidents.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Every network call: always a timeout.',
+    'Unstable or shared dependencies: circuit breaker and fallback.',
+    'Services exposed to spikes: rate limiting and load shedding.',
+  ]}
+  avoid={[
+    'Retrying non-idempotent operations without an idempotency key.',
+    'Fallbacks that hide failures without raising an alert.',
+  ]}
+/>
+
+<Pitfall title="Retry storm">
+A dependency degrades, every client retries at the same time, load triples and it never comes back. Backoff with jitter, retry budgets and circuit breakers exist precisely to break that loop.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why is a slow dependency worse than a dead one?', a: 'A fast failure frees resources immediately, while slowness holds threads and connections, draining pools and spreading the failure to callers.' },
+    { q: 'What is jitter for in backoff?', a: 'To spread many clients\' retries over time, so they do not all hit the dependency at once.' },
+    { q: 'What are the three states of a circuit breaker?', a: 'Closed (lets everything through and measures), open (fails immediately) and half-open (lets test calls through to decide whether to close).' },
+    { q: 'What is the maximum availability of a flow with 4 serial dependencies at 99.95% each?', a: '0.9995⁴ ≈ 99.8%.' },
+  ]}
+/>
+
+<Related slugs={['reliability/bulkhead', 'reliability/observability', 'performance/littles-law', 'reliability/spof-disaster-recovery']} />
+
+## Further reading
+
+- Michael Nygard, *Release It!* (2nd ed., 2018).
+- Marc Brooker, *Exponential Backoff and Jitter* (AWS Architecture Blog, 2015).
+- Google, *Site Reliability Engineering* (2016), chapters on overload and cascading failures.

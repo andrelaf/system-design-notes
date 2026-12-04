@@ -1,0 +1,16 @@
+---
+import { t } from './i18n';
+interface Props { pros: string[]; cons: string[] }
+const { pros, cons } = Astro.props;
+const s = t(Astro.locals.starlightRoute?.lang);
+---
+<div class="sdn-split sdn-tradeoffs not-content">
+	<div class="sdn-col sdn-col--pro">
+		<p class="sdn-label">{s.pros}</p>
+		<ul>{pros.map((p) => <li>{p}</li>)}</ul>
+	</div>
+	<div class="sdn-col sdn-col--con">
+		<p class="sdn-label">{s.cons}</p>
+		<ul>{cons.map((c) => <li>{c}</li>)}</ul>
+	</div>
+</div>

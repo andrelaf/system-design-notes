@@ -1,0 +1,108 @@
+---
+title: Modelos de consistência
+description: O espectro entre "todos veem a mesma coisa" e "um dia todos verão", e as garantias de sessão que salvam a experiência do usuário.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Consistência não é um interruptor, é uma régua. Na ponta forte, o sistema se comporta como uma cópia única (**linearizável**). Na ponta fraca, só promete convergir um dia (**eventual**). No meio estão garantias mais baratas que resolvem a maioria dos problemas reais: **causal**, **ler as próprias escritas** e **leituras monotônicas**.
+</TLDR>
+
+## O problema
+
+Um usuário edita o nome de exibição, clica em salvar e a página recarrega mostrando o nome antigo. Ele salva de novo. Depois vê o nome novo, atualiza a página e o antigo volta. Nenhum dado foi perdido, mas a experiência é de sistema quebrado. Tudo isso cabe dentro de "consistência eventual". Os modelos intermediários existem para descartar exatamente esses comportamentos sem pagar o preço total da consistência forte.
+
+## A régua
+
+```mermaid
+flowchart LR
+    L["Linearizável"] --> S["Sequencial"] --> C["Causal"] --> SG["Garantias de sessão"] --> E["Eventual"]
+```
+
+Da esquerda para a direita: menos coordenação, menor latência, mais disponibilidade, e mais anomalias visíveis.
+
+| Modelo | O que garante | Custo típico |
+|---|---|---|
+| **Linearizável** | Toda operação parece acontecer em um instante único entre o início e o fim da chamada. Leituras veem a escrita mais recente no tempo real. | Consenso ou líder único por chave; latência de quórum. |
+| **Sequencial** | Todos veem as operações na mesma ordem, coerente com a ordem de cada cliente, mas não necessariamente com o relógio real. | Ordenação global. |
+| **Causal** | Se uma operação pode ter influenciado outra, todos veem as duas nessa ordem. Operações independentes podem aparecer em ordens diferentes. | Rastrear dependências (vetores de versão). |
+| **Eventual** | Sem novas escritas, as réplicas convergem. | Mínimo. |
+
+## Garantias de sessão
+
+São promessas feitas **por cliente**, não para o sistema inteiro. Baratas e muito eficazes:
+
+| Garantia | Evita | Técnica comum |
+|---|---|---|
+| **Ler as próprias escritas** | Salvar e não ver a própria alteração. | Ler do líder por alguns segundos após escrever; ou enviar a versão escrita e exigir réplica com versão igual ou maior. |
+| **Leituras monotônicas** | Ver o dado novo e depois o antigo. | Fixar o cliente em uma réplica (sticky) ou rastrear a última versão lida. |
+| **Escritas monotônicas** | Escritas do mesmo cliente aplicadas fora de ordem. | Número de sequência por sessão. |
+| **Escritas seguem leituras** | Responder a um comentário que outros ainda não conseguem ver. | Carregar a dependência causal junto da escrita. |
+
+## Causalidade na prática
+
+Em uma rede social, Ana publica "Perdi meu cachorro" e depois "Achei, estava no vizinho". Bruno comenta "Que alívio!" na segunda postagem. Sem consistência causal, Carla pode ver o comentário de Bruno antes da postagem que ele responde, ou ver "Que alívio!" ao lado de "Perdi meu cachorro".
+
+Consistência causal resolve isso sem exigir ordem global para tudo: postagens de pessoas que não interagem podem chegar em qualquer ordem.
+
+## Staleness limitado
+
+Um meio-termo operacional: o sistema promete que nenhuma leitura estará mais de *k* versões ou *t* segundos atrasada. Bancos como o Cosmos DB expõem isso como nível configurável. É útil quando o produto consegue expressar quanto atraso tolera, por exemplo "preço exibido com até 5 segundos de atraso".
+
+<Tradeoffs
+  pros={[
+    'Modelos fortes: o código da aplicação pode ignorar concorrência entre réplicas.',
+    'Garantias de sessão: removem as anomalias que o usuário percebe a um custo baixo.',
+    'Modelos fracos: latência mínima e disponibilidade máxima.',
+  ]}
+  cons={[
+    'Modelos fortes: cada escrita espera coordenação; indisponível sob partição.',
+    'Causal: metadados de dependência crescem e precisam ser propagados.',
+    'Modelos fracos: anomalias sutis que só aparecem sob carga ou falha.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Linearizável para locks, eleição de líder, unicidade (nome de usuário) e saldos.',
+    'Causal para conversas, comentários e colaboração.',
+    'Sessão para qualquer tela em que o usuário edita e em seguida lê.',
+    'Eventual para contadores, recomendações, analytics e caches.',
+  ]}
+  avoid={[
+    'Linearizável em dados de leitura intensa e baixa criticidade.',
+    'Eventual puro em fluxos de edição feitos pelo próprio usuário.',
+  ]}
+/>
+
+<Pitfall title="Load balancer embaralhando réplicas">
+Mesmo com réplicas pouco atrasadas, um balanceador round-robin pode mandar duas leituras seguidas do mesmo usuário para réplicas com atrasos diferentes, gerando a sensação de "voltar no tempo". Sticky sessions ou tokens de versão resolvem.
+</Pitfall>
+
+<Pitfall title="Confiar no relógio para ordenar eventos">
+Relógios de máquinas diferentes divergem por milissegundos ou mais. Ordenar escritas por timestamp de parede pode descartar a escrita mais recente. Use relógios lógicos, vetores de versão ou um líder que atribui a ordem.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre linearizável e sequencial?', a: 'Ambos impõem uma ordem global única. O linearizável exige que essa ordem respeite o tempo real: se A terminou antes de B começar, A vem antes. O sequencial só exige respeitar a ordem de cada cliente.' },
+    { q: 'Como implementar "ler as próprias escritas" com réplicas assíncronas?', a: 'Após uma escrita, direcionar as leituras daquele usuário ao líder por um tempo; ou guardar a versão (LSN) da escrita e só aceitar ler de réplicas que já aplicaram essa versão.' },
+    { q: 'O que a consistência causal permite que a linearizável não permite?', a: 'Que operações concorrentes, sem relação causal, sejam vistas em ordens diferentes por clientes diferentes. Isso dispensa coordenação global.' },
+    { q: 'Por que garantias de sessão são baratas?', a: 'Porque valem só para o cliente que as pede. O sistema não precisa coordenar todas as réplicas, apenas garantir que aquele cliente leia de um lugar suficientemente atualizado.' },
+  ]}
+/>
+
+<Related slugs={['data/cap-pacelc', 'data/replication', 'data/acid-base', 'data/caching']} />
+
+## Para aprofundar
+
+- Maurice Herlihy e Jeannette Wing, *Linearizability: A Correctness Condition for Concurrent Objects* (1990).
+- Douglas Terry et al., *Session Guarantees for Weakly Consistent Replicated Data* (1994).
+- Werner Vogels, *Eventually Consistent* (ACM Queue, 2008).
+- Peter Bailis e Ali Ghodsi, *Eventual Consistency Today: Limitations, Extensions, and Beyond* (2013).

@@ -1,0 +1,127 @@
+---
+title: Sharding e particionamento
+description: Dividir os dados entre máquinas para escalar escrita e armazenamento, e a arte de escolher a chave certa.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Sharding divide um conjunto de dados em partes independentes, cada uma em um nó diferente. É a forma de escalar **escrita e volume** além de uma máquina. Quase tudo depende da **chave de particionamento**: ela decide se a carga se espalha por igual e se as consultas comuns tocam um shard ou todos.
+</TLDR>
+
+## O problema
+
+Um banco de pedidos cresce 40 GB por mês e recebe 12 mil escritas por segundo no pico. Réplicas ajudam nas leituras, mas toda escrita ainda passa pelo mesmo líder, e o disco tem limite. Em algum momento é preciso que máquinas diferentes sejam donas de dados diferentes.
+
+## Particionamento ou sharding?
+
+- **Particionamento** é dividir uma tabela em partes. Pode ser dentro do mesmo servidor, como as partições por mês do PostgreSQL.
+- **Sharding** é particionar **entre servidores**. Cada shard é um banco com sua própria CPU, memória e disco, e normalmente com suas próprias réplicas.
+
+## Estratégias
+
+```mermaid
+flowchart LR
+    K["Chave: cliente_id"] --> R{"Roteador"}
+    R -->|"hash % 4 = 0"| S0["Shard 0"]
+    R -->|"hash % 4 = 1"| S1["Shard 1"]
+    R -->|"hash % 4 = 2"| S2["Shard 2"]
+    R -->|"hash % 4 = 3"| S3["Shard 3"]
+```
+
+| Estratégia | Como decide o shard | Bom para | Cuidado com |
+|---|---|---|---|
+| **Por intervalo** | Faixas da chave (A-F, G-M...) ou de datas | Consultas por faixa, ordenação | Pontos quentes: a faixa "agora" recebe todas as escritas |
+| **Por hash** | `hash(chave) % N` | Distribuição uniforme | Consultas por faixa tocam todos os shards; mudar N remapeia quase tudo |
+| **Hash consistente** | Chaves e nós num anel; cada chave vai ao próximo nó | Adicionar ou remover nós move só uma fração das chaves | Precisa de nós virtuais para equilibrar |
+| **Por diretório** | Tabela de lookup chave → shard | Flexibilidade total, mover clientes individualmente | O diretório vira dependência crítica |
+| **Geográfico** | Região do dado ou do usuário | Latência local, residência de dados (LGPD, GDPR) | Usuários que mudam de região; carga desigual entre regiões |
+
+<Formula
+  name="Fração de chaves movidas ao adicionar um nó"
+  expr="hash % N: ≈ 1 − 1/(N+1)   |   anel: ≈ 1/(N+1)"
+  terms={[
+    { sym: 'N', desc: 'número de nós antes da mudança' },
+  ]}
+/>
+
+Indo de 9 para 10 nós, `hash % N` remapeia cerca de 90% das chaves. No anel de hash consistente, só cerca de 10% mudam de lugar.
+
+## Escolhendo a chave
+
+Uma boa chave de shard tem:
+
+1. **Alta cardinalidade**: muitos valores distintos. `país` tem poucos; `cliente_id` tem milhões.
+2. **Distribuição uniforme de carga**, não só de quantidade de linhas.
+3. **Alinhamento com as consultas principais**: a operação mais frequente deve tocar um único shard.
+
+Para um SaaS multi-tenant, `tenant_id` costuma ser a escolha natural: tudo de um cliente fica junto, e joins e transações dentro do cliente continuam locais.
+
+## Hot partitions
+
+Mesmo com hash uniforme, a **carga** pode concentrar: um influenciador com 40 milhões de seguidores, um produto em promoção relâmpago, um tenant enterprise cem vezes maior que a média.
+
+Técnicas:
+
+- **Salting**: acrescentar um sufixo aleatório (`produto_123#0..7`) para espalhar escritas da chave quente em 8 partições, e ler as 8 na consulta.
+- **Isolar o gigante**: mover o tenant grande para um shard dedicado, via diretório.
+- **Cache na frente** para leituras quentes.
+- **Contadores agregados** em memória, gravados em lote.
+
+## O que fica mais difícil
+
+- **Consultas entre shards** (scatter-gather): a latência é a do shard mais lento.
+- **Transações entre shards**: exigem 2PC ou [Saga](../../distributed-patterns/saga/).
+- **Unicidade global**: um e-mail único precisa de um índice global ou de uma tabela de reserva.
+- **IDs**: autoincremento por shard colide; use UUIDv7, Snowflake ou faixas pré-alocadas.
+- **Rebalanceamento**: mover dados com o sistema no ar exige cópia, dupla escrita ou CDC e uma troca coordenada.
+
+<Tradeoffs
+  pros={[
+    'Escala escrita e armazenamento de forma quase linear.',
+    'Falhas ficam contidas em um shard (menor raio de impacto).',
+    'Permite colocar dados perto do usuário ou na jurisdição exigida.',
+  ]}
+  cons={[
+    'Complexidade operacional: N bancos para monitorar, migrar e fazer backup.',
+    'Consultas e transações entre shards são caras ou indisponíveis.',
+    'Uma chave mal escolhida é muito cara de trocar depois.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'O volume de escrita ou de dados passou do que uma máquina grande suporta.',
+    'Existe uma chave natural que isola a maior parte das operações (tenant, usuário, conta).',
+  ]}
+  avoid={[
+    'Antes de esgotar índices, réplicas de leitura, cache e escala vertical.',
+    'Quando as consultas principais precisam cruzar o conjunto inteiro de dados.',
+  ]}
+/>
+
+<Pitfall title="Shardear por tempo de criação">
+Particionar por data parece natural, mas todas as escritas novas caem no shard "atual", que vira gargalo enquanto os outros ficam ociosos. Combine data com outra dimensão ou use hash para escrita e particione por data só para retenção.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que hash consistente é melhor que hash % N para clusters que mudam de tamanho?', a: 'Porque adicionar ou remover um nó move só as chaves vizinhas no anel, cerca de 1/N do total, em vez de remapear quase todas.' },
+    { q: 'O que é uma hot partition e como mitigar?', a: 'Um shard que recebe carga desproporcional por causa de uma chave popular. Mitiga-se com salting, isolamento da chave em shard dedicado, cache e agregação em memória.' },
+    { q: 'Qual a principal pergunta para escolher a chave de shard?', a: 'Qual é a consulta ou escrita mais frequente, e que chave faz com que ela toque um único shard mantendo a carga bem distribuída.' },
+    { q: 'Como gerar IDs únicos em um banco shardeado?', a: 'Com IDs gerados fora do banco: UUIDv7, IDs no estilo Snowflake (tempo + nó + sequência) ou faixas pré-alocadas por shard.' },
+  ]}
+/>
+
+<Related slugs={['data/replication', 'data/databases-indexing', 'distributed-patterns/saga', 'reliability/cell-based-architecture']} />
+
+## Para aprofundar
+
+- David Karger et al., *Consistent Hashing and Random Trees* (STOC, 1997).
+- Giuseppe DeCandia et al., *Dynamo: Amazon's Highly Available Key-value Store* (SOSP, 2007).
+- Documentação do Vitess, *Sharding* e *VSchema*.

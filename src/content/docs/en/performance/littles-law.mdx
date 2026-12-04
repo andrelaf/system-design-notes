@@ -1,0 +1,134 @@
+---
+title: Little's Law
+description: The one-line equation linking throughput, latency and concurrency, and why high latency drains pools.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Formula, LittleCalculator, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In any stable system, **items inside = arrival rate × time spent inside**. Know two of them and you get the third. The most useful consequence: if latency doubles and traffic stays the same, concurrency doubles too, and that is how thread and connection pools run dry.
+</TLDR>
+
+## The equation
+
+<Formula
+  name="Little's Law"
+  expr="L = λ × W"
+  terms={[
+    { sym: 'L', desc: 'average number of items inside the system (being served or waiting)' },
+    { sym: 'λ', desc: 'average arrival rate (items per unit of time)' },
+    { sym: 'W', desc: 'average time each item spends inside the system' },
+  ]}
+/>
+
+John Little published the proof in 1961. The result is surprisingly general: it does not depend on the arrival distribution, the service order or the number of servers. The only requirement is that the system is **stable**: in the long run, as much leaves as enters.
+
+The "system" is any boundary you draw: an endpoint, a connection pool, a Kafka queue, a whole service or a physical store.
+
+## Three ways to use it
+
+```mermaid
+flowchart LR
+    A["λ and W known"] -->|"L = λ × W"| L["How much concurrency<br/>must I support?"]
+    B["L and λ known"] -->|"W = L ÷ λ"| W["How long will an item<br/>wait?"]
+    C["L and W known"] -->|"λ = L ÷ W"| R["What maximum throughput<br/>does this limit allow?"]
+```
+
+### 1. Size concurrency
+
+A checkout API receives **240 req/s** and each request takes **180 ms** on average.
+
+L = 240 × 0.18 = **43.2 requests in flight**, on average.
+
+If each instance comfortably handles 16 concurrent requests, you need at least 3 instances, plus headroom.
+
+### 2. Estimate queue wait
+
+A consumer processes **300 messages/s** and the queue holds **9,000 messages**. At steady state, a message arriving now waits about:
+
+W = 9,000 ÷ 300 = **30 seconds**.
+
+If the product promises orders are processed in under 10 seconds, you already know you need more consumers before opening any dashboard.
+
+### 3. Find the ceiling a limit imposes
+
+A pool has **20 database connections** and each query holds a connection for **25 ms**. The maximum sustainable throughput of that pool is:
+
+λ = 20 ÷ 0.025 = **800 queries/s**.
+
+Beyond that, requests start waiting for a connection, latency rises and, by the law itself, concurrency rises with it.
+
+## Try it in the browser
+
+<LittleCalculator />
+
+## The cascade: when latency rises
+
+This is the insight that shows up most in incidents. Go back to the 20-connection pool, now receiving **600 queries/s**:
+
+| Situation | W (time per query) | L = λ × W | Fits in 20 connections? |
+|---|---|---|---|
+| Normal | 12 ms | 7.2 | Yes, comfortably |
+| Missing index after a deploy | 30 ms | 18 | At the limit |
+| Database lock contention | 120 ms | 72 | No: 52 queries waiting |
+
+Traffic did not change. Only one dependency got slower, and the service now has more work in flight than resources to hold it. Threads block waiting for connections, timeouts fire, clients retry, λ grows, and the loop feeds itself.
+
+That is why **short timeouts, concurrency limits and circuit breakers** are, at heart, tools to stop W from growing unchecked.
+
+<Tradeoffs
+  pros={[
+    'Back-of-the-envelope: works with averages you already have in your APM.',
+    'Holds for any boundary: method, service, queue, cluster.',
+    'Explains why slowness turns into unavailability.',
+  ]}
+  cons={[
+    'Works with averages: hides tails (p99) and spikes.',
+    'Only holds for stable systems; under overload, L grows without bound.',
+    'Says nothing about the shape of the queue; for that you need queueing theory.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Sizing thread, connection and worker pools.',
+    'Setting concurrency limits and queue sizes.',
+    'Turning backlog into wait time for alerts and SLOs.',
+    'Sanity-checking load test results.',
+  ]}
+  avoid={[
+    'Predicting tail behavior (p99, p99.9) without another tool.',
+    'Analyzing collapsing systems, where input already exceeds output.',
+    'Replacing load tests: the law points at the target, the test confirms it.',
+  ]}
+/>
+
+<Pitfall title="Mixing units">
+The most common mistake is multiplying req/s by milliseconds. Convert W to seconds first: 180 ms becomes 0.18 s.
+</Pitfall>
+
+<Pitfall title="Sizing for the average and forgetting headroom">
+If average L is 43, you cannot set concurrency to exactly 43. Near 100% utilization, waiting time grows explosively. Aim for 60 to 75% of the ceiling and validate with a load test.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'A service receives 1,000 req/s with 50 ms average latency. How many requests are in flight?', a: 'L = 1,000 × 0.05 = 50 concurrent requests, on average.' },
+    { q: 'If a dependency latency triples and traffic does not change, what happens to concurrency?', a: 'It triples too. That is why a slow dependency drains thread and connection pools even without more traffic.' },
+    { q: 'A queue holds 12,000 messages and consumers process 400/s. What is the estimated wait?', a: 'W = 12,000 ÷ 400 = 30 seconds, assuming the arrival rate does not exceed the processing rate.' },
+    { q: 'Why does the law require a stable system?', a: 'Because it relates long-run averages. If more arrives than leaves, L grows indefinitely and there is no stable average to compute.' },
+  ]}
+/>
+
+<Related slugs={['performance/queueing-theory', 'performance/load-testing', 'reliability/resilience-patterns', 'data/cap-pacelc']} />
+
+## Further reading
+
+- John D. C. Little, *A Proof for the Queuing Formula: L = λW* (Operations Research, 1961).
+- Neil Gunther, *Guerrilla Capacity Planning* (2007).
+- Mor Harchol-Balter, *Performance Modeling and Design of Computer Systems* (2013).

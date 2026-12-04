@@ -1,0 +1,18 @@
+---
+import { t } from './i18n';
+interface Props { cards: { q: string; a: string }[] }
+const { cards } = Astro.props;
+const s = t(Astro.locals.starlightRoute?.lang);
+---
+<div class="sdn-flashcards not-content">
+	{cards.map((card, i) => (
+		<details class="sdn-flashcard">
+			<summary>
+				<span class="sdn-flashcard-n">{String(i + 1).padStart(2, '0')}</span>
+				<span class="sdn-flashcard-q">{card.q}</span>
+				<span class="sdn-flashcard-hint">{s.reveal}</span>
+			</summary>
+			<p class="sdn-flashcard-a">{card.a}</p>
+		</details>
+	))}
+</div>

@@ -1,0 +1,21 @@
+---
+import { t } from './i18n';
+interface Props {
+	expr: string;
+	name?: string;
+	terms?: { sym: string; desc: string }[];
+}
+const { expr, name, terms = [] } = Astro.props;
+const s = t(Astro.locals.starlightRoute?.lang);
+---
+<figure class="sdn-formula not-content">
+	<p class="sdn-label">{name ?? s.formula}</p>
+	<p class="sdn-formula-expr">{expr}</p>
+	{terms.length > 0 && (
+		<dl class="sdn-formula-terms">
+			{terms.map((term) => (
+				<div><dt>{term.sym}</dt><dd>{term.desc}</dd></div>
+			))}
+		</dl>
+	)}
+</figure>

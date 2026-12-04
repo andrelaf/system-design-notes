@@ -1,0 +1,108 @@
+---
+title: Consistency models
+description: The spectrum from "everyone sees the same thing" to "everyone will eventually", and the session guarantees that save the user experience.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Consistency is not a switch, it is a ruler. At the strong end, the system behaves like a single copy (**linearizable**). At the weak end, it only promises to converge someday (**eventual**). In between sit cheaper guarantees that solve most real problems: **causal**, **read your writes** and **monotonic reads**.
+</TLDR>
+
+## The problem
+
+A user edits their display name, clicks save and the page reloads showing the old name. They save again. Then they see the new name, refresh, and the old one is back. No data was lost, but the experience is of a broken system. All of this fits inside "eventual consistency". Intermediate models exist to rule out exactly these behaviors without paying the full price of strong consistency.
+
+## The ruler
+
+```mermaid
+flowchart LR
+    L["Linearizable"] --> S["Sequential"] --> C["Causal"] --> SG["Session guarantees"] --> E["Eventual"]
+```
+
+From left to right: less coordination, lower latency, more availability, and more visible anomalies.
+
+| Model | What it guarantees | Typical cost |
+|---|---|---|
+| **Linearizable** | Every operation appears to happen at a single instant between call start and end. Reads see the latest write in real time. | Consensus or a single leader per key; quorum latency. |
+| **Sequential** | Everyone sees operations in the same order, consistent with each client's order, but not necessarily with wall-clock time. | Global ordering. |
+| **Causal** | If one operation may have influenced another, everyone sees both in that order. Independent operations may appear in different orders. | Tracking dependencies (version vectors). |
+| **Eventual** | With no new writes, replicas converge. | Minimal. |
+
+## Session guarantees
+
+These are promises made **per client**, not to the whole system. Cheap and very effective:
+
+| Guarantee | Prevents | Common technique |
+|---|---|---|
+| **Read your writes** | Saving and not seeing your own change. | Read from the leader for a few seconds after writing; or send the written version and require a replica at that version or later. |
+| **Monotonic reads** | Seeing new data, then old data. | Pin the client to a replica (sticky) or track the last version read. |
+| **Monotonic writes** | Writes from the same client applied out of order. | A per-session sequence number. |
+| **Writes follow reads** | Replying to a comment others cannot see yet. | Carry the causal dependency with the write. |
+
+## Causality in practice
+
+On a social network, Ana posts "Lost my dog" and later "Found him, he was at the neighbor's". Bruno comments "What a relief!" on the second post. Without causal consistency, Carla might see Bruno's comment before the post it answers, or see "What a relief!" next to "Lost my dog".
+
+Causal consistency fixes this without requiring a global order for everything: posts from people who do not interact may arrive in any order.
+
+## Bounded staleness
+
+An operational middle ground: the system promises no read will be more than *k* versions or *t* seconds behind. Databases like Cosmos DB expose it as a configurable level. It helps when the product can state how much delay it tolerates, for example "price shown with up to 5 seconds of delay".
+
+<Tradeoffs
+  pros={[
+    'Strong models: application code can ignore concurrency between replicas.',
+    'Session guarantees: remove the anomalies users notice at low cost.',
+    'Weak models: minimal latency and maximum availability.',
+  ]}
+  cons={[
+    'Strong models: every write waits for coordination; unavailable under partition.',
+    'Causal: dependency metadata grows and must be propagated.',
+    'Weak models: subtle anomalies that only appear under load or failure.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Linearizable for locks, leader election, uniqueness (usernames) and balances.',
+    'Causal for conversations, comments and collaboration.',
+    'Session guarantees for any screen where users edit and then read.',
+    'Eventual for counters, recommendations, analytics and caches.',
+  ]}
+  avoid={[
+    'Linearizable on read-heavy, low-criticality data.',
+    'Pure eventual consistency in flows where users edit their own data.',
+  ]}
+/>
+
+<Pitfall title="A load balancer shuffling replicas">
+Even with slightly lagging replicas, a round-robin balancer may send two consecutive reads from the same user to replicas with different lag, creating a "going back in time" effect. Sticky sessions or version tokens fix it.
+</Pitfall>
+
+<Pitfall title="Trusting clocks to order events">
+Clocks on different machines drift by milliseconds or more. Ordering writes by wall-clock timestamp may discard the most recent one. Use logical clocks, version vectors or a leader that assigns order.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between linearizable and sequential?', a: 'Both impose a single global order. Linearizable requires that order to respect real time: if A finished before B started, A comes first. Sequential only requires respecting each client\'s own order.' },
+    { q: 'How do you implement "read your writes" with asynchronous replicas?', a: 'After a write, route that user\'s reads to the leader for a while; or store the write version (LSN) and only read from replicas that have applied it.' },
+    { q: 'What does causal consistency allow that linearizability does not?', a: 'Concurrent operations with no causal relation may be seen in different orders by different clients. That removes the need for global coordination.' },
+    { q: 'Why are session guarantees cheap?', a: 'Because they only apply to the client asking. The system does not coordinate every replica; it only ensures that client reads from a sufficiently up-to-date place.' },
+  ]}
+/>
+
+<Related slugs={['data/cap-pacelc', 'data/replication', 'data/acid-base', 'data/caching']} />
+
+## Further reading
+
+- Maurice Herlihy and Jeannette Wing, *Linearizability: A Correctness Condition for Concurrent Objects* (1990).
+- Douglas Terry et al., *Session Guarantees for Weakly Consistent Replicated Data* (1994).
+- Werner Vogels, *Eventually Consistent* (ACM Queue, 2008).
+- Peter Bailis and Ali Ghodsi, *Eventual Consistency Today: Limitations, Extensions, and Beyond* (2013).

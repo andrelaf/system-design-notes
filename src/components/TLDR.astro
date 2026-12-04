@@ -1,0 +1,8 @@
+---
+import { t } from './i18n';
+const s = t(Astro.locals.starlightRoute?.lang);
+---
+<section class="sdn-tldr" aria-label={s.tldr}>
+	<p class="sdn-label">{s.tldr}</p>
+	<div class="sdn-tldr-body"><slot /></div>
+</section>

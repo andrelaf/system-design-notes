@@ -1,0 +1,9 @@
+---
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+import { t } from './i18n';
+const route = Astro.locals.starlightRoute;
+const level = (route.entry.data as { level?: 'fundamental' | 'intermediate' | 'advanced' }).level;
+const s = t(route.lang);
+---
+<Default />
+{level && <p class={`sdn-level sdn-level--${level}`}>{s.level[level]}</p>}

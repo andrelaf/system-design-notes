@@ -1,0 +1,114 @@
+---
+title: Monoliths, microservices and domains
+description: How to decide where to cut a system, why domain boundaries matter more than size, and what Conway's Law has to do with it.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **monolith** is deployed as one unit; **microservices** are units deployed and scaled independently, each owning its data. Neither is better in absolute terms: microservices trade code complexity for network and operational complexity. What makes a good split is not size but stable **domain boundaries**, and team structure ends up mirrored in the architecture (**Conway's Law**).
+</TLDR>
+
+## The spectrum
+
+```mermaid
+flowchart LR
+    A["Messy<br/>monolith"] --> B["Modular<br/>monolith"] --> C["A few services<br/>per domain"] --> D["Microservices"]
+```
+
+| | Monolith | Modular monolith | Microservices |
+|---|---|---|---|
+| Deploy | One unit | One unit | One per service |
+| Boundaries | By convention, if any | Modules with explicit interfaces | Network and contracts |
+| Data | Shared database | Shared database, schemas per module | Database per service |
+| Transactions | Local ACID, simple | Local ACID | Sagas and eventual consistency |
+| Operations | Simple | Simple | Mature observability, CI/CD and platform |
+
+## What microservices really solve
+
+- **Team autonomy**: each team ships at its own pace, without coordinating releases with 15 others.
+- **Independent scaling**: search scales without dragging billing along.
+- **Failure and technology isolation**: a memory leak takes down one service, not the system; different parts can use different technologies.
+
+What they do **not** solve: badly organized code. A confusing monolith split into services becomes a **distributed monolith**: the same coupling, now with network latency and partial failures.
+
+## Domains and boundaries
+
+Domain-Driven Design provides the vocabulary to cut well:
+
+- **Domain**: the business area (retail, logistics, payments).
+- **Subdomains**: parts of the domain. **Core** (the business differentiator, worth investing in), **supporting** (needed, but not a differentiator) and **generic** (solved by off-the-shelf products: auth, email).
+- **Bounded context**: a boundary within which a model and its language have a single meaning. "Customer" in Sales (preferences, cart) differs from "Customer" in Billing (tax ID, delinquency).
+- **Ubiquitous language**: the terms the business uses show up in code, within each context.
+
+Good service candidates are bounded contexts with **high internal cohesion** and **few external interactions**. If two services must change together for almost every feature, they are probably one.
+
+## Signs of a bad boundary
+
+- A feature requires coordinated deploys of several services.
+- Services read each other's databases.
+- Chained synchronous calls to build a single response.
+- A "utility" service everyone calls for everything.
+
+## Conway's Law
+
+In 1968, Melvin Conway observed that a system's structure ends up mirroring the communication structure of the organization that designs it.
+
+If three teams build a compiler, it will have three passes. In practice:
+
+- An architecture that fights the team structure tends to erode until it matches it.
+- The **inverse Conway maneuver** uses this on purpose: shape teams around the desired architecture, and the system tends to follow.
+- A service with no clear owner, or several owners, accumulates debt.
+
+<Tradeoffs
+  pros={[
+    'Microservices: independent deploys and scaling, autonomous teams.',
+    'Microservices: failures and technologies isolated per service.',
+    'Monolith: simplicity, local transactions, easy refactoring across modules.',
+  ]}
+  cons={[
+    'Microservices: network, latency, partial failures and eventual consistency.',
+    'Microservices: require a mature platform, observability and automation.',
+    'Monolith: coupled deploys and contention between teams as the organization grows.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Start with a modular monolith with clear domain boundaries.',
+    'Extract a service when a module has its own pace of change, scale or team.',
+    'Use microservices when many teams must deliver independently.',
+  ]}
+  avoid={[
+    'Microservices for new products with an unstable domain.',
+    'Splitting by technical layer ("database" service, "validation" service).',
+    'More services than people to maintain them.',
+  ]}
+/>
+
+<Pitfall title="A database shared between services">
+If several services read and write the same tables, any schema change requires coordination among all of them, and independence is an illusion. Each service should own its data and expose it via API or events.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a distributed monolith?', a: 'A system split into services that remain tightly coupled: they change and deploy together, share a database or depend on synchronous chains. It has the costs of microservices without the benefits.' },
+    { q: 'What is a bounded context?', a: 'An explicit boundary within which a domain model and its terms have a single, consistent meaning.' },
+    { q: 'What does Conway\'s Law state?', a: 'That a system\'s architecture tends to mirror the communication structure of the organization that builds it.' },
+    { q: 'Why start with a modular monolith?', a: 'It lets you discover domain boundaries at a low cost of change. Once they are stable, modules can be extracted as services.' },
+  ]}
+/>
+
+<Related slugs={['architecture/api-gateway', 'distributed-patterns/saga', 'communication/messaging', 'performance/scalability']} />
+
+## Further reading
+
+- Melvin Conway, *How Do Committees Invent?* (1968).
+- Eric Evans, *Domain-Driven Design* (2003).
+- Sam Newman, *Building Microservices* (2nd ed., 2021) and *Monolith to Microservices* (2019).
+- Matthew Skelton and Manuel Pais, *Team Topologies* (2019).

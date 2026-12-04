@@ -1,0 +1,108 @@
+---
+title: Bulkhead
+description: Dividir recursos em compartimentos isolados para que uma falha encha um compartimento, e não o navio inteiro.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O nome vem das anteparas de um navio: paredes que dividem o casco em compartimentos estanques. Se um deles inunda, os outros mantêm o navio flutuando. Em software, um **bulkhead** reserva recursos separados (threads, conexões, instâncias, clusters) para cada dependência, cliente ou tipo de trabalho, de modo que um problema em um não consuma os recursos de todos.
+</TLDR>
+
+## O problema
+
+Um serviço de catálogo usa um único pool de 200 threads para tudo: buscar produtos, calcular frete e consultar avaliações. O serviço de avaliações começa a responder em 10 s. Em poucos segundos, as 200 threads estão presas esperando avaliações, e a busca de produtos, que estava saudável, também para de responder.
+
+O defeito não estava nas avaliações. Estava em **compartilhar o mesmo recurso** entre trabalhos com riscos diferentes.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    REQ["Requisições"] --> P1["Pool busca<br/>120 threads"]
+    REQ --> P2["Pool frete<br/>50 threads"]
+    REQ --> P3["Pool avaliações<br/>30 threads"]
+    P1 --> S1["Serviço de busca"]
+    P2 --> S2["Serviço de frete"]
+    P3 --> S3["Serviço de avaliações (lento)"]
+```
+
+Quando as avaliações travam, só as 30 threads delas se esgotam. Novas chamadas para avaliações falham rápido (e podem usar fallback), enquanto busca e frete seguem normais.
+
+## Níveis de isolamento
+
+| Nível | O que se separa | Exemplo |
+|---|---|---|
+| **Dentro do processo** | Pools de threads, semáforos, pools de conexão | Um semáforo de 30 permissões por dependência |
+| **Entre processos** | Instâncias ou deployments dedicados | Pods separados para a API pública e para jobs em lote |
+| **Por cliente ou tenant** | Recursos dedicados para grupos de clientes | Clientes enterprise num cluster próprio |
+| **Por infraestrutura** | Clusters, contas de nuvem, regiões | Banco separado para o fluxo de pagamento |
+
+## Bulkheads e sharding de clientes
+
+Se os clientes são distribuídos em 8 compartimentos, um cliente abusivo derruba 1/8 da base, não toda ela. O **shuffle sharding** vai além: cada cliente recebe uma combinação aleatória de, por exemplo, 2 de 8 nós. Dois clientes raramente compartilham exatamente o mesmo par.
+
+<Formula
+  name="Combinações possíveis no shuffle sharding"
+  expr="C(n, k) = n! ÷ (k! × (n − k)!)"
+  terms={[
+    { sym: 'n', desc: 'total de nós ou células' },
+    { sym: 'k', desc: 'nós atribuídos a cada cliente' },
+  ]}
+/>
+
+Com n = 8 e k = 2 há 28 combinações. Um cliente problemático que derrube seus 2 nós afeta completamente apenas quem tem exatamente o mesmo par: cerca de 1/28 dos clientes. Os demais perdem no máximo um de seus nós e continuam atendidos pelo outro.
+
+## Dimensionando compartimentos
+
+Use a [Lei de Little](../../performance/littles-law/) para cada compartimento: vazão esperada × latência normal, mais folga. Compartimentos pequenos demais rejeitam tráfego legítimo em picos; grandes demais voltam a compartilhar risco.
+
+<Tradeoffs
+  pros={[
+    'Contém o raio de impacto de dependências lentas e clientes abusivos.',
+    'Torna as falhas previsíveis: sabe-se o que para e o que continua.',
+    'Permite priorizar recursos para fluxos críticos.',
+  ]}
+  cons={[
+    'Menor eficiência: recursos ociosos num compartimento não ajudam outro.',
+    'Mais parâmetros para dimensionar e revisar.',
+    'Em excesso, fragmenta a capacidade e gera rejeições desnecessárias.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Serviços com várias dependências de confiabilidade diferente.',
+    'Plataformas multi-tenant com clientes de tamanhos muito distintos.',
+    'Separar tráfego interativo de processamento em lote.',
+  ]}
+  avoid={[
+    'Serviços pequenos com uma única dependência.',
+    'Criar um compartimento por endpoint sem dados de uso que justifiquem.',
+  ]}
+/>
+
+<Pitfall title="Isolar threads e compartilhar o banco">
+Pools separados no serviço não ajudam se todos usam o mesmo pool de conexões com o mesmo banco. O isolamento precisa cobrir o recurso que de fato se esgota.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual problema o bulkhead resolve?', a: 'Evita que uma dependência lenta ou um cliente abusivo consuma recursos compartilhados (threads, conexões) e derrube funcionalidades que estavam saudáveis.' },
+    { q: 'Como bulkhead e circuit breaker se complementam?', a: 'O bulkhead limita quanto recurso uma dependência pode prender; o circuit breaker para de chamá-la quando está falhando. Juntos, contêm e encurtam a falha.' },
+    { q: 'O que é shuffle sharding?', a: 'Atribuir a cada cliente uma combinação aleatória de poucos nós entre muitos, para que dois clientes raramente compartilhem exatamente os mesmos recursos.' },
+    { q: 'Qual o custo do bulkhead?', a: 'Eficiência: capacidade ociosa de um compartimento não pode ser usada por outro, exigindo mais recursos no total.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'reliability/cell-based-architecture', 'data/sharding', 'performance/littles-law']} />
+
+## Para aprofundar
+
+- Michael Nygard, *Release It!* (2ª ed., 2018), capítulo sobre bulkheads.
+- Colm MacCárthaigh, *Workload isolation using shuffle-sharding* (AWS Builders' Library).

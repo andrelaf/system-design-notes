@@ -1,0 +1,96 @@
+// @ts-check
+import { existsSync, readdirSync } from 'node:fs';
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+import mermaid from 'astro-mermaid';
+
+const SITE = 'https://andrelaf.github.io';
+const BASE = '/system-design-notes';
+const DOCS_DIR = new URL('./src/content/docs/', import.meta.url);
+
+/**
+ * Tracks (trilhas) of the knowledge base. A track only shows up in the
+ * sidebar once its folder has at least one note, so planned tracks can live
+ * here without rendering empty groups.
+ */
+const TRACKS = [
+	{ dir: 'foundations', pt: 'Fundamentos', en: 'Foundations' },
+	{ dir: 'data', pt: 'Dados', en: 'Data' },
+	{ dir: 'communication', pt: 'Comunicação', en: 'Communication' },
+	{ dir: 'architecture', pt: 'Arquitetura e borda', en: 'Architecture & edge' },
+	{ dir: 'distributed-patterns', pt: 'Padrões distribuídos', en: 'Distributed patterns' },
+	{ dir: 'reliability', pt: 'Confiabilidade', en: 'Reliability' },
+	{ dir: 'performance', pt: 'Performance e capacidade', en: 'Performance & capacity' },
+	{ dir: 'delivery', pt: 'Entrega', en: 'Delivery' },
+	{ dir: 'craft', pt: 'Engenharia e cultura', en: 'Engineering craft' },
+	{ dir: 'toolbox', pt: 'Ferramentas', en: 'Toolbox' },
+];
+
+const hasNotes = (dir) => {
+	const url = new URL(`${dir}/`, DOCS_DIR);
+	return existsSync(url) && readdirSync(url).some((f) => /\.mdx?$/.test(f));
+};
+
+const trackGroups = TRACKS.filter((t) => hasNotes(t.dir)).map((t) => ({
+	label: t.pt,
+	translations: { en: t.en },
+	items: [{ autogenerate: { directory: t.dir } }],
+}));
+
+export default defineConfig({
+	site: SITE,
+	base: BASE,
+	trailingSlash: 'always',
+	integrations: [
+		// Must come before Starlight so diagrams are transformed first.
+		// Colors come from our CSS tokens (see theme.css), so one theme serves light and dark.
+		mermaid({
+			theme: 'base',
+			autoTheme: false,
+			enableLog: false,
+			mermaidConfig: {
+				themeVariables: { fontFamily: 'Geist Variable, system-ui, sans-serif', fontSize: '15px' },
+				flowchart: { padding: 14, nodeSpacing: 36, rankSpacing: 44 },
+			},
+		}),
+		starlight({
+			title: 'System Design Notes',
+			description:
+				'Notas autorais de System Design para consulta rápida: fundamentos, componentes, padrões e trade-offs.',
+			logo: { src: './src/assets/logo.svg', alt: 'System Design Notes' },
+			favicon: '/favicon.svg',
+			defaultLocale: 'root',
+			locales: {
+				root: { label: 'Português', lang: 'pt-BR' },
+				en: { label: 'English', lang: 'en' },
+			},
+			social: [
+				{ icon: 'github', label: 'GitHub', href: 'https://github.com/andrelaf/system-design-notes' },
+			],
+			editLink: { baseUrl: 'https://github.com/andrelaf/system-design-notes/edit/main/' },
+			lastUpdated: true,
+			components: { PageTitle: './src/components/PageTitle.astro' },
+			customCss: [
+				'@fontsource-variable/geist',
+				'@fontsource-variable/geist-mono',
+				'./src/styles/theme.css',
+				'./src/styles/components.css',
+			],
+			head: [
+				{ tag: 'meta', attrs: { name: 'theme-color', content: '#c2532d' } },
+			],
+			sidebar: [
+				{
+					label: 'Comece aqui',
+					translations: { en: 'Start here' },
+					items: [
+						{ label: 'Sobre', translations: { en: 'About' }, slug: 'about' },
+						{ label: 'Como ler as notas', translations: { en: 'How to read the notes' }, slug: 'how-to-read' },
+						{ label: 'Design system', slug: 'design-system' },
+					],
+				},
+				...trackGroups,
+			],
+		}),
+	],
+});

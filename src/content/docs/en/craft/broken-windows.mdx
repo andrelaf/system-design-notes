@@ -1,0 +1,100 @@
+---
+title: Broken windows in software
+description: How small signs of neglect speed up a system's decay, and practices to keep the bar high.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The broken windows theory, from criminology, proposes that visible signs of neglect invite more neglect. In software the same holds: an ignored test, an alert everyone silences and a two-year-old "TODO" signal that **the bar here is low**, and everyone who passes leaves the place a bit worse. Fixing early is cheaper than living with decay.
+</TLDR>
+
+## The origin
+
+James Q. Wilson and George Kelling published the idea in 1982: a building with a broken window that is not repaired soon will get more broken windows, because the signal is that nobody cares. The theory is debated in criminology, but the metaphor became popular in software engineering through *The Pragmatic Programmer*, by Andrew Hunt and David Thomas.
+
+## Common broken windows
+
+| Signal | Implicit message |
+|---|---|
+| Tests marked as skipped or flaky | "Failing tests are normal here" |
+| Alerts firing daily that nobody looks at | "Alerts mean nothing" |
+| Thousands of compiler warnings | "One more makes no difference" |
+| Commented-out code and dead functions | "Nobody knows what can be deleted" |
+| Outdated documentation | "Do not trust what is written" |
+| Dependencies years behind | "Upgrading is too dangerous" |
+| Slow, unstable CI pipeline | "Working around the process is acceptable" |
+
+## Why it matters in System Design
+
+- **Reliability**: a system whose alerts nobody reads hides the real incident in the noise.
+- **Security**: forgotten dependencies accumulate known vulnerabilities.
+- **Speed**: in decayed code, every change is slower and riskier, and the team starts avoiding refactoring.
+- **Culture**: newcomers learn the standard from what they see, not from what the guide says.
+
+```mermaid
+flowchart LR
+    A["Small neglect tolerated"] --> B["Signal that the bar is low"] --> C["More shortcuts"] --> D["System harder to change"] --> E["Less time to fix things"] --> A
+```
+
+## Practices that keep windows intact
+
+- **Boy scout rule**: leave the code a little better than you found it, on every change.
+- **Zero tolerance for flaky tests**: fix them, or remove them and open an item with an owner and deadline.
+- **Actionable alerts or no alerts**: every alert that does not lead to an action gets deleted or tuned.
+- **An explicit maintenance budget**: a fixed share of team capacity for technical debt.
+- **Hygiene automation**: automatic dependency updates, linters and formatters in CI.
+- **Blameless post-incident reviews**, with action items that actually get done.
+
+## Balance
+
+Not every imperfection needs fixing today. The difference is between **conscious debt** (recorded, with an owner and a plan) and **normalized neglect** (that nobody sees anymore). The goal is for every shortcut to be a decision, not a habit.
+
+<Tradeoffs
+  pros={[
+    'Keeps the system easy to change and operate over time.',
+    'Trustworthy signals: tests and alerts mean something again.',
+    'A culture of care that spreads to newcomers.',
+  ]}
+  cons={[
+    'Requires ongoing time that competes with new features.',
+    'Can turn into perfectionism without prioritization.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'When inheriting a system: identify and fix the most visible signals first.',
+    'In code and incident reviews, as a quality criterion.',
+  ]}
+  avoid={[
+    'As an excuse to rewrite entire systems needlessly.',
+    'Treating every style difference as a broken window.',
+  ]}
+/>
+
+<Pitfall title="Silencing the alert instead of understanding it">
+An alert that fires every night gets silenced "temporarily". Three months later, the same signal pointed to a real problem nobody saw. Tune the threshold, fix the cause or delete the alert, but do not leave it silenced indefinitely.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a broken window in software?', a: 'A visible sign of tolerated neglect (skipped test, silenced alert, dead code) that signals a low bar and invites more neglect.' },
+    { q: 'What is the difference between conscious technical debt and a broken window?', a: 'Conscious debt is a recorded decision with an owner and a repayment plan. A broken window is normalized neglect that nobody tracks.' },
+    { q: 'Why are flaky tests so harmful?', a: 'They teach the team to ignore failures. When a test actually catches a bug, the failure is treated as more noise.' },
+    { q: 'What is the boy scout rule?', a: 'Leaving the code a little better than it was on every change, so quality improves continuously instead of decaying.' },
+  ]}
+/>
+
+<Related slugs={['reliability/observability', 'delivery/deployment-strategies', 'architecture/monolith-microservices', 'reliability/spof-disaster-recovery']} />
+
+## Further reading
+
+- James Q. Wilson and George L. Kelling, *Broken Windows* (The Atlantic, 1982).
+- Andrew Hunt and David Thomas, *The Pragmatic Programmer* (1999; 20th anniversary edition, 2019).
+- Robert C. Martin, *Clean Code* (2008), on the boy scout rule.

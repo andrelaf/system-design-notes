@@ -1,0 +1,70 @@
+---
+title: Design system
+description: Tokens e componentes usados nas notas, demonstrados ao vivo.
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Formula, Flashcards, Related, LittleCalculator } from '../../components';
+
+Esta página é a referência viva dos componentes. Toda nota é escrita em MDX usando apenas estes blocos.
+
+## Fundamentos
+
+- **Tipografia**: Geist para texto, Geist Mono para números, fórmulas e rótulos.
+- **Cor**: um único acento, terracota, sobre neutros de ardósia. Verde aparece apenas para indicar ganhos.
+- **Forma**: cantos de 10 px nos contêineres, 6 px em elementos internos, formato pílula só no selo de nível.
+- **Temas**: claro e escuro, seguindo a preferência do sistema.
+
+## Componentes
+
+### TLDR
+
+```mdx
+<TLDR>A ideia central em até três frases.</TLDR>
+```
+
+<TLDR>A ideia central em até três frases.</TLDR>
+
+### Tradeoffs
+
+```mdx
+<Tradeoffs pros={['Benefício']} cons={['Custo']} />
+```
+
+<Tradeoffs pros={['Leituras rápidas', 'Menos carga no banco']} cons={['Dados podem ficar velhos', 'Mais uma peça para operar']} />
+
+### WhenToUse
+
+<WhenToUse use={['O dado tolera alguns segundos de atraso']} avoid={['Cada leitura precisa ver a última escrita']} />
+
+### Pitfall
+
+<Pitfall title="Exemplo de armadilha">Explicação curta do erro e de como evitá-lo.</Pitfall>
+
+### Formula
+
+<Formula name="Disponibilidade" expr="A = MTBF ÷ (MTBF + MTTR)" terms={[{ sym: 'MTBF', desc: 'tempo médio entre falhas' }, { sym: 'MTTR', desc: 'tempo médio para recuperar' }]} />
+
+### Flashcards
+
+<Flashcards cards={[{ q: 'Pergunta de revisão?', a: 'A resposta aparece ao abrir o cartão.' }]} />
+
+### Calculadora
+
+<LittleCalculator />
+
+### Related
+
+<Related slugs={['data/cap-pacelc', 'performance/littles-law']} />
+
+## Diagramas
+
+Diagramas são escritos em Mermaid dentro da própria nota e se adaptam ao tema.
+
+```mermaid
+flowchart LR
+    C[Cliente] --> LB[Load balancer]
+    LB --> S1[Serviço A]
+    LB --> S2[Serviço B]
+    S1 --> DB[(Banco)]
+    S2 --> DB
+```

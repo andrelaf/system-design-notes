@@ -1,0 +1,110 @@
+---
+title: CQRS
+description: Separar o modelo que muda o estado do modelo que responde perguntas, e quando essa divisão compensa.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Command Query Responsibility Segregation** divide a aplicação em dois lados: **comandos**, que alteram estado e protegem regras de negócio, e **consultas**, que só leem. Cada lado pode ter seu próprio modelo, seu próprio banco e sua própria escala. O preço é sincronizar os dois, normalmente de forma assíncrona.
+</TLDR>
+
+## O problema
+
+Um modelo único de "Pedido" precisa servir a duas audiências com necessidades opostas:
+
+- **Escrita**: validar estoque, aplicar cupom, impedir transições inválidas de status. Quer um modelo normalizado e rico em regras.
+- **Leitura**: a tela "Meus pedidos" mostra nome do produto, foto, status de entrega e valor com desconto, tudo junto e rápido. Quer dados desnormalizados, prontos para exibir.
+
+Forçar os dois no mesmo modelo produz consultas com sete joins, ORMs carregando objetos enormes para exibir três campos e índices que favorecem leitura atrapalhando escrita.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    UI["Cliente"] -->|"comando: ConfirmarPedido"| CMD["Lado de comando<br/>regras e validações"]
+    CMD --> WDB[("Modelo de escrita")]
+    WDB -->|"eventos ou CDC"| PROJ["Projetor"]
+    PROJ --> RDB[("Modelo de leitura<br/>desnormalizado")]
+    UI -->|"consulta: MeusPedidos"| Q["Lado de consulta"]
+    Q --> RDB
+```
+
+- **Comando**: intenção de mudar algo (`ConfirmarPedido`, `CancelarAssinatura`). Pode ser rejeitado. Não retorna dados de leitura, no máximo um identificador e o resultado.
+- **Consulta**: pergunta sem efeito colateral (`MeusPedidos`, `SaldoDisponível`).
+- **Projeção**: processo que transforma mudanças do lado de escrita em visões otimizadas para cada tela ou caso de uso.
+
+## Níveis de adoção
+
+CQRS não é tudo ou nada. Do mais simples ao mais completo:
+
+| Nível | Separação | Sincronização | Quando basta |
+|---|---|---|---|
+| **1. Código** | Classes de comando e de consulta separadas; mesmo banco. | Nenhuma | Organizar uma base que mistura regras e relatórios. |
+| **2. Modelos** | Mesmo banco, mas tabelas ou views específicas para leitura. | Na mesma transação ou por view materializada | Leituras complexas num banco que ainda aguenta. |
+| **3. Réplica** | Leituras vão para réplicas do mesmo banco. | Replicação do banco | Escalar leitura sem mudar o modelo. |
+| **4. Bancos distintos** | Escrita em relacional; leitura em documento, busca ou cache. | Eventos ou CDC, assíncrono | Leituras com formatos muito diferentes ou volume muito maior. |
+
+## Consistência eventual na interface
+
+No nível 4, logo após um comando, o modelo de leitura ainda pode não refletir a mudança. Formas de lidar:
+
+- Retornar no comando os dados necessários para atualizar a tela localmente (atualização otimista).
+- Devolver a versão gerada e fazer a consulta esperar até a projeção alcançá-la.
+- Exibir estados intermediários honestos: "Pagamento em processamento".
+
+<Tradeoffs
+  pros={[
+    'Cada lado tem um modelo simples e otimizado para seu trabalho.',
+    'Leitura e escrita escalam de forma independente.',
+    'Novas visões podem ser criadas sem tocar nas regras de negócio.',
+  ]}
+  cons={[
+    'Mais peças: projetores, filas, dois bancos para operar.',
+    'Leituras eventualmente consistentes em relação às escritas.',
+    'Projeções precisam ser idempotentes e reconstruíveis.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Leituras muito mais numerosas ou mais variadas que as escritas.',
+    'Domínios com regras ricas, em que o modelo de escrita merece proteção.',
+    'Necessidade de várias visões do mesmo dado: busca, painel, relatório.',
+  ]}
+  avoid={[
+    'CRUD simples, em que leitura e escrita têm a mesma forma.',
+    'Times sem maturidade para operar mensageria e consistência eventual.',
+    'Telas que precisam ler imediatamente o que acabaram de escrever, sem tolerância.',
+  ]}
+/>
+
+<Pitfall title="Dupla escrita no lugar de projeção">
+Gravar no banco de escrita e depois no de leitura dentro do mesmo handler parece simples, mas se a segunda escrita falhar os modelos divergem para sempre. Use outbox, CDC ou eventos persistidos para alimentar as projeções.
+</Pitfall>
+
+<Pitfall title="Projeção que não pode ser refeita">
+Projeções terão bugs. Se não for possível apagar o modelo de leitura e reconstruí-lo a partir da fonte (eventos ou snapshot do banco de escrita), cada bug vira uma migração manual.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'CQRS exige dois bancos de dados?', a: 'Não. A separação pode ser só no código ou em modelos dentro do mesmo banco. Bancos distintos são o nível mais avançado, adotado quando leitura e escrita divergem muito.' },
+    { q: 'Qual a relação entre CQRS e Event Sourcing?', a: 'São independentes, mas combinam bem: com Event Sourcing, o lado de escrita armazena eventos, e o lado de leitura são projeções desses eventos.' },
+    { q: 'Como lidar com o atraso entre comando e leitura na interface?', a: 'Atualização otimista com os dados do próprio comando, esperar a projeção atingir a versão do comando, ou mostrar um estado intermediário explícito.' },
+    { q: 'Por que projetores devem ser idempotentes?', a: 'Porque mensagens podem ser entregues mais de uma vez e projeções são reprocessadas em reconstruções. Aplicar o mesmo evento duas vezes não pode alterar o resultado.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/event-sourcing', 'distributed-patterns/saga', 'communication/messaging', 'data/consistency-models']} />
+
+## Para aprofundar
+
+- Bertrand Meyer, *Object-Oriented Software Construction* (1988), origem do princípio Command-Query Separation.
+- Greg Young, *CQRS Documents* (2010).
+- Martin Fowler, *CQRS* (martinfowler.com, 2011).

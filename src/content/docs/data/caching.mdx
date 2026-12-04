@@ -1,0 +1,126 @@
+---
+title: Cache
+description: "Guardar respostas caras perto de quem pede, e os dois problemas difíceis que vêm junto: invalidação e avalanche."
+level: fundamental
+sidebar:
+  order: 7
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Cache é uma cópia rápida e descartável de um dado caro de obter. Ele reduz latência e protege a fonte, mas cria uma segunda versão da verdade. As decisões são **onde** colocar, **como** preencher e atualizar, **quando** expirar e **o que fazer** quando muitas requisições perdem o cache ao mesmo tempo.
+</TLDR>
+
+## Por que funciona
+
+Acessos reais não são uniformes. Uma pequena parte dos dados recebe a maior parte das leituras: o produto da vitrine, o perfil de quem está online, a configuração lida a cada requisição. Guardar essa parte quente em memória atende a maioria das leituras sem tocar a fonte.
+
+<Formula
+  name="Latência efetiva com cache"
+  expr="T = h × T_cache + (1 − h) × T_origem"
+  terms={[
+    { sym: 'h', desc: 'taxa de acerto (hit ratio), de 0 a 1' },
+    { sym: 'T_cache', desc: 'tempo de leitura no cache' },
+    { sym: 'T_origem', desc: 'tempo de leitura na fonte, somado ao custo do miss' },
+  ]}
+/>
+
+Com cache de 1 ms, banco de 40 ms e 90% de acerto: T = 0,9 × 1 + 0,1 × 40 = **4,9 ms**. Subir o acerto para 98% leva a **1,8 ms** e corta a carga no banco de 10% para 2% das leituras. Os últimos pontos percentuais de hit ratio valem muito.
+
+## Onde fica o cache
+
+```mermaid
+flowchart LR
+    U["Navegador"] --> CDN["CDN / borda"] --> GW["Gateway"] --> APP["Aplicação<br/>cache local"] --> DC["Cache distribuído<br/>Redis, Memcached"] --> DB[("Banco")]
+```
+
+| Camada | Latência | Escopo | Cuidado |
+|---|---|---|---|
+| Navegador / cliente | zero rede | um usuário | Difícil invalidar; use `Cache-Control` e versionamento de URL |
+| CDN | poucos ms | todos os usuários de uma região | Não cachear respostas personalizadas por engano |
+| Memória local da aplicação | nanossegundos | uma instância | Cada instância tem sua cópia; divergem entre si |
+| Cache distribuído | ~1 ms | todas as instâncias | Mais um sistema para operar e dimensionar |
+
+## Padrões de leitura e escrita
+
+| Padrão | Fluxo | Quando usar |
+|---|---|---|
+| **Cache-aside** | A aplicação lê do cache; no miss, busca na fonte e grava no cache. | Padrão mais comum; o cache só guarda o que é pedido. |
+| **Read-through** | O próprio cache busca na fonte no miss. | Quando a biblioteca ou o provedor oferece isso. |
+| **Write-through** | Escreve no cache e na fonte na mesma operação. | Dados lidos logo após escrita; o cache nunca fica velho. |
+| **Write-behind** | Escreve no cache e grava na fonte depois, em lote. | Escrita muito intensa e tolerância a perda (contadores). |
+| **Write-around** | Escreve só na fonte; o cache é preenchido na próxima leitura. | Dados escritos e raramente relidos. |
+
+## Expiração e despejo
+
+- **TTL**: o dado expira após um tempo. Simples, e limita quanto tempo um dado pode ficar velho.
+- **LRU**: remove o que não é usado há mais tempo. Bom padrão geral.
+- **LFU**: remove o menos usado. Protege itens populares de serem expulsos por uma varredura pontual.
+- **Invalidação explícita**: ao escrever, apaga ou atualiza a chave. Mais fresco, porém mais acoplado.
+
+Na prática, combine invalidação na escrita com um TTL como rede de segurança.
+
+## Avalanche de misses (cache stampede)
+
+Uma chave muito acessada expira. No mesmo milissegundo, 3 mil requisições perdem o cache e vão ao banco ao mesmo tempo para recalcular o mesmo valor. O banco cai, e o cache nunca é repreenchido.
+
+Defesas:
+
+- **Request coalescing**: só uma requisição recalcula; as outras esperam o resultado (lock por chave ou *single flight*).
+- **TTL com jitter**: espalhe as expirações (`TTL = 300 s ± 10%`) para que chaves criadas juntas não expirem juntas.
+- **Expiração antecipada probabilística**: perto do fim do TTL, uma requisição aleatória renova a chave antes que ela expire.
+- **Stale-while-revalidate**: sirva o valor vencido enquanto um processo em segundo plano busca o novo.
+
+<Tradeoffs
+  pros={[
+    'Latência de leitura muito menor.',
+    'Protege a fonte de dados e adia a necessidade de escalar o banco.',
+    'Absorve picos de leitura sobre dados populares.',
+  ]}
+  cons={[
+    'Dados podem ficar desatualizados.',
+    'Invalidação correta é difícil, especialmente com dados derivados.',
+    'Cria dependência: um cache frio após reinício pode derrubar a fonte.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Leituras muito mais frequentes que escritas.',
+    'Resultados caros de calcular e reaproveitáveis entre usuários.',
+    'Dados que toleram alguns segundos de atraso.',
+  ]}
+  avoid={[
+    'Dados que precisam estar sempre atualizados, como saldo antes de um débito.',
+    'Acessos sem repetição, em que o hit ratio seria baixo.',
+    'Como remendo para consultas que um índice resolveria.',
+  ]}
+/>
+
+<Pitfall title="Corrida entre invalidar e repreencher">
+A escrita atualiza o banco e apaga a chave. Ao mesmo tempo, uma leitura que começou antes buscou o valor antigo e o grava no cache depois da invalidação. O dado velho fica lá até o TTL. Mitigue com versões nas chaves, TTL curto ou apagando de novo com um pequeno atraso.
+</Pitfall>
+
+<Pitfall title="Cache como banco de dados">
+Se o sistema não funciona com o cache vazio, o cache virou um banco sem durabilidade. Planeje o aquecimento após reinícios e garanta que a fonte aguenta a carga de um cache frio, ou limite a vazão até ele aquecer.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Com cache de 2 ms, origem de 50 ms e hit ratio de 95%, qual a latência média?', a: 'T = 0,95 × 2 + 0,05 × 50 = 1,9 + 2,5 = 4,4 ms.' },
+    { q: 'Qual a diferença entre cache-aside e read-through?', a: 'No cache-aside, a aplicação busca na fonte e preenche o cache no miss. No read-through, o próprio cache faz isso de forma transparente.' },
+    { q: 'O que é cache stampede e duas formas de evitá-lo?', a: 'Muitas requisições perdendo a mesma chave ao mesmo tempo e sobrecarregando a fonte. Evita-se com request coalescing (só uma recalcula) e com TTL com jitter ou renovação antecipada.' },
+    { q: 'Por que write-behind é arriscado?', a: 'Porque a escrita é confirmada antes de chegar à fonte durável. Se o cache cair antes do flush, os dados se perdem.' },
+  ]}
+/>
+
+<Related slugs={['data/consistency-models', 'data/databases-indexing', 'performance/littles-law', 'architecture/load-balancing']} />
+
+## Para aprofundar
+
+- Rajesh Nishtala et al., *Scaling Memcache at Facebook* (NSDI, 2013).
+- Andrea Vattani et al., *Optimal Probabilistic Cache Stampede Prevention* (VLDB, 2015).
+- RFC 9111, *HTTP Caching*.

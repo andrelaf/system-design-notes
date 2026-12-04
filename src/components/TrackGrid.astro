@@ -1,0 +1,52 @@
+---
+import { getCollection } from 'astro:content';
+import { t, noteHref, localePrefix } from './i18n';
+
+const lang = Astro.locals.starlightRoute?.lang;
+const s = t(lang);
+const en = lang?.startsWith('en');
+const prefix = localePrefix(lang);
+
+const tracks = [
+	{ dir: 'foundations', pt: ['Fundamentos', 'Rede, armazenamento e concorrência: o chão de tudo.'], en: ['Foundations', 'Networking, storage and concurrency: the ground floor.'] },
+	{ dir: 'data', pt: ['Dados', 'Consistência, replicação, particionamento e cache.'], en: ['Data', 'Consistency, replication, partitioning and caching.'] },
+	{ dir: 'communication', pt: ['Comunicação', 'APIs síncronas, mensageria e streaming de eventos.'], en: ['Communication', 'Synchronous APIs, messaging and event streaming.'] },
+	{ dir: 'architecture', pt: ['Arquitetura e borda', 'Serviços, balanceadores, gateways, BFF e service mesh.'], en: ['Architecture & edge', 'Services, load balancers, gateways, BFF and service mesh.'] },
+	{ dir: 'distributed-patterns', pt: ['Padrões distribuídos', 'CQRS, Saga, Event Sourcing e outbox.'], en: ['Distributed patterns', 'CQRS, Saga, Event Sourcing and outbox.'] },
+	{ dir: 'reliability', pt: ['Confiabilidade', 'Resiliência, isolamento de falhas, observabilidade e DR.'], en: ['Reliability', 'Resilience, fault isolation, observability and DR.'] },
+	{ dir: 'performance', pt: ['Performance e capacidade', 'Escala, teoria das filas e testes de carga.'], en: ['Performance & capacity', 'Scaling, queueing theory and load testing.'] },
+	{ dir: 'delivery', pt: ['Entrega', 'Estratégias de deploy e mudanças seguras.'], en: ['Delivery', 'Deployment strategies and safe change.'] },
+	{ dir: 'craft', pt: ['Engenharia e cultura', 'Qualidade, decisões e o ofício de construir sistemas.'], en: ['Engineering craft', 'Quality, decisions and the craft of building systems.'] },
+];
+
+const docs = await getCollection('docs');
+const items = tracks.map((track) => {
+	const notes = docs
+		.filter((d) => d.id.startsWith(`${prefix}${track.dir}/`))
+		.sort((a, b) => (a.data.sidebar?.order ?? 99) - (b.data.sidebar?.order ?? 99));
+	const [title, blurb] = en ? track.en : track.pt;
+	const first = notes[0]?.id.slice(prefix.length);
+	return { title, blurb, count: notes.length, href: first ? noteHref(first, lang) : undefined };
+});
+---
+<ol class="sdn-tracks not-content">
+	{items.map((item, i) => (
+		<li class:list={['sdn-track', { 'sdn-track--soon': !item.href }]}>
+			{item.href ? (
+				<a href={item.href}>
+					<span class="sdn-track-n">{String(i + 1).padStart(2, '0')}</span>
+					<span class="sdn-track-title">{item.title}</span>
+					<span class="sdn-track-blurb">{item.blurb}</span>
+					<span class="sdn-track-meta">{s.notes(item.count)}</span>
+				</a>
+			) : (
+				<div>
+					<span class="sdn-track-n">{String(i + 1).padStart(2, '0')}</span>
+					<span class="sdn-track-title">{item.title}</span>
+					<span class="sdn-track-blurb">{item.blurb}</span>
+					<span class="sdn-track-meta">{s.soon}</span>
+				</div>
+			)}
+		</li>
+	))}
+</ol>

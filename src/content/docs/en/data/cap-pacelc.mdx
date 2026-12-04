@@ -1,0 +1,136 @@
+---
+title: CAP and PACELC
+description: What you actually choose when the network fails, and what you choose when it does not.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In a distributed system the network **will** fail. When it does, every operation has to choose between answering with possibly stale data (**availability**) or refusing until it is sure (**consistency**). PACELC completes the picture: even with no failure, there is a permanent trade-off between **latency** and **consistency**.
+</TLDR>
+
+## The problem
+
+As soon as data lives on more than one machine, an awkward question appears: what should happen when the machines stop talking to each other while clients keep arriving?
+
+Picture two data centers, North and South, each holding a copy of the ticket inventory for a concert. The link between them drops. A customer in the South tries to buy the last ticket. The South node cannot know whether North sold that same seat two seconds ago. It has two honest options:
+
+1. **Sell anyway** and reconcile later. The system stays up, but the same seat may be sold twice.
+2. **Refuse the sale** until the link is back. Nobody gets a duplicate ticket, but the South is down for writes.
+
+The CAP theorem formalizes this dilemma.
+
+## The three properties, precisely
+
+| Letter | Formal meaning | In practice |
+|---|---|---|
+| **C** (Consistency) | Linearizability: every read sees the latest write, as if there were a single copy. | "I never show stale data." |
+| **A** (Availability) | Every non-failing node answers every request without an error. | "I never say no." |
+| **P** (Partition tolerance) | The system keeps operating even if messages between nodes are lost. | "I survive a broken network." |
+
+Eric Brewer presented the conjecture in 2000, and Seth Gilbert and Nancy Lynch proved it in 2002.
+
+## Why "pick 2 of 3" is misleading
+
+The popular phrase suggests three equivalent combinations (CA, CP, AP). They are not.
+
+- **P is not optional.** Networks drop packets, switches reboot, cloud zones get isolated. A distributed system does not choose whether partitions happen; it only chooses how to behave during them.
+- **"CA" only exists without distribution.** A single-node database is "CA" because there is no network between replicas to fail. Add one synchronous replica and the choice is back.
+- **The choice is not global.** The same system can be CP for "debit balance" and AP for "count likes". The decision is per operation, sometimes per request.
+- **The world is not binary.** Between "linearizable" and "anything goes" there are many levels: read-your-writes, monotonic reads, causal consistency, bounded staleness.
+
+A more useful reading of CAP is:
+
+> **During a partition, each operation either waits (C) or takes a risk (A).**
+
+## PACELC: what happens on a normal day
+
+Partitions are rare. The cost of consistency, however, is paid on **every** request. Daniel Abadi proposed PACELC in 2010 to capture this:
+
+> If there is a **P**artition, choose between **A** and **C**; **E**lse, choose between **L**atency and **C**onsistency.
+
+Why is there a trade-off without failures? To guarantee that a write is visible on every replica before acknowledging it, the leader has to wait for them. Each network round trip between regions costs tens of milliseconds. Acknowledging locally and replicating later is fast, but opens a window in which readers may see the old value.
+
+```mermaid
+flowchart TD
+    Q{"Is there a network<br/>partition right now?"}
+    Q -- yes --> PA["Answer with what I have<br/>(favors A)"]
+    Q -- yes --> PC["Refuse or wait<br/>(favors C)"]
+    Q -- no --> EL["Acknowledge now, replicate later<br/>(favors L)"]
+    Q -- no --> EC["Wait for replicas<br/>(favors C)"]
+```
+
+### Classifying well-known systems
+
+The table describes **default** behavior. Almost all of them can be tuned per operation.
+
+| Profile | Behavior | Typical examples |
+|---|---|---|
+| **PA/EL** | Available under failure, fast day to day. Converges later. | Cassandra, DynamoDB (eventual reads), Riak |
+| **PC/EC** | Always consistent. Pays in latency and partial unavailability. | Spanner, CockroachDB, etcd, ZooKeeper |
+| **PA/EC** | Consistent normally, but prefers to answer during failure. | MongoDB in some configurations |
+| **PC/EL** | Fast normally, but closes during failure. | Rare; shows up with aggressive local caching |
+
+## Moving the dial: quorums
+
+With N replicas, you choose how many must acknowledge a write (W) and how many are queried on a read (R).
+
+- If **R + W > N**, every read set overlaps at least one replica that received the latest write. You get up-to-date reads at the cost of more latency.
+- If **R + W ≤ N**, reads may miss the latest write. You gain speed and fault tolerance.
+
+With N = 3, W = 2 and R = 2 tolerates losing one replica and still guarantees overlap. W = 1 and R = 1 answers faster but accepts stale reads.
+
+<Tradeoffs
+  pros={[
+    'Favor C: business invariants stay protected (balance, inventory, uniqueness).',
+    'Favor A: the product keeps working on a degraded network.',
+    'Favor L: a fast experience, especially across distant regions.',
+  ]}
+  cons={[
+    'Favor C: errors or timeouts during failures, and higher cross-region latency.',
+    'Favor A: conflicts to resolve later (last-write-wins, CRDTs, manual merge).',
+    'Favor L: windows in which users see outdated data.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Choose consistency when a data error costs money, safety or trust: payments, bookings, access control.',
+    'Choose availability when data tolerates delay and conflicts are easy to resolve: counters, feeds, carts, telemetry.',
+  ]}
+  avoid={[
+    'Do not force strong consistency everywhere "just in case": the bill arrives as latency and availability incidents.',
+    'Do not accept eventual consistency without defining how conflicts get resolved.',
+  ]}
+/>
+
+<Pitfall title="Confusing the C in CAP with the C in ACID">
+In ACID, consistency means a transaction moves the database from one valid state to another, honoring rules and constraints. In CAP, it means all replicas look like one. Different concepts that share a letter.
+</Pitfall>
+
+<Pitfall title="Assuming a read replica is consistent">
+An asynchronous replica used for reads is an EL choice. If a user saves their profile and is redirected to a page that reads from the replica, they may not see their own change. Read from the primary right after a user's own writes, or use version tokens.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why is "CA" not a real option for a distributed database?', a: 'Because network partitions happen regardless. A system with replicas on different machines must decide what to do when they cannot communicate; "CA" only describes non-distributed systems.' },
+    { q: 'What does PACELC add to CAP?', a: 'The trade-off that exists even without failures: guaranteeing consistency means waiting for replicas, which costs latency. It affects every request, not just partitions.' },
+    { q: 'With N = 5 replicas, which minimum R and W guarantee up-to-date reads?', a: 'Any combination with R + W > 5, for example W = 3 and R = 3. For very cheap reads, W = 5 and R = 1, at the cost of writes failing if one replica is down.' },
+    { q: 'Give an example of a system that should be CP for one operation and AP for another.', a: 'An e-commerce site: debiting inventory and payment should be CP, while recently viewed products or reviews can be AP.' },
+  ]}
+/>
+
+<Related slugs={['data/replication', 'data/consistency-models', 'data/sharding', 'performance/littles-law']} />
+
+## Further reading
+
+- Eric Brewer, *Towards Robust Distributed Systems* (PODC, 2000).
+- Seth Gilbert and Nancy Lynch, *Brewer's Conjecture and the Feasibility of Consistent, Available, Partition-Tolerant Web Services* (2002).
+- Daniel Abadi, *Consistency Tradeoffs in Modern Distributed Database System Design* (IEEE Computer, 2012).
+- Eric Brewer, *CAP Twelve Years Later: How the "Rules" Have Changed* (2012).

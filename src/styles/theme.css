@@ -1,0 +1,162 @@
+/*
+ * System Design Notes design tokens.
+ * Palette: terracotta accent on cool slate neutrals (one accent, locked).
+ * Starlight reads the --sl-* variables; the --sdn-* ones are ours.
+ */
+
+/* Dark theme (Starlight default) */
+:root {
+	--sl-font: 'Geist Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--sl-font-mono: 'Geist Mono Variable', ui-monospace, 'Cascadia Code', monospace;
+
+	--sl-color-accent-low: #3a1d12;
+	--sl-color-accent: #e0703f;
+	--sl-color-accent-high: #f6cdb9;
+
+	--sl-color-white: #f1f4f7;
+	--sl-color-gray-1: #e2e7ec;
+	--sl-color-gray-2: #c1c9d2;
+	--sl-color-gray-3: #8d99a6;
+	--sl-color-gray-4: #5a6672;
+	--sl-color-gray-5: #38424d;
+	--sl-color-gray-6: #222b35;
+	--sl-color-black: #141a21;
+
+	--sl-content-width: 48rem;
+	--sl-text-h1: 2.25rem;
+
+	--sdn-radius: 10px;
+	--sdn-radius-sm: 6px;
+	--sdn-surface: #1a222b;
+	--sdn-border: #2c3641;
+	--sdn-pro: #5fb98a;
+	--sdn-con: #e0703f;
+	--sdn-shadow: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 6px 18px rgb(5 10 15 / 0.35);
+}
+
+/* Light theme */
+:root[data-theme='light'] {
+	--sl-color-accent-low: #f8dccf;
+	--sl-color-accent: #a8431c;
+	--sl-color-accent-high: #57210d;
+
+	--sl-color-white: #141a21;
+	--sl-color-gray-1: #222b35;
+	--sl-color-gray-2: #38424d;
+	--sl-color-gray-3: #55606c;
+	--sl-color-gray-4: #8a96a3;
+	--sl-color-gray-5: #c5cdd5;
+	--sl-color-gray-6: #e6eaee;
+	--sl-color-gray-7: #f3f5f7;
+	--sl-color-black: #fbfcfd;
+
+	--sdn-surface: #f3f5f7;
+	--sdn-border: #dce2e8;
+	--sdn-pro: #1f7a4d;
+	--sdn-con: #a8431c;
+	--sdn-shadow: 0 1px 2px rgb(20 26 33 / 0.06), 0 6px 18px rgb(20 26 33 / 0.06);
+}
+
+/* Typography refinements */
+.sl-markdown-content :is(h2, h3) {
+	letter-spacing: -0.015em;
+}
+.sl-markdown-content h2 {
+	margin-top: 2.75rem;
+}
+h1#_top {
+	letter-spacing: -0.025em;
+}
+.sl-markdown-content p,
+.sl-markdown-content li {
+	line-height: 1.7;
+}
+
+/* Tables get the same surface language as components */
+.sl-markdown-content table {
+	border-radius: var(--sdn-radius-sm);
+	overflow: hidden;
+}
+
+/* Splash hero: left aligned, calmer */
+.hero {
+	padding-block: clamp(2rem, 6vw, 4.5rem);
+}
+.hero .tagline {
+	max-width: 38ch;
+}
+
+/* Mermaid diagrams sit on the note surface */
+.sl-markdown-content pre.mermaid,
+.sl-markdown-content .mermaid {
+	background: var(--sdn-surface);
+	border: 1px solid var(--sdn-border);
+	border-radius: var(--sdn-radius);
+	padding: 1.25rem;
+	text-align: center;
+}
+
+/* Diagram palette driven by tokens: works in both themes */
+.mermaid svg { max-width: 100%; height: auto; }
+.mermaid p { line-height: 1.4 !important; margin: 0 !important; }
+.mermaid :is(.node rect, .node polygon, .node circle, .node path, .node ellipse) {
+	fill: var(--sl-color-black) !important;
+	stroke: var(--sl-color-accent) !important;
+	stroke-width: 1.5px !important;
+}
+.mermaid :is(.nodeLabel, .label, .edgeLabel, .cluster-label) {
+	color: var(--sl-color-white) !important;
+	fill: var(--sl-color-white) !important;
+}
+.mermaid :is(.flowchart-link, .edgePath path, .relation) {
+	stroke: var(--sl-color-gray-3) !important;
+}
+.mermaid :is(marker path, .arrowheadPath, .arrowMarkerPath) {
+	fill: var(--sl-color-gray-3) !important;
+	stroke: var(--sl-color-gray-3) !important;
+}
+.mermaid :is(.edgeLabel, .edgeLabel rect, .edgeLabel p, .labelBkg) {
+	background-color: var(--sdn-surface) !important;
+	fill: var(--sdn-surface) !important;
+}
+.mermaid .edgeLabel :is(span, p) {
+	color: var(--sl-color-gray-2) !important;
+}
+.mermaid .cluster rect {
+	fill: transparent !important;
+	stroke: var(--sdn-border) !important;
+	stroke-dasharray: 4 3;
+}
+/* Sequence diagrams */
+.mermaid :is(rect.actor, .actor-box) {
+	fill: var(--sl-color-black) !important;
+	stroke: var(--sl-color-accent) !important;
+}
+.mermaid :is(text.actor, .actor > tspan, .messageText, .noteText, .loopText, .labelText) {
+	fill: var(--sl-color-white) !important;
+	stroke: none !important;
+}
+.mermaid :is(.actor-line, line.actor-line) {
+	stroke: var(--sdn-border) !important;
+}
+.mermaid :is(.messageLine0, .messageLine1) {
+	stroke: var(--sl-color-gray-3) !important;
+}
+.mermaid #arrowhead path,
+.mermaid :is(#arrowhead, #crosshead) path {
+	fill: var(--sl-color-gray-3) !important;
+	stroke: var(--sl-color-gray-3) !important;
+}
+.mermaid rect.note {
+	fill: var(--sl-color-accent-low) !important;
+	stroke: var(--sl-color-accent) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		transition-duration: 0.01ms !important;
+		animation-duration: 0.01ms !important;
+	}
+}

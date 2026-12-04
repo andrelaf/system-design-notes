@@ -1,0 +1,120 @@
+---
+title: ACID and BASE
+description: Two philosophies of data guarantees, and how to choose between transactional rigor and distributed flexibility.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**ACID** promises that each transaction is all or nothing, follows the database rules, never sees other transactions' half-done work and survives crashes. **BASE** trades part of those promises for availability and scale: the system always answers, state may be in flight and replicas converge over time.
+</TLDR>
+
+## The problem
+
+A $200 bank transfer involves two writes: debit account A and credit account B. If the process dies between them, money vanishes. If two transfers read the same balance at the same time, both may approve a spend that only fit once. Transactional guarantees exist so developers do not have to solve these cases by hand on every line of code.
+
+## ACID, letter by letter
+
+| Letter | Promise | Typical implementation |
+|---|---|---|
+| **A**tomicity | Either every operation in the transaction happens, or none does. | Undo/redo log, automatic rollback. |
+| **C**onsistency | The transaction moves the database from one valid state to another, honoring keys, constraints and rules. | Database validations plus application rules. |
+| **I**solation | Concurrent transactions do not see each other's incomplete work. | Locks, MVCC (multiple versions per row). |
+| **D**urability | After commit, data survives process or power loss. | Write-ahead log with fsync, synchronous replication. |
+
+### Isolation is not binary
+
+The "I" has the most nuance. Databases offer levels, each allowing some anomalies in exchange for performance:
+
+| Level | Dirty read | Non-repeatable read | Phantoms | Note |
+|---|---|---|---|---|
+| Read uncommitted | possible | possible | possible | Rarely used. |
+| Read committed | prevented | possible | possible | PostgreSQL and SQL Server default. |
+| Repeatable read | prevented | prevented | possible* | MySQL InnoDB default. |
+| Serializable | prevented | prevented | prevented | Equivalent to running one transaction at a time. |
+
+\* Snapshot-based implementations avoid most phantoms but may allow *write skew*: two transactions read the same data, decide based on it and write to different rows, breaking a rule that only held for the set.
+
+## BASE
+
+The term appeared as a counterpoint, when internet systems needed more scale than a single relational database could deliver.
+
+- **Basically Available**: the system answers even with parts failing, possibly with partial or stale data.
+- **Soft state**: state may change without new writes, because replicas are still exchanging updates.
+- **Eventual consistency**: with no new writes, all replicas end up with the same value.
+
+```mermaid
+flowchart LR
+    W["Write on node 1"] --> N1["Node 1: v2"]
+    N1 -. "async replication" .-> N2["Node 2: v1 → v2"]
+    N1 -. "async replication" .-> N3["Node 3: v1 → v2"]
+    R["Read on node 3"] --> N3
+```
+
+During the replication window, whoever reads from node 3 still sees `v1`. BASE accepts that on purpose.
+
+## Not a war between SQL and NoSQL
+
+The "SQL = ACID, NoSQL = BASE" association has aged badly:
+
+- PostgreSQL and MySQL with asynchronous read replicas already serve eventually consistent reads.
+- MongoDB, DynamoDB and Cassandra offer transactions or conditional operations with strong guarantees in defined scopes.
+- NewSQL databases (Spanner, CockroachDB, YugabyteDB) deliver distributed ACID, paying in coordination latency.
+
+The useful question is not which database to use, but **which guarantee each operation needs**.
+
+<Tradeoffs
+  pros={[
+    'ACID: business rules protected by the database, simpler application code.',
+    'ACID: easy reasoning about concurrency.',
+    'BASE: high availability and natural horizontal scaling.',
+    'BASE: low latency, including across regions.',
+  ]}
+  cons={[
+    'ACID: coordination costs latency and caps write scale.',
+    'Distributed ACID: commits across nodes are expensive and failure-sensitive.',
+    'BASE: the application must handle stale reads and conflicts.',
+    'BASE: concurrency bugs only show up under load and are hard to reproduce.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'ACID for money, inventory, bookings, unique registrations and anything audited.',
+    'BASE for feeds, counters, catalogs, metrics, sessions and data that can be recomputed.',
+  ]}
+  avoid={[
+    'Global ACID when only a small part of the data needs rigor.',
+    'BASE without a defined strategy for resolving conflicts.',
+  ]}
+/>
+
+<Pitfall title="Assuming the default level is serializable">
+Most databases do not run Serializable by default. A "read balance, check, debit" flow under Read Committed may approve two simultaneous withdrawals. Use `SELECT ... FOR UPDATE`, conditional updates (`WHERE balance >= amount`) or raise the transaction isolation level.
+</Pitfall>
+
+<Pitfall title="Fake durability">
+A commit is only durable if the log really reached disk, or another machine. Settings that disable fsync, or asynchronous replicas used as "backup", may lose acknowledged transactions on a crash.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between the C in ACID and the C in CAP?', a: 'In ACID, it means honoring rules and constraints between valid states. In CAP, it means linearizability: all replicas behave like a single copy.' },
+    { q: 'What is write skew?', a: 'Two transactions read the same data set, each makes a decision that is valid in isolation and writes to different rows, jointly violating a global rule. Example: two doctors going off call at the same time, leaving nobody on duty.' },
+    { q: 'How does MVCC improve concurrency?', a: 'Each write creates a new row version. Readers see a consistent snapshot without blocking writers, and writers do not block readers.' },
+    { q: 'Why does "eventually consistent" not mean "inconsistent"?', a: 'Because convergence is guaranteed: with no new writes, replicas reach the same value. What is not guaranteed is when.' },
+  ]}
+/>
+
+<Related slugs={['data/cap-pacelc', 'data/consistency-models', 'data/replication', 'distributed-patterns/saga']} />
+
+## Further reading
+
+- Jim Gray and Andreas Reuter, *Transaction Processing: Concepts and Techniques* (1992).
+- Hal Berenson et al., *A Critique of ANSI SQL Isolation Levels* (SIGMOD, 1995).
+- Dan Pritchett, *BASE: An Acid Alternative* (ACM Queue, 2008).
