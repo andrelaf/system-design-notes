@@ -16,6 +16,8 @@ Taking an LLM to production means applying the usual fundamentals to a new depen
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Reference architecture
+    accDescr: Elements: Application, AI gateway auth, limits, routing, Input guardrails, Cache?, hit, miss, Primary model, error or limit, Fallback model, Output guardrails schema validation, Traces, costs, evaluations.
     APP["Application"] --> GW["AI gateway<br/>auth, limits, routing"]
     GW --> IN["Input guardrails"]
     IN --> C{"Cache?"}
@@ -44,6 +46,8 @@ flowchart LR
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Continuous evaluation
+    accDescr: Elements: Real and hard cases, Evaluation set, Run on every prompt or model change, Metrics per criterion, Better with no regression?, yes, Gradual deploy, no.
     D["Real and hard cases"] --> E["Evaluation set"] --> R["Run on every prompt<br/>or model change"] --> M["Metrics per criterion"] --> G{"Better with<br/>no regression?"}
     G -->|"yes"| DEP["Gradual deploy"]
     G -->|"no"| D

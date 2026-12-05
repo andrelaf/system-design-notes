@@ -26,6 +26,8 @@ Uma plataforma de streaming como o Kafka não é uma fila que apaga mensagens ao
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Anatomia
+    accDescr: Elementos: Produtores, chave = pedido_id, Tópico pedidos, Partição 0, Partição 1, Partição 2, Faturamento: consumidor 1, Faturamento: consumidor 2, Analytics: consumidor único.
     P["Produtores"] -->|"chave = pedido_id"| T
     subgraph T["Tópico pedidos"]
         P0["Partição 0"]

@@ -16,6 +16,8 @@ With **competing consumers**, several instances read the same queue and each mes
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Competing consumers
+    accDescr: Elements: Producers, Queue, Consumer 1, Consumer 2, Consumer 3.
     P["Producers"] --> Q[["Queue"]]
     Q --> C1["Consumer 1"]
     Q --> C2["Consumer 2"]
@@ -36,6 +38,8 @@ Watch out for:
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagram: Claim Check
+    accDescr: Participants: Producer, Object storage, Queue, Consumer. Steps: Producer → Object storage: PUT report-123.parquet (200 MB), Producer → Queue: { ref: report-123.parquet }, Queue → Consumer: { ref: ... }, Consumer → Object storage: GET report-123.parquet.
     participant P as Producer
     participant S as Object storage
     participant Q as Queue

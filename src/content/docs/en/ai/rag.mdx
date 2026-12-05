@@ -16,6 +16,8 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Architecture
+    accDescr: Elements: Indexing (offline), Documents, Chunking, Embeddings, Vector index + text index, Query (online), Question, Hybrid search, Reranking, Prompt with passages, LLM, Answer with sources.
     subgraph IDX["Indexing (offline)"]
         direction LR
         D["Documents"] --> CH["Chunking"] --> EM["Embeddings"] --> VS[("Vector index<br/>+ text index")]

@@ -20,6 +20,8 @@ O consumidor recebe "pagamento aprovado", credita o saldo e cai antes de confirm
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagrama: Como funciona
+    accDescr: Participantes: Broker, Consumidor, Banco. Passos: Broker → Consumidor: mensagem id=42, Consumidor → Banco: BEGIN, Consumidor → Banco: INSERT inbox(id=42), falha por chave duplicada se 42 já foi processada, Consumidor → Banco: UPDATE saldo, Consumidor → Banco: COMMIT, Consumidor → Broker: ack.
     participant B as Broker
     participant C as Consumidor
     participant D as Banco

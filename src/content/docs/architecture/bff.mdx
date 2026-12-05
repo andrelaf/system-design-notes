@@ -20,6 +20,8 @@ Uma API única de propósito geral atende web e mobile. O mobile precisa de resp
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: App mobile, BFF mobile, Web, BFF web, Pedidos, Catálogo, Recomendações.
     APP["App mobile"] --> BM["BFF mobile"]
     WEB["Web"] --> BW["BFF web"]
     BM --> S1["Pedidos"]
@@ -92,5 +94,6 @@ Calcular preço, validar estoque ou aplicar regra de desconto dentro do BFF faz 
 
 ## Para aprofundar
 
-- Sam Newman, *Pattern: Backends For Frontends* (samnewman.io, 2015).
+- Sam Newman, [*Pattern: Backends For Frontends*](https://samnewman.io/patterns/architectural/bff/) (samnewman.io, 2015).
 - Phil Calçado, *The Back-end for Front-end Pattern* (2015).
+- Chris Richardson, [*Pattern: API Composition*](https://microservices.io/patterns/data/api-composition.html) (microservices.io).

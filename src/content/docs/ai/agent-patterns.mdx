@@ -18,6 +18,8 @@ Um LLM com acesso a **ferramentas** (APIs, busca, código), **recuperação** (R
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagrama: O bloco básico: LLM aumentado
+    accDescr: Participantes: Usuário, Aplicação, LLM, Ferramenta. Passos: Usuário → Aplicação: tarefa, Aplicação → LLM: tarefa + descrição das ferramentas, LLM → Aplicação: chamar buscar_pedido(id=81), Aplicação → Ferramenta: buscar_pedido(81), Ferramenta → Aplicação: resultado, Aplicação → LLM: resultado da ferramenta, LLM → Aplicação: resposta final.
     participant U as Usuário
     participant A as Aplicação
     participant M as LLM
@@ -46,6 +48,8 @@ Protocolos como o **MCP** (Model Context Protocol) padronizam como ferramentas e
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Workflows
+    accDescr: Elementos: Entrada, Roteador, cobrança, Fluxo de cobrança, técnico, Fluxo técnico, outro, Pessoa.
     IN["Entrada"] --> R{"Roteador"}
     R -->|"cobrança"| A["Fluxo de cobrança"]
     R -->|"técnico"| B["Fluxo técnico"]

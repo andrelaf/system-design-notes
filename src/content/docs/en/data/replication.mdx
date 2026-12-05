@@ -25,6 +25,8 @@ Replication does **not** scale writes in single-leader setups: every write still
 
 ```mermaid
 flowchart TB
+    accTitle: Diagram: Topologies
+    accDescr: Elements: Single leader, Writes, Leader, Follower, Multi-leader, Leader region A, Leader region B, Leaderless, Client, Node 1, Node 2, Node 3.
     subgraph SL["Single leader"]
         C1["Writes"] --> L["Leader"]
         L --> F1["Follower"]

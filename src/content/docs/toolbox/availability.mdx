@@ -29,6 +29,8 @@ Com 99,99%, um único incidente de 10 minutos estoura a meta do mês. Nesse nív
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Composição
+    accDescr: Elementos: Em série: todos precisam funcionar, API 99,9%, Banco 99,9%, Pagamento 99,9%, Em paralelo: basta um, Réplica 99%.
     subgraph S["Em série: todos precisam funcionar"]
         direction LR
         A["API 99,9%"] --> B["Banco 99,9%"] --> C["Pagamento 99,9%"]

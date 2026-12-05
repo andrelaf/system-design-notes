@@ -26,6 +26,8 @@ A streaming platform like Kafka is not a queue that deletes messages once read: 
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Anatomy
+    accDescr: Elements: Producers, key = order_id, Topic orders, Partition 0, Partition 1, Partition 2, Billing: consumer 1, Billing: consumer 2, Analytics: single consumer.
     P["Producers"] -->|"key = order_id"| T
     subgraph T["Topic orders"]
         P0["Partition 0"]

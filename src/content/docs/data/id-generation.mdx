@@ -27,6 +27,8 @@ Num banco único, um autoincremento resolve. Com vários nós, regiões ou clien
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Snowflake
+    accDescr: Elementos: 1 bit sinal, 41 bits milissegundos desde uma época, 10 bits ID do nó, 12 bits sequência.
     A["1 bit<br/>sinal"] --- B["41 bits<br/>milissegundos desde uma época"] --- C["10 bits<br/>ID do nó"] --- D["12 bits<br/>sequência"]
 ```
 

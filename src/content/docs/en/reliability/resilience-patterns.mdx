@@ -47,6 +47,8 @@ Transient failures (a lost packet, a restarting replica) vanish on a second atte
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Retries with backoff and jitter
+    accDescr: Elements: Attempt 1, failed, wait ~100 ms, Attempt 2, wait ~200 ms, Attempt 3, Give up and propagate the error.
     T1["Attempt 1"] -->|"failed"| W1["wait ~100 ms"] --> T2["Attempt 2"] -->|"failed"| W2["wait ~200 ms"] --> T3["Attempt 3"] -->|"failed"| F["Give up and propagate the error"]
 ```
 
@@ -60,6 +62,8 @@ flowchart LR
 
 ```mermaid
 stateDiagram-v2
+    accTitle: Diagram: Circuit breaker
+    accDescr: Elements: Closed, Open, error rate above threshold, HalfOpen, after a cooldown, test calls succeed, a test call fails.
     [*] --> Closed
     Closed --> Open: error rate above threshold
     Open --> HalfOpen: after a cooldown
@@ -137,5 +141,6 @@ A dependency degrades, every client retries at the same time, load triples and i
 ## Further reading
 
 - Michael Nygard, *Release It!* (2nd ed., 2018).
-- Marc Brooker, *Exponential Backoff and Jitter* (AWS Architecture Blog, 2015).
+- Marc Brooker, [*Exponential Backoff and Jitter*](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/) (AWS Architecture Blog, 2015).
 - Google, *Site Reliability Engineering* (2016), chapters on overload and cascading failures.
+- Chris Richardson, [*Pattern: Circuit Breaker*](https://microservices.io/patterns/reliability/circuit-breaker.html) (microservices.io).

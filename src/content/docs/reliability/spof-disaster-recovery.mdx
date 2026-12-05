@@ -40,6 +40,8 @@ Redundância só funciona se as cópias **não falham juntas**: zonas diferentes
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: RPO e RTO
+    accDescr: Elementos: Último backup ou ponto replicado, RPO: dados perdidos, Desastre, RTO: tempo fora do ar, Serviço restaurado.
     B["Último backup<br/>ou ponto replicado"] -->|"RPO: dados perdidos"| D["Desastre"]
     D -->|"RTO: tempo fora do ar"| R["Serviço restaurado"]
 ```

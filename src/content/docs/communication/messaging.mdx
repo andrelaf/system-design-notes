@@ -28,6 +28,8 @@ Ambos viajam como **mensagens**. A diferença é de intenção, e ela muda o aco
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Filas e tópicos
+    accDescr: Elementos: Fila: ponto a ponto, Produtor, Fila, Worker A, Worker B, Tópico: publish/subscribe, Tópico, Faturamento, E-mail, Analytics.
     subgraph Q["Fila: ponto a ponto"]
         P1["Produtor"] --> FQ["Fila"] --> W1["Worker A"]
         FQ --> W2["Worker B"]
@@ -125,3 +127,4 @@ Uma fila que cresce sem limite esconde que os consumidores não dão conta. Quan
 - Gregor Hohpe e Bobby Woolf, *Enterprise Integration Patterns* (2003).
 - Documentação do RabbitMQ, *Reliability Guide*.
 - Martin Fowler, *What do you mean by "Event-Driven"?* (2017).
+- Chris Richardson, [*Pattern: Messaging*](https://microservices.io/patterns/communication-style/messaging.html) (microservices.io).

@@ -22,6 +22,8 @@ O defeito não estava nas avaliações. Estava em **compartilhar o mesmo recurso
 
 ```mermaid
 flowchart TB
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Requisições, Pool busca 120 threads, Pool frete 50 threads, Pool avaliações 30 threads, Serviço de busca, Serviço de frete, Serviço de avaliações (lento).
     REQ["Requisições"] --> P1["Pool busca<br/>120 threads"]
     REQ --> P2["Pool frete<br/>50 threads"]
     REQ --> P3["Pool avaliações<br/>30 threads"]

@@ -22,6 +22,8 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Os três sinais
+    accDescr: Elementos: Métrica: p99 do checkout subiu, Trace: 70% do tempo no serviço de frete, Logs do frete: timeout na API da transportadora.
     M["Métrica: p99 do checkout subiu"] --> T["Trace: 70% do tempo no serviço de frete"]
     T --> L["Logs do frete: timeout na API da transportadora"]
 ```
@@ -113,3 +115,4 @@ Dezenas de gráficos que ninguém sabe interpretar não são observabilidade. Co
 - Brendan Gregg, *The USE Method* (brendangregg.com).
 - Tom Wilkie, *The RED Method: key metrics for microservices architecture* (2018).
 - Charity Majors, Liz Fong-Jones e George Miranda, *Observability Engineering* (2022).
+- Chris Richardson, [*Distributed tracing*](https://microservices.io/patterns/observability/distributed-tracing.html) e [*Health check API*](https://microservices.io/patterns/observability/health-check-api.html) (microservices.io).

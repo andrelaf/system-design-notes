@@ -20,6 +20,8 @@ With 30 microservices exposed directly, each must validate tokens, enforce limit
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Mobile app, Web, Partners, API Gateway auth, limits, routing, Orders, Catalog, Payments.
     M["Mobile app"] --> GW
     W["Web"] --> GW
     P["Partners"] --> GW
@@ -106,5 +108,5 @@ Every request goes through it. Run several instances across zones, keep configur
 
 ## Further reading
 
-- Chris Richardson, *Pattern: API Gateway / Backends for Frontends* (microservices.io).
+- Chris Richardson, [*Pattern: API Gateway / Backends for Frontends*](https://microservices.io/patterns/apigateway.html) (microservices.io).
 - Sam Newman, *Building Microservices* (2nd ed., 2021), chapter on edge communication.

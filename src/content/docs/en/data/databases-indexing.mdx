@@ -35,6 +35,8 @@ Transactional and analytical systems are usually separate, with data flowing fro
 
 ```mermaid
 flowchart TB
+    accTitle: Diagram: Storage engines
+    accDescr: Elements: B-tree: update in place, Root, Internal node, Leaf: 8 KB page, LSM-tree: append and compact, In-memory memtable, flush, SSTable level 0, compaction, SSTable level 1.
     subgraph BT["B-tree: update in place"]
         R["Root"] --> I1["Internal node"] --> F1["Leaf: 8 KB page"]
     end

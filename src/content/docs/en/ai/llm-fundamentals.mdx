@@ -27,6 +27,8 @@ For a system designer, an LLM is a **slow, expensive, probabilistic dependency w
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagram: The flow of a call
+    accDescr: Participants: Application, Model. Steps: Application → Model: system prompt + history + documents + question, prefill: reads the whole input, Model → Application: first token (TTFT), Model → Application: following tokens, streamed, Model → Application: end (reason: complete, limit, tool).
     participant A as Application
     participant M as Model
     A->>M: system prompt + history + documents + question

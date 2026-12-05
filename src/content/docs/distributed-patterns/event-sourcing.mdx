@@ -25,6 +25,8 @@ O livro-razão contábil funciona assim há séculos: ninguém apaga um lançame
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Comando: Sacar 70, Agregado Conta reconstrói estado e valida regra, Event store append-only, eventos da conta 42, novo evento: SaqueFeito, Projeção: saldo atual, Projeção: extrato, Projeção: antifraude.
     C["Comando: Sacar 70"] --> A["Agregado Conta<br/>reconstrói estado<br/>e valida regra"]
     ES[("Event store<br/>append-only")] -->|"eventos da conta 42"| A
     A -->|"novo evento: SaqueFeito"| ES
@@ -115,6 +117,7 @@ Expor os eventos internos do agregado diretamente para outros serviços acopla t
 
 ## Para aprofundar
 
-- Martin Fowler, *Event Sourcing* (martinfowler.com, 2005).
+- Martin Fowler, [*Event Sourcing*](https://martinfowler.com/eaaDev/EventSourcing.html) (martinfowler.com, 2005).
 - Greg Young, *Versioning in an Event Sourced System* (2017).
 - Vaughn Vernon, *Implementing Domain-Driven Design* (2013).
+- Chris Richardson, [*Pattern: Event sourcing*](https://microservices.io/patterns/data/event-sourcing.html) (microservices.io).

@@ -18,6 +18,8 @@ An LLM with access to **tools** (APIs, search, code), **retrieval** (RAG) and **
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagram: The building block: the augmented LLM
+    accDescr: Participants: User, Application, LLM, Tool. Steps: User → Application: task, Application → LLM: task + tool descriptions, LLM → Application: call get_order(id=81), Application → Tool: get_order(81), Tool → Application: result, Application → LLM: tool result, LLM → Application: final answer.
     participant U as User
     participant A as Application
     participant M as LLM
@@ -46,6 +48,8 @@ Protocols such as **MCP** (Model Context Protocol) standardize how tools and dat
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Workflows
+    accDescr: Elements: Input, Router, billing, Billing flow, technical, Technical flow, other, Human.
     IN["Input"] --> R{"Router"}
     R -->|"billing"| A["Billing flow"]
     R -->|"technical"| B["Technical flow"]

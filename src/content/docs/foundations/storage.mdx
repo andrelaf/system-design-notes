@@ -42,6 +42,8 @@ Ordens de grandeza de latência: HDD de 5 a 10 ms (movimento mecânico), SSD SAT
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Bloco, arquivo e objeto
+    accDescr: Elementos: Aplicação, SQL, Banco, Bloco, read/write em /mnt, Arquivo, PUT/GET por HTTP, Objeto.
     APP["Aplicação"] -->|"SQL"| DB["Banco"] --> BL[("Bloco")]
     APP -->|"read/write em /mnt"| FS[("Arquivo")]
     APP -->|"PUT/GET por HTTP"| OB[("Objeto")]

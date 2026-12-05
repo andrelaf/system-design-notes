@@ -16,6 +16,8 @@ In synchronous communication, the caller **waits for the answer** to continue. I
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagram: The hidden cost of synchronous calls
+    accDescr: Participants: Client, Orders, Inventory, Payments. Steps: Client → Orders: POST /orders, Orders → Inventory: reserve, Inventory → Orders: ok (40 ms), Orders → Payments: charge, Payments → Orders: ok (300 ms), Orders → Client: 201 Created (~360 ms).
     participant C as Client
     participant A as Orders
     participant B as Inventory
@@ -149,3 +151,4 @@ The client sends `POST /payments`, the response is lost to a timeout and it retr
 - Roy Fielding, *Architectural Styles and the Design of Network-based Software Architectures* (dissertation, 2000).
 - RFC 9110, *HTTP Semantics*.
 - Official gRPC documentation and the GraphQL specification.
+- Chris Richardson, [*Pattern: Remote Procedure Invocation*](https://microservices.io/patterns/communication-style/rpi.html) (microservices.io).

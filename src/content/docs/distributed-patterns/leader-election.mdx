@@ -25,6 +25,8 @@ Muitas tarefas precisam de **um único responsável** por vez: um job agendado, 
 
 ```mermaid
 stateDiagram-v2
+    accTitle: Diagrama: Raft em uma página
+    accDescr: Elementos: Líder, Seguidor, Candidato, timeout sem ouvir o líder, votos da maioria, outro líder com termo maior, descobre termo maior.
     state "Líder" as Lider
     [*] --> Seguidor
     Seguidor --> Candidato: timeout sem ouvir o líder

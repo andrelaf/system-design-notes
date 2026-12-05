@@ -16,6 +16,8 @@ Levar um LLM para produção é aplicar os fundamentos de sempre a uma dependên
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Arquitetura de referência
+    accDescr: Elementos: Aplicação, Gateway de IA auth, limites, roteamento, Guardrails de entrada, Cache?, acerto, falha, Modelo principal, erro ou limite, Modelo alternativo, Guardrails de saída validação de esquema, Traces, custos, avaliações.
     APP["Aplicação"] --> GW["Gateway de IA<br/>auth, limites, roteamento"]
     GW --> IN["Guardrails de entrada"]
     IN --> C{"Cache?"}
@@ -44,6 +46,8 @@ flowchart LR
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Avaliação contínua
+    accDescr: Elementos: Casos reais e difíceis, Conjunto de avaliação, Rodar a cada mudança de prompt ou modelo, Métricas por critério, Melhorou sem regressão?, sim, Deploy gradual, não.
     D["Casos reais e difíceis"] --> E["Conjunto de avaliação"] --> R["Rodar a cada mudança<br/>de prompt ou modelo"] --> M["Métricas por critério"] --> G{"Melhorou<br/>sem regressão?"}
     G -->|"sim"| DEP["Deploy gradual"]
     G -->|"não"| D

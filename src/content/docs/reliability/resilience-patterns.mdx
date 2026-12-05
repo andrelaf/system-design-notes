@@ -47,6 +47,8 @@ Falhas transitórias (um pacote perdido, uma réplica reiniciando) somem numa se
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Retries com backoff e jitter
+    accDescr: Elementos: Tentativa 1, falhou, espera ~100 ms, Tentativa 2, espera ~200 ms, Tentativa 3, Desiste e propaga o erro.
     T1["Tentativa 1"] -->|"falhou"| W1["espera ~100 ms"] --> T2["Tentativa 2"] -->|"falhou"| W2["espera ~200 ms"] --> T3["Tentativa 3"] -->|"falhou"| F["Desiste e propaga o erro"]
 ```
 
@@ -60,6 +62,8 @@ flowchart LR
 
 ```mermaid
 stateDiagram-v2
+    accTitle: Diagrama: Circuit breaker
+    accDescr: Elementos: Fechado, Aberto, taxa de erro acima do limite, SemiAberto, após tempo de espera, chamadas de teste ok, chamada de teste falhou.
     [*] --> Fechado
     Fechado --> Aberto: taxa de erro acima do limite
     Aberto --> SemiAberto: após tempo de espera
@@ -137,5 +141,6 @@ Uma dependência degrada, todos os clientes tentam de novo ao mesmo tempo, a car
 ## Para aprofundar
 
 - Michael Nygard, *Release It!* (2ª ed., 2018).
-- Marc Brooker, *Exponential Backoff and Jitter* (AWS Architecture Blog, 2015).
+- Marc Brooker, [*Exponential Backoff and Jitter*](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/) (AWS Architecture Blog, 2015).
 - Google, *Site Reliability Engineering* (2016), capítulos sobre sobrecarga e falhas em cascata.
+- Chris Richardson, [*Pattern: Circuit Breaker*](https://microservices.io/patterns/reliability/circuit-breaker.html) (microservices.io).

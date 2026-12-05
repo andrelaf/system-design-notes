@@ -20,6 +20,8 @@ Com 30 microsserviços expostos diretamente, cada um precisa validar tokens, apl
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: App mobile, Web, Parceiros, API Gateway auth, limites, roteamento, Pedidos, Catálogo, Pagamentos.
     M["App mobile"] --> GW
     W["Web"] --> GW
     P["Parceiros"] --> GW
@@ -106,5 +108,5 @@ Toda requisição passa por ele. Rode várias instâncias em zonas diferentes, m
 
 ## Para aprofundar
 
-- Chris Richardson, *Pattern: API Gateway / Backends for Frontends* (microservices.io).
+- Chris Richardson, [*Pattern: API Gateway / Backends for Frontends*](https://microservices.io/patterns/apigateway.html) (microservices.io).
 - Sam Newman, *Building Microservices* (2ª ed., 2021), capítulo sobre comunicação na borda.

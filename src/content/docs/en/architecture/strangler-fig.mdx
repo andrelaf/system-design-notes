@@ -22,6 +22,8 @@ The name comes from fig trees that grow around a host tree until they fully repl
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Clients, Facade / router, /orders, New system, everything else, Legacy, Anti-Corruption Layer.
     C["Clients"] --> F["Facade / router"]
     F -->|"/orders"| N["New system"]
     F -->|"everything else"| L["Legacy"]

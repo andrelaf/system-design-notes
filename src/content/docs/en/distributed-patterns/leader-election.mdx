@@ -25,6 +25,8 @@ Many tasks need **a single owner** at a time: a scheduled job, a database primar
 
 ```mermaid
 stateDiagram-v2
+    accTitle: Diagram: Raft on one page
+    accDescr: Elements: Follower, Candidate, timeout without hearing the leader, Leader, majority of votes, another leader with a higher term, discovers a higher term.
     [*] --> Follower
     Follower --> Candidate: timeout without hearing the leader
     Candidate --> Leader: majority of votes

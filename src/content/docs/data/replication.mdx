@@ -25,6 +25,8 @@ Replicação **não** escala escritas em modelos de líder único: todas passam 
 
 ```mermaid
 flowchart TB
+    accTitle: Diagrama: Topologias
+    accDescr: Elementos: Líder único, Escritas, Líder, Seguidor, Multi-líder, Líder região A, Líder região B, Sem líder, Cliente, Nó 1, Nó 2, Nó 3.
     subgraph SL["Líder único"]
         C1["Escritas"] --> L["Líder"]
         L --> F1["Seguidor"]

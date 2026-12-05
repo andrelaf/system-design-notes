@@ -16,6 +16,8 @@ With autoscaling and containers, instances come and go every minute, and address
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Instance A1, registers and renews, Registry, Instance A2, Client, where is A?, call.
     I1["Instance A1"] -- "registers and renews" --> R[("Registry")]
     I2["Instance A2"] -- "registers and renews" --> R
     C["Client"] -- "where is A?" --> R

@@ -20,6 +20,8 @@ Mesmo com réplicas, multi-zona e bulkheads, muitos incidentes graves vêm de al
 
 ```mermaid
 flowchart TB
+    accTitle: Diagrama: Anatomia
+    accDescr: Elementos: Clientes, Roteador de células fino e muito simples, tenants A-F, tenants G-P, tenants Q-Z, Célula 1, API, Banco, Célula 2, Célula 3.
     U["Clientes"] --> R["Roteador de células<br/>fino e muito simples"]
     R -->|"tenants A-F"| C1
     R -->|"tenants G-P"| C2

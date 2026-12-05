@@ -51,6 +51,8 @@ Divida a meta de latência entre as etapas, como num orçamento financeiro:
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Orçamento de latência
+    accDescr: Elementos: Meta: 200 ms no p99, Rede do cliente 80 ms, Borda e gateway 10 ms, Serviço 30 ms, Banco e cache 40 ms, Folga 40 ms.
     U["Meta: 200 ms no p99"] --> N["Rede do cliente<br/>80 ms"]
     U --> G["Borda e gateway<br/>10 ms"]
     U --> S["Serviço<br/>30 ms"]

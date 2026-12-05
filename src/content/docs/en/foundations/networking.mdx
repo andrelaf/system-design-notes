@@ -42,6 +42,8 @@ The TCP/IP model groups these into four layers (application, transport, internet
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagram: Doing the latency math
+    accDescr: Participants: Client, Server. Steps: Client → Server: SYN, Server → Client: SYN-ACK, Client → Server: ACK + ClientHello (TLS 1.3), Server → Client: ServerHello, certificate, Finished, Client → Server: HTTP request, Server → Client: Response.
     participant C as Client
     participant S as Server
     C->>S: SYN

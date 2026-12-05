@@ -25,6 +25,8 @@ Um banco de pedidos cresce 40 GB por mês e recebe 12 mil escritas por segundo n
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Estratégias
+    accDescr: Elementos: Chave: cliente_id, Roteador, hash % 4 = 0, Shard 0, hash % 4 = 1, Shard 1, hash % 4 = 2, Shard 2, hash % 4 = 3, Shard 3.
     K["Chave: cliente_id"] --> R{"Roteador"}
     R -->|"hash % 4 = 0"| S0["Shard 0"]
     R -->|"hash % 4 = 1"| S1["Shard 1"]

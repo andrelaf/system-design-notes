@@ -66,6 +66,8 @@ Com β > 0, a curva atinge um pico e depois **cai**: adicionar nós passa a redu
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Lei Universal de Escalabilidade (USL)
+    accDescr: Elementos: Linear: ideal, Amdahl: achata por contenção, USL: atinge pico e retrocede por coerência.
     A["Linear: ideal"] --- B["Amdahl: achata<br/>por contenção"] --- C["USL: atinge pico<br/>e retrocede por coerência"]
 ```
 
@@ -75,6 +77,8 @@ Proposto por Martin Abbott e Michael Fisher, organiza três eixos independentes 
 
 ```mermaid
 flowchart TB
+    accTitle: Diagrama: Scale Cube
+    accDescr: Elementos: Eixo X: clonar N cópias idênticas atrás de um balanceador, Eixo Y: decompor por função serviços diferentes para responsabilidades diferentes, Eixo Z: particionar por dado cada cópia atende um subconjunto de clientes ou chaves.
     X["Eixo X: clonar<br/>N cópias idênticas atrás de um balanceador"]
     Y["Eixo Y: decompor por função<br/>serviços diferentes para responsabilidades diferentes"]
     Z["Eixo Z: particionar por dado<br/>cada cópia atende um subconjunto de clientes ou chaves"]

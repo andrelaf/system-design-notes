@@ -48,6 +48,8 @@ O termo surgiu como contraponto, quando sistemas na internet passaram a precisar
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: BASE
+    accDescr: Elementos: Escrita no nó 1, Nó 1: v2, replicação assíncrona, Nó 2: v1 → v2, Nó 3: v1 → v2, Leitura no nó 3.
     W["Escrita no nó 1"] --> N1["Nó 1: v2"]
     N1 -. "replicação assíncrona" .-> N2["Nó 2: v1 → v2"]
     N1 -. "replicação assíncrona" .-> N3["Nó 3: v1 → v2"]

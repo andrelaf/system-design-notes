@@ -37,6 +37,8 @@ A central component, the orchestrator, knows the flow and tells each service to 
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagram: Orchestration
+    accDescr: Participants: Orchestrator, Inventory, Payments. Steps: Orchestrator → Inventory: Reserve items, Inventory → Orchestrator: Reserved, Orchestrator → Payments: Charge $320, Payments → Orchestrator: Declined, Orchestrator → Inventory: Release reservation (compensation), Inventory → Orchestrator: Released, Order CANCELLED.
     participant O as Orchestrator
     participant I as Inventory
     participant P as Payments
@@ -55,6 +57,8 @@ There is no center. Each service reacts to events and publishes its own.
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Choreography
+    accDescr: Elements: Orders, OrderCreated, Inventory, ItemsReserved, Payments, PaymentDeclined.
     P1["Orders"] -->|"OrderCreated"| E1["Inventory"]
     E1 -->|"ItemsReserved"| PG["Payments"]
     PG -->|"PaymentDeclined"| E1
@@ -76,6 +80,8 @@ Each step must do two things: **update its database** and **publish a message**.
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Transactional outbox
+    accDescr: Elements: Service, same transaction, Business table + outbox table, Relay: polling or CDC, Message broker.
     S["Service"] -->|"same transaction"| DB[("Business table<br/>+ outbox table")]
     DB --> R["Relay: polling or CDC"]
     R --> B["Message broker"]
@@ -142,3 +148,4 @@ Between step 2 and the compensation, reserved stock shows as unavailable to othe
 - Hector Garcia-Molina and Kenneth Salem, *Sagas* (SIGMOD, 1987).
 - Chris Richardson, *Microservices Patterns* (2018), chapters on sagas and the outbox.
 - Caitie McCaffrey, *Distributed Sagas: A Protocol for Coordinating Microservices* (2017).
+- Chris Richardson, [*Pattern: Saga*](https://microservices.io/patterns/data/saga.html) and [*Transactional outbox*](https://microservices.io/patterns/data/transactional-outbox.html) (microservices.io).

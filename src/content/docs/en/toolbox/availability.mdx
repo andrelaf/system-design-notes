@@ -29,6 +29,8 @@ At 99.99%, a single 10-minute incident blows the month's budget. At that level, 
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Composition
+    accDescr: Elements: In series: all must work, API 99.9%, Database 99.9%, Payments 99.9%, In parallel: one is enough, Replica 99%.
     subgraph S["In series: all must work"]
         direction LR
         A["API 99.9%"] --> B["Database 99.9%"] --> C["Payments 99.9%"]

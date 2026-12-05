@@ -16,6 +16,8 @@ Na comunicação síncrona, quem chama **espera a resposta** para continuar. É 
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagrama: O custo escondido do síncrono
+    accDescr: Participantes: Cliente, Pedidos, Estoque, Pagamentos. Passos: Cliente → Pedidos: POST /pedidos, Pedidos → Estoque: reservar, Estoque → Pedidos: ok (40 ms), Pedidos → Pagamentos: cobrar, Pagamentos → Pedidos: ok (300 ms), Pedidos → Cliente: 201 Created (~360 ms).
     participant C as Cliente
     participant A as Pedidos
     participant B as Estoque
@@ -149,3 +151,4 @@ O cliente envia `POST /pagamentos`, a resposta se perde por timeout e ele tenta 
 - Roy Fielding, *Architectural Styles and the Design of Network-based Software Architectures* (tese, 2000).
 - RFC 9110, *HTTP Semantics*.
 - Documentação oficial do gRPC e especificação do GraphQL.
+- Chris Richardson, [*Pattern: Remote Procedure Invocation*](https://microservices.io/patterns/communication-style/rpi.html) (microservices.io).

@@ -27,6 +27,8 @@ Para quem projeta sistemas, um LLM é uma dependência **lenta, cara, probabilí
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagrama: O fluxo de uma chamada
+    accDescr: Participantes: Aplicação, Modelo. Passos: Aplicação → Modelo: system prompt + histórico + documentos + pergunta, prefill: lê toda a entrada, Modelo → Aplicação: primeiro token (TTFT), Modelo → Aplicação: tokens seguintes em streaming, Modelo → Aplicação: fim (motivo: completo, limite, ferramenta).
     participant A as Aplicação
     participant M as Modelo
     A->>M: system prompt + histórico + documentos + pergunta

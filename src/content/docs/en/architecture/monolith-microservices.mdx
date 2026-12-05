@@ -16,6 +16,8 @@ A **monolith** is deployed as one unit; **microservices** are units deployed and
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: The spectrum
+    accDescr: Elements: Messy monolith, Modular monolith, A few services per domain, Microservices.
     A["Messy<br/>monolith"] --> B["Modular<br/>monolith"] --> C["A few services<br/>per domain"] --> D["Microservices"]
 ```
 
@@ -112,3 +114,4 @@ If several services read and write the same tables, any schema change requires c
 - Eric Evans, *Domain-Driven Design* (2003).
 - Sam Newman, *Building Microservices* (2nd ed., 2021) and *Monolith to Microservices* (2019).
 - Matthew Skelton and Manuel Pais, *Team Topologies* (2019).
+- Chris Richardson, [*Monolithic architecture*](https://microservices.io/patterns/monolithic.html), [*Microservice architecture*](https://microservices.io/patterns/microservices.html) and [*Database per service*](https://microservices.io/patterns/data/database-per-service.html) (microservices.io).

@@ -20,6 +20,8 @@ With 80 services in 4 languages, each team implements retries, timeouts, mTLS an
 
 ```mermaid
 flowchart TB
+    accTitle: Diagram: Architecture
+    accDescr: Elements: Control plane policies, certificates, discovery, Pod A, Service A, Proxy, Pod B, Service B, mTLS, configuration.
     CP["Control plane<br/>policies, certificates, discovery"]
     subgraph PodA["Pod A"]
         A["Service A"] <--> PA["Proxy"]
@@ -98,3 +100,4 @@ If the application tries 3 times and the proxy also tries 3 times, one failure p
 - William Morgan, *What's a service mesh? And why do I need one?* (Buoyant, 2017).
 - Istio documentation, *Ambient mode overview*.
 - Envoy documentation, *What is Envoy*.
+- Chris Richardson, [*Pattern: Service mesh*](https://microservices.io/patterns/deployment/service-mesh.html) (microservices.io).

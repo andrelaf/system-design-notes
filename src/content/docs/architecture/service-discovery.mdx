@@ -16,6 +16,8 @@ Em ambientes com autoescala e contêineres, instâncias nascem e morrem a cada m
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Instância A1, registra e renova, Registro, Instância A2, Cliente, onde está A?, chamada.
     I1["Instância A1"] -- "registra e renova" --> R[("Registro")]
     I2["Instância A2"] -- "registra e renova" --> R
     C["Cliente"] -- "onde está A?" --> R

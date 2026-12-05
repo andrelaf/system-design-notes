@@ -20,6 +20,8 @@ A single general-purpose API serves web and mobile. Mobile needs small responses
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Mobile app, Mobile BFF, Web, Web BFF, Orders, Catalog, Recommendations.
     APP["Mobile app"] --> BM["Mobile BFF"]
     WEB["Web"] --> BW["Web BFF"]
     BM --> S1["Orders"]
@@ -92,5 +94,6 @@ Computing prices, validating stock or applying discount rules inside the BFF lea
 
 ## Further reading
 
-- Sam Newman, *Pattern: Backends For Frontends* (samnewman.io, 2015).
+- Sam Newman, [*Pattern: Backends For Frontends*](https://samnewman.io/patterns/architectural/bff/) (samnewman.io, 2015).
 - Phil Calçado, *The Back-end for Front-end Pattern* (2015).
+- Chris Richardson, [*Pattern: API Composition*](https://microservices.io/patterns/data/api-composition.html) (microservices.io).

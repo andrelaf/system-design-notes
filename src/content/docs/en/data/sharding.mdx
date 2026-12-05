@@ -25,6 +25,8 @@ An orders database grows 40 GB a month and takes 12 thousand writes per second a
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Strategies
+    accDescr: Elements: Key: customer_id, Router, hash % 4 = 0, Shard 0, hash % 4 = 1, Shard 1, hash % 4 = 2, Shard 2, hash % 4 = 3, Shard 3.
     K["Key: customer_id"] --> R{"Router"}
     R -->|"hash % 4 = 0"| S0["Shard 0"]
     R -->|"hash % 4 = 1"| S1["Shard 1"]

@@ -16,6 +16,8 @@ Com **competing consumers**, várias instâncias leem a mesma fila e cada mensag
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Competing consumers
+    accDescr: Elementos: Produtores, Fila, Consumidor 1, Consumidor 2, Consumidor 3.
     P["Produtores"] --> Q[["Fila"]]
     Q --> C1["Consumidor 1"]
     Q --> C2["Consumidor 2"]
@@ -36,6 +38,8 @@ Cuidados:
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagrama: Claim Check
+    accDescr: Participantes: Produtor, Armazenamento de objetos, Fila, Consumidor. Passos: Produtor → Armazenamento de objetos: PUT relatorio-123.parquet (200 MB), Produtor → Fila: { ref: relatorio-123.parquet }, Fila → Consumidor: { ref: ... }, Consumidor → Armazenamento de objetos: GET relatorio-123.parquet.
     participant P as Produtor
     participant S as Armazenamento de objetos
     participant Q as Fila

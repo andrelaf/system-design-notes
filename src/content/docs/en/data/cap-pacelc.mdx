@@ -56,6 +56,8 @@ Why is there a trade-off without failures? To guarantee that a write is visible 
 
 ```mermaid
 flowchart TD
+    accTitle: Diagram: PACELC: what happens on a normal day
+    accDescr: Elements: Is there a network partition right now?, Answer with what I have (favors A), Refuse or wait (favors C), Acknowledge now, replicate later (favors L), Wait for replicas (favors C).
     Q{"Is there a network<br/>partition right now?"}
     Q -- yes --> PA["Answer with what I have<br/>(favors A)"]
     Q -- yes --> PC["Refuse or wait<br/>(favors C)"]

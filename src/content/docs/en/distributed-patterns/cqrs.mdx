@@ -25,6 +25,8 @@ Forcing both into one model produces seven-join queries, ORMs loading huge objec
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Client, command: ConfirmOrder, Command side rules and validation, Write model, events or CDC, Projector, Read model denormalized, query: MyOrders, Query side.
     UI["Client"] -->|"command: ConfirmOrder"| CMD["Command side<br/>rules and validation"]
     CMD --> WDB[("Write model")]
     WDB -->|"events or CDC"| PROJ["Projector"]
@@ -107,4 +109,5 @@ Projections will have bugs. If you cannot drop the read model and rebuild it fro
 
 - Bertrand Meyer, *Object-Oriented Software Construction* (1988), origin of the Command-Query Separation principle.
 - Greg Young, *CQRS Documents* (2010).
-- Martin Fowler, *CQRS* (martinfowler.com, 2011).
+- Martin Fowler, [*CQRS*](https://martinfowler.com/bliki/CQRS.html) (martinfowler.com, 2011).
+- Chris Richardson, [*Pattern: CQRS*](https://microservices.io/patterns/data/cqrs.html) (microservices.io).

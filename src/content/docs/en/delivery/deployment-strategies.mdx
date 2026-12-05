@@ -28,6 +28,8 @@ Most incidents start with a change. Deployment strategies control **how many use
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Canary in practice
+    accDescr: Elements: Deploy v2, 1% of traffic, Metrics ok?, yes, 10%, 50%, 100%, no, Automatic rollback.
     D["Deploy v2"] --> C1["1% of traffic"] --> A1{"Metrics ok?"}
     A1 -->|"yes"| C2["10%"] --> A2{"Metrics ok?"}
     A2 -->|"yes"| C3["50%"] --> C4["100%"]
@@ -43,6 +45,8 @@ flowchart LR
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Blue-green
+    accDescr: Elements: Users, Router, active, Blue: v1, after validation, Green: v2.
     U["Users"] --> R["Router"]
     R -->|"active"| B["Blue: v1"]
     R -. "after validation" .-> G["Green: v2"]

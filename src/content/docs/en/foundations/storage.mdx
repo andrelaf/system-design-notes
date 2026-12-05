@@ -42,6 +42,8 @@ Latency orders of magnitude: HDD 5 to 10 ms (mechanical movement), SATA SSD arou
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Block, file and object
+    accDescr: Elements: Application, SQL, Database, Block, read/write on /mnt, File, PUT/GET over HTTP, Object.
     APP["Application"] -->|"SQL"| DB["Database"] --> BL[("Block")]
     APP -->|"read/write on /mnt"| FS[("File")]
     APP -->|"PUT/GET over HTTP"| OB[("Object")]

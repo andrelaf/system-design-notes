@@ -27,6 +27,8 @@ On a single database, auto-increment works. With several nodes, regions or offli
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Snowflake
+    accDescr: Elements: 1 bit sign, 41 bits milliseconds since an epoch, 10 bits node ID, 12 bits sequence.
     A["1 bit<br/>sign"] --- B["41 bits<br/>milliseconds since an epoch"] --- C["10 bits<br/>node ID"] --- D["12 bits<br/>sequence"]
 ```
 

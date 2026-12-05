@@ -29,6 +29,8 @@ With p = 1% and n = 100, the chance is 1 − 0.99¹⁰⁰ ≈ **63%**: most requ
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagram: Techniques
+    accDescr: Participants: Client, Replica A, Replica B. Steps: Client → Replica A: request, waits for p95 (e.g. 20 ms), Client → Replica B: copy (hedge), Replica B → Client: response in 6 ms, Client → Replica A: cancel.
     participant C as Client
     participant A as Replica A
     participant B as Replica B

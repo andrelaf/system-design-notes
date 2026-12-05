@@ -56,6 +56,8 @@ Por que existe troca sem falha? Porque para garantir que uma escrita é visível
 
 ```mermaid
 flowchart TD
+    accTitle: Diagrama: PACELC: o que acontece no dia a dia
+    accDescr: Elementos: Existe partição de rede agora?, Responder com o que tenho (prioriza A), Recusar ou esperar (prioriza C), Confirmar logo e replicar depois (prioriza L), Esperar as réplicas (prioriza C).
     Q{"Existe partição<br/>de rede agora?"}
     Q -- sim --> PA["Responder com o que tenho<br/>(prioriza A)"]
     Q -- sim --> PC["Recusar ou esperar<br/>(prioriza C)"]

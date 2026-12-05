@@ -37,6 +37,8 @@ Um componente central, o orquestrador, conhece o fluxo e manda cada serviço exe
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagrama: Orquestração
+    accDescr: Participantes: Orquestrador, Estoque, Pagamentos. Passos: Orquestrador → Estoque: Reservar itens, Estoque → Orquestrador: Reservado, Orquestrador → Pagamentos: Cobrar R$ 320, Pagamentos → Orquestrador: Recusado, Orquestrador → Estoque: Liberar reserva (compensação), Estoque → Orquestrador: Liberado, Pedido CANCELADO.
     participant O as Orquestrador
     participant E as Estoque
     participant P as Pagamentos
@@ -55,6 +57,8 @@ Não há centro. Cada serviço reage a eventos e publica os seus.
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Coreografia
+    accDescr: Elementos: Pedidos, PedidoCriado, Estoque, ItensReservados, Pagamentos, PagamentoRecusado.
     P1["Pedidos"] -->|"PedidoCriado"| E1["Estoque"]
     E1 -->|"ItensReservados"| PG["Pagamentos"]
     PG -->|"PagamentoRecusado"| E1
@@ -76,6 +80,8 @@ Cada passo precisa fazer duas coisas: **atualizar seu banco** e **publicar uma m
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Outbox transacional
+    accDescr: Elementos: Serviço, mesma transação, Tabela de negócio + tabela outbox, Relay: polling ou CDC, Broker de mensagens.
     S["Serviço"] -->|"mesma transação"| DB[("Tabela de negócio<br/>+ tabela outbox")]
     DB --> R["Relay: polling ou CDC"]
     R --> B["Broker de mensagens"]
@@ -142,3 +148,4 @@ Entre o passo 2 e a compensação, o estoque reservado aparece como indisponíve
 - Hector Garcia-Molina e Kenneth Salem, *Sagas* (SIGMOD, 1987).
 - Chris Richardson, *Microservices Patterns* (2018), capítulos sobre sagas e outbox.
 - Caitie McCaffrey, *Distributed Sagas: A Protocol for Coordinating Microservices* (2017).
+- Chris Richardson, [*Pattern: Saga*](https://microservices.io/patterns/data/saga.html) e [*Transactional outbox*](https://microservices.io/patterns/data/transactional-outbox.html) (microservices.io).

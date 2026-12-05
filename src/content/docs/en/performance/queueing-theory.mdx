@@ -52,6 +52,8 @@ Going from 80% to 90% utilization **doubles** latency. From 90% to 99%, it multi
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: The curve behind incidents
+    accDescr: Elements: low ρ queue nearly empty, ρ ~ 70-80% noticeable wait, ρ > 90% small variations become huge queues.
     A["low ρ<br/>queue nearly empty"] --> B["ρ ~ 70-80%<br/>noticeable wait"] --> C["ρ > 90%<br/>small variations<br/>become huge queues"]
 ```
 

@@ -25,6 +25,8 @@ Accounting ledgers have worked this way for centuries: nobody erases an entry, y
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Command: Withdraw 70, Account aggregate rebuilds state and checks rules, Event store append-only, events for account 42, new event: WithdrawalMade, Projection: current balance, Projection: statement, Projection: fraud detection.
     C["Command: Withdraw 70"] --> A["Account aggregate<br/>rebuilds state<br/>and checks rules"]
     ES[("Event store<br/>append-only")] -->|"events for account 42"| A
     A -->|"new event: WithdrawalMade"| ES
@@ -115,6 +117,7 @@ Exposing an aggregate's internal events directly to other services couples all o
 
 ## Further reading
 
-- Martin Fowler, *Event Sourcing* (martinfowler.com, 2005).
+- Martin Fowler, [*Event Sourcing*](https://martinfowler.com/eaaDev/EventSourcing.html) (martinfowler.com, 2005).
 - Greg Young, *Versioning in an Event Sourced System* (2017).
 - Vaughn Vernon, *Implementing Domain-Driven Design* (2013).
+- Chris Richardson, [*Pattern: Event sourcing*](https://microservices.io/patterns/data/event-sourcing.html) (microservices.io).

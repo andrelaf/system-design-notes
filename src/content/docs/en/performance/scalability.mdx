@@ -66,6 +66,8 @@ With β > 0, the curve peaks and then **drops**: adding nodes starts to reduce c
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Universal Scalability Law (USL)
+    accDescr: Elements: Linear: ideal, Amdahl: flattens due to contention, USL: peaks and regresses due to coherency.
     A["Linear: ideal"] --- B["Amdahl: flattens<br/>due to contention"] --- C["USL: peaks<br/>and regresses due to coherency"]
 ```
 
@@ -75,6 +77,8 @@ Proposed by Martin Abbott and Michael Fisher, it organizes three independent gro
 
 ```mermaid
 flowchart TB
+    accTitle: Diagram: Scale Cube
+    accDescr: Elements: X axis: clone N identical copies behind a load balancer, Y axis: decompose by function different services for different responsibilities, Z axis: partition by data each copy serves a subset of customers or keys.
     X["X axis: clone<br/>N identical copies behind a load balancer"]
     Y["Y axis: decompose by function<br/>different services for different responsibilities"]
     Z["Z axis: partition by data<br/>each copy serves a subset of customers or keys"]

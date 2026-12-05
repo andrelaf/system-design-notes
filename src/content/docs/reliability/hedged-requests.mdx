@@ -29,6 +29,8 @@ Com p = 1% e n = 100, a chance é 1 − 0,99¹⁰⁰ ≈ **63%**: a maioria das 
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagrama: Técnicas
+    accDescr: Participantes: Cliente, Réplica A, Réplica B. Passos: Cliente → Réplica A: requisição, espera o p95 (ex.: 20 ms), Cliente → Réplica B: cópia (hedge), Réplica B → Cliente: resposta em 6 ms, Cliente → Réplica A: cancela.
     participant C as Cliente
     participant A as Réplica A
     participant B as Réplica B

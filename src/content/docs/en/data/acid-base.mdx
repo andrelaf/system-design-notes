@@ -48,6 +48,8 @@ The term appeared as a counterpoint, when internet systems needed more scale tha
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: BASE
+    accDescr: Elements: Write on node 1, Node 1: v2, async replication, Node 2: v1 → v2, Node 3: v1 → v2, Read on node 3.
     W["Write on node 1"] --> N1["Node 1: v2"]
     N1 -. "async replication" .-> N2["Node 2: v1 → v2"]
     N1 -. "async replication" .-> N3["Node 3: v1 → v2"]

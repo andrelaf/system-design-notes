@@ -28,6 +28,8 @@ Both travel as **messages**. The difference is intent, and it changes coupling: 
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Queues and topics
+    accDescr: Elements: Queue: point to point, Producer, Queue, Worker A, Worker B, Topic: publish/subscribe, Topic, Billing, Email, Analytics.
     subgraph Q["Queue: point to point"]
         P1["Producer"] --> FQ["Queue"] --> W1["Worker A"]
         FQ --> W2["Worker B"]
@@ -125,3 +127,4 @@ A queue that grows without limit hides that consumers cannot keep up. By the tim
 - Gregor Hohpe and Bobby Woolf, *Enterprise Integration Patterns* (2003).
 - RabbitMQ documentation, *Reliability Guide*.
 - Martin Fowler, *What do you mean by "Event-Driven"?* (2017).
+- Chris Richardson, [*Pattern: Messaging*](https://microservices.io/patterns/communication-style/messaging.html) (microservices.io).

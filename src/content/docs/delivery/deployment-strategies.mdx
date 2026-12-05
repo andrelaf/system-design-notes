@@ -28,6 +28,8 @@ A maior parte dos incidentes começa com uma mudança. Estratégias de deploy co
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Canary na prática
+    accDescr: Elementos: Deploy v2, 1% do tráfego, Métricas ok?, sim, 10%, 50%, 100%, não, Rollback automático.
     D["Deploy v2"] --> C1["1% do tráfego"] --> A1{"Métricas ok?"}
     A1 -->|"sim"| C2["10%"] --> A2{"Métricas ok?"}
     A2 -->|"sim"| C3["50%"] --> C4["100%"]
@@ -43,6 +45,8 @@ flowchart LR
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Blue-green
+    accDescr: Elementos: Usuários, Roteador, ativo, Azul: v1, após validação, Verde: v2.
     U["Usuários"] --> R["Roteador"]
     R -->|"ativo"| B["Azul: v1"]
     R -. "após validação" .-> G["Verde: v2"]

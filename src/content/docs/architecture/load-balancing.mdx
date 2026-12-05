@@ -20,6 +20,8 @@ Sem balanceamento, o tráfego vai para um servidor só, que limita a capacidade 
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Clientes, Load balancer TLS, health checks, Instância A, Instância B, fora de rotação, Instância C (falhando).
     C["Clientes"] --> LB["Load balancer<br/>TLS, health checks"]
     LB --> A["Instância A"]
     LB --> B["Instância B"]

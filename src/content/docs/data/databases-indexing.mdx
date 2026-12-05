@@ -35,6 +35,8 @@ Sistemas transacionais e analíticos costumam ser separados, com o dado fluindo 
 
 ```mermaid
 flowchart TB
+    accTitle: Diagrama: Motores de armazenamento
+    accDescr: Elementos: B-tree: atualiza no lugar, Raiz, Nó interno, Folha: página de 8 KB, LSM-tree: acrescenta e compacta, Memtable em memória, flush, SSTable nível 0, compactação, SSTable nível 1.
     subgraph BT["B-tree: atualiza no lugar"]
         R["Raiz"] --> I1["Nó interno"] --> F1["Folha: página de 8 KB"]
     end

@@ -32,6 +32,8 @@ The "system" is any boundary you draw: an endpoint, a connection pool, a Kafka q
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Three ways to use it
+    accDescr: Elements: λ and W known, L = λ × W, How much concurrency must I support?, L and λ known, W = L ÷ λ, How long will an item wait?, L and W known, λ = L ÷ W, What maximum throughput does this limit allow?.
     A["λ and W known"] -->|"L = λ × W"| L["How much concurrency<br/>must I support?"]
     B["L and λ known"] -->|"W = L ÷ λ"| W["How long will an item<br/>wait?"]
     C["L and W known"] -->|"λ = L ÷ W"| R["What maximum throughput<br/>does this limit allow?"]

@@ -40,6 +40,8 @@ Redundancy only works if the copies **do not fail together**: different zones, d
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: RPO and RTO
+    accDescr: Elements: Last backup or replicated point, RPO: data lost, Disaster, RTO: time down, Service restored.
     B["Last backup<br/>or replicated point"] -->|"RPO: data lost"| D["Disaster"]
     D -->|"RTO: time down"| R["Service restored"]
 ```

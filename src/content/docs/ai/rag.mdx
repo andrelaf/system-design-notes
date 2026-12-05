@@ -16,6 +16,8 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 
 ```mermaid
 flowchart LR
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Indexação (offline), Documentos, Divisão em trechos, Embeddings, Índice vetorial + índice textual, Consulta (online), Pergunta, Busca híbrida, Reranking, Prompt com trechos, LLM, Resposta com fontes.
     subgraph IDX["Indexação (offline)"]
         direction LR
         D["Documentos"] --> CH["Divisão em trechos"] --> EM["Embeddings"] --> VS[("Índice vetorial<br/>+ índice textual")]

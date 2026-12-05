@@ -20,6 +20,8 @@ The consumer receives "payment approved", credits the balance and crashes before
 
 ```mermaid
 sequenceDiagram
+    accTitle: Diagram: How it works
+    accDescr: Participants: Broker, Consumer, Database. Steps: Broker → Consumer: message id=42, Consumer → Database: BEGIN, Consumer → Database: INSERT inbox(id=42), fails on duplicate key if 42 was already processed, Consumer → Database: UPDATE balance, Consumer → Database: COMMIT, Consumer → Broker: ack.
     participant B as Broker
     participant C as Consumer
     participant D as Database

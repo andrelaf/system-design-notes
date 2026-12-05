@@ -26,6 +26,8 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 
 ```mermaid
 flowchart TB
+    accTitle: Diagram: Concurrency versus parallelism
+    accDescr: Elements: Concurrency on one core, A, B, C, Parallelism on three cores, Core 1: A, Core 2: B, Core 3: C.
     subgraph CC["Concurrency on one core"]
         direction LR
         A1["A"] --> B1["B"] --> A2["A"] --> C1["C"] --> B2["B"]

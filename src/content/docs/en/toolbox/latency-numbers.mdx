@@ -51,6 +51,8 @@ Split the latency target across stages, like a financial budget:
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: Latency budget
+    accDescr: Elements: Target: 200 ms at p99, Client network 80 ms, Edge and gateway 10 ms, Service 30 ms, Database and cache 40 ms, Headroom 40 ms.
     U["Target: 200 ms at p99"] --> N["Client network<br/>80 ms"]
     U --> G["Edge and gateway<br/>10 ms"]
     U --> S["Service<br/>30 ms"]

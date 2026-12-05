@@ -20,6 +20,8 @@ Without balancing, traffic goes to a single server, which caps capacity and is a
 
 ```mermaid
 flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Clients, Load balancer TLS, health checks, Instance A, Instance B, out of rotation, Instance C (failing).
     C["Clients"] --> LB["Load balancer<br/>TLS, health checks"]
     LB --> A["Instance A"]
     LB --> B["Instance B"]

@@ -22,6 +22,8 @@ The defect was not in reviews. It was in **sharing the same resource** across wo
 
 ```mermaid
 flowchart TB
+    accTitle: Diagram: How it works
+    accDescr: Elements: Requests, Search pool 120 threads, Shipping pool 50 threads, Reviews pool 30 threads, Search service, Shipping service, Reviews service (slow).
     REQ["Requests"] --> P1["Search pool<br/>120 threads"]
     REQ --> P2["Shipping pool<br/>50 threads"]
     REQ --> P3["Reviews pool<br/>30 threads"]
