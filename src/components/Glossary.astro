@@ -17,8 +17,8 @@ interface Props {
 const lang = Astro.locals.starlightRoute?.lang ?? 'pt-BR';
 const en = lang.startsWith('en');
 const s = en
-	? { filter: 'Filter terms', placeholder: 'Type a term, e.g. quorum', empty: 'No term matches this filter.', see: 'Note' }
-	: { filter: 'Filtrar termos', placeholder: 'Digite um termo, ex.: quórum', empty: 'Nenhum termo corresponde ao filtro.', see: 'Nota' };
+	? { letters: 'Jump to letter', filter: 'Filter terms', placeholder: 'Type a term, e.g. quorum', empty: 'No term matches this filter.', see: 'Note' }
+	: { letters: 'Ir para a letra', filter: 'Filtrar termos', placeholder: 'Digite um termo, ex.: quórum', empty: 'Nenhum termo corresponde ao filtro.', see: 'Nota' };
 
 const collator = new Intl.Collator(lang, { sensitivity: 'base' });
 const sorted = [...Astro.props.terms].sort((a, b) => collator.compare(a.term, b.term));
@@ -34,7 +34,7 @@ for (const t of sorted) {
 		<span class="sdn-label">{s.filter}</span>
 		<input type="search" placeholder={s.placeholder} autocomplete="off" />
 	</label>
-	<nav class="sdn-glossary-letters" aria-label={s.filter}>
+	<nav class="sdn-glossary-letters" aria-label={s.letters}>
 		{[...groups.keys()].map((k) => <a href={`#g-${k}`}>{k}</a>)}
 	</nav>
 	{[...groups.entries()].map(([k, items]) => (

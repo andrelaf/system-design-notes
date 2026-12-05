@@ -42,6 +42,8 @@ export default defineConfig({
 	site: SITE,
 	base: BASE,
 	trailingSlash: 'always',
+	// Mermaid's renderers are big but only load on pages that have diagrams.
+	vite: { build: { chunkSizeWarningLimit: 2000 } },
 	integrations: [
 		// Must come before Starlight so diagrams are transformed first.
 		// Colors come from our CSS tokens (see theme.css), so one theme serves light and dark.
@@ -79,6 +81,11 @@ export default defineConfig({
 			],
 			head: [
 				{ tag: 'meta', attrs: { name: 'theme-color', content: '#c2532d' } },
+				{ tag: 'meta', attrs: { property: 'og:image', content: `${SITE}${BASE}/og.png` } },
+				{ tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
+				{ tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
+				{ tag: 'meta', attrs: { property: 'og:image:alt', content: 'System Design Notes' } },
+				{ tag: 'meta', attrs: { name: 'twitter:image', content: `${SITE}${BASE}/og.png` } },
 			],
 			sidebar: [
 				{
