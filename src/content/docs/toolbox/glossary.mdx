@@ -77,5 +77,14 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Prompt injection', def: 'Instruções maliciosas escondidas em conteúdo externo, que tentam fazer o modelo desobedecer às regras da aplicação.', see: 'ai/prompt-patterns' },
     { term: 'RAG', def: 'Geração com recuperação: buscar trechos relevantes de uma base e colocá-los no prompt para o modelo responder com base neles.', see: 'ai/rag' },
     { term: 'Token', def: 'Unidade de texto processada por um LLM; custo, latência e limites de contexto são medidos em tokens.', see: 'ai/llm-fundamentals' },
+    { term: 'OAuth 2.0', def: 'Protocolo de delegação de acesso: um app recebe permissões limitadas (escopos) para agir em nome do usuário, sem conhecer a senha dele.', see: 'security/authn-authz' },
+    { term: 'OpenID Connect (OIDC)', def: 'Camada de autenticação sobre o OAuth 2.0, que emite um id_token dizendo quem é o usuário.', see: 'security/authn-authz' },
+    { term: 'JWT', def: 'Token assinado e autocontido, validado localmente sem consulta central; é assinado, não criptografado.', see: 'security/authn-authz' },
+    { term: 'RBAC e ABAC', def: 'Modelos de autorização por papéis (RBAC) ou por atributos do usuário, do recurso e do contexto (ABAC).', see: 'security/authn-authz' },
+    { term: 'Zero trust', def: 'Modelo de segurança em que nenhuma chamada é confiável pela origem na rede: tudo é autenticado, autorizado e criptografado.', see: 'security/zero-trust' },
+    { term: 'Envelope encryption', def: 'Cifrar os dados com uma chave de dados e cifrar essa chave com uma chave mestra guardada num KMS.', see: 'security/secrets-encryption' },
+    { term: 'Token bucket', def: 'Algoritmo de rate limiting em que fichas são repostas a uma taxa fixa e cada requisição consome uma, permitindo rajadas limitadas.', see: 'security/rate-limiting' },
+    { term: 'Multi-tenancy', def: 'Servir vários clientes (tenants) na mesma plataforma, com isolamento de dados e de desempenho entre eles.', see: 'security/multi-tenancy' },
+    { term: 'Crypto-shredding', def: 'Apagar a chave que cifra os dados de uma pessoa para torná-los ilegíveis em todos os lugares, inclusive backups.', see: 'security/privacy-compliance' },
   ]}
 />

@@ -20,6 +20,7 @@ const TRACKS = [
 	{ dir: 'architecture', pt: 'Arquitetura e borda', en: 'Architecture & edge' },
 	{ dir: 'distributed-patterns', pt: 'Padrões distribuídos', en: 'Distributed patterns' },
 	{ dir: 'reliability', pt: 'Confiabilidade', en: 'Reliability' },
+	{ dir: 'security', pt: 'Segurança', en: 'Security' },
 	{ dir: 'performance', pt: 'Performance e capacidade', en: 'Performance & capacity' },
 	{ dir: 'delivery', pt: 'Entrega', en: 'Delivery' },
 	{ dir: 'craft', pt: 'Engenharia e cultura', en: 'Engineering craft' },

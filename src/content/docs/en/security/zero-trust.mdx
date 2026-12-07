@@ -1,0 +1,102 @@
+---
+title: Zero trust and service identity
+description: Why the internal network is not trustworthy and how each service proves who it is on every call.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The old model trusted everything "inside" the perimeter: once past the firewall, you were in. **Zero trust** starts from the opposite: **no call is trusted because of where it comes from on the network**. Every request, from a user or a service, is authenticated, authorized and encrypted, with the least privilege possible. The foundation is giving each service its own **cryptographic identity** instead of relying on IPs.
+</TLDR>
+
+## Perimeter versus zero trust
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Perimeter versus zero trust
+    accDescr: Elements: Perimeter model, Firewall, Trusted internal network services talk freely, Zero trust, Service A identity A, mTLS + policy: may A call B?, Service B identity B.
+    subgraph P["Perimeter model"]
+        direction LR
+        FW["Firewall"] --> R["Trusted internal network<br/>services talk freely"]
+    end
+    subgraph Z["Zero trust"]
+        direction LR
+        A["Service A<br/>identity A"] -->|"mTLS + policy: may A call B?"| B["Service B<br/>identity B"]
+    end
+```
+
+With a perimeter, an attacker who compromises a single internal server can reach everything else (lateral movement). With zero trust, they only reach what the compromised identity was explicitly allowed to call.
+
+## Principles
+
+- **Verify explicitly**: identity, device posture and context on every access.
+- **Least privilege**: minimal permissions, for a limited time.
+- **Assume breach**: segment, encrypt everything and log everything, as if the attacker were already inside.
+
+## Workload identity
+
+| Mechanism | How it works |
+|---|---|
+| **mTLS with short-lived certificates** | Each service gets a certificate identifying it, renewed automatically every few hours |
+| **SPIFFE / SPIRE** | A standard for workload identities (`spiffe://company/payments`), issued after attesting where the process runs |
+| **Cloud identity** | Roles attached to VMs, functions or pods (IAM roles, workload identity) exchanged for temporary credentials |
+| **Service tokens** | Short JWTs issued to the service and validated by the target |
+
+With identity instead of IPs, policies become readable and stable: "the orders service may call `POST /charges` on the payments service", wherever each one runs.
+
+## For people
+
+- Access internal systems through an **identity-aware proxy** (the BeyondCorp model) instead of a VPN that opens the whole network.
+- Phishing-resistant **MFA** (security keys, passkeys).
+- **Just-in-time access**: admin permission granted for a few hours, with approval and logging.
+
+<Tradeoffs
+  pros={[
+    'Limits lateral movement after a breach.',
+    'Identity-based policies, stable despite dynamic IPs.',
+    'Encryption on all internal traffic.',
+  ]}
+  cons={[
+    'Requires reliable, automated identity and certificate infrastructure.',
+    'More verification points can add latency and failure modes.',
+    'Migrating legacy systems that rely on network trust is laborious.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Environments with many services, cloud and remote work.',
+    'Sensitive or regulated data.',
+    'A service mesh or platform that automates certificate issuance and rotation.',
+  ]}
+  avoid={[
+    'Long-lived certificates managed by hand, which become an operational risk.',
+    'Opening all internal traffic "temporarily" to fix an incident.',
+  ]}
+/>
+
+<Pitfall title="A certificate expiring in production">
+With mTLS everywhere, one expired certificate cuts service-to-service communication at once. Automate renewal, monitor the expiry of every certificate and every certificate authority, and rehearse CA rotation before you need it.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the core idea of zero trust?', a: 'No request is trusted for coming from inside the network: every call is authenticated, authorized and encrypted with least privilege.' },
+    { q: 'Why is service identity better than allowing by IP?', a: 'IPs change and do not say which process is calling. A cryptographic identity is verifiable and enables readable policies between services.' },
+    { q: 'What is lateral movement?', a: 'An attacker who compromises one system using its access to reach other systems on the network.' },
+    { q: 'What is just-in-time access?', a: 'Granting elevated permissions only when needed, for a limited time, with approval and logging.' },
+  ]}
+/>
+
+<Related slugs={['architecture/service-mesh', 'security/authn-authz', 'security/secrets-encryption', 'foundations/networking']} />
+
+## Further reading
+
+- NIST, [*SP 800-207: Zero Trust Architecture*](https://csrc.nist.gov/pubs/sp/800/207/final) (2020).
+- Rory Ward and Betsy Beyer, [*BeyondCorp: A New Approach to Enterprise Security*](https://research.google/pubs/beyondcorp-a-new-approach-to-enterprise-security/) (;login:, 2014).
+- [SPIFFE: Secure Production Identity Framework for Everyone](https://spiffe.io/docs/latest/spiffe-about/overview/).

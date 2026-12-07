@@ -1,0 +1,122 @@
+---
+title: Authentication and authorization
+description: Who you are and what you may do. Sessions, tokens, OAuth 2.0, OpenID Connect and the RBAC, ABAC and ReBAC models.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Authentication** proves who is calling; **authorization** decides what that identity may do. In distributed systems, authentication is usually delegated to an **identity provider** (OIDC) that issues tokens; each service validates the token and enforces authorization **close to the data**. The core decision is between **sessions** (server-side state, easy revocation) and **self-contained tokens** (no central lookup, hard revocation).
+</TLDR>
+
+## Session versus token
+
+| | Session cookie | Self-contained token (JWT) |
+|---|---|---|
+| Where state lives | On the server (session store) | Inside the token, signed |
+| Validation | Store lookup on every request | Local signature check |
+| Revocation | Immediate: delete the session | Hard: valid until it expires |
+| Size | A small identifier | Hundreds of bytes to a few KB |
+| Good for | Web apps with their own back end | APIs and service-to-service calls |
+
+The common middle ground: a **short access token** (5 to 15 minutes) with a long **refresh token**, stored safely and revocable on the server. Revocation then takes at most a few minutes, with no central lookup per request.
+
+## OAuth 2.0 and OpenID Connect
+
+- **OAuth 2.0** is an **access delegation** protocol: an app gets limited permission (scopes) to act on the user's behalf without receiving their password.
+- **OpenID Connect (OIDC)** adds **authentication** on top of OAuth: an `id_token` says who the user is.
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagram: OAuth 2.0 and OpenID Connect
+    accDescr: Participants: User, Application, Identity provider, API. Steps: User → Application: sign in, Application → Identity provider: redirect (authorization code + PKCE), User → Identity provider: login and consent, Identity provider → Application: authorization code, Application → Identity provider: exchange code for tokens, Identity provider → Application: id_token + access_token + refresh_token, Application → API: request with access_token, API → API: validate signature, issuer, audience and expiry.
+    participant U as User
+    participant A as Application
+    participant I as Identity provider
+    participant API as API
+    U->>A: sign in
+    A->>I: redirect (authorization code + PKCE)
+    U->>I: login and consent
+    I-->>A: authorization code
+    A->>I: exchange code for tokens
+    I-->>A: id_token + access_token + refresh_token
+    A->>API: request with access_token
+    API->>API: validate signature, issuer, audience and expiry
+```
+
+Recommended flows today:
+
+| Scenario | Flow |
+|---|---|
+| Web, mobile and SPA | Authorization Code with **PKCE** |
+| Service calling a service | Client Credentials (or workload identity) |
+| Devices without keyboards (TV) | Device Authorization |
+| Avoid | Implicit and Resource Owner Password, considered insecure |
+
+## Authorization models
+
+| Model | Decides by | Example | When |
+|---|---|---|---|
+| **RBAC** | Roles | "Finance can approve refunds" | Organizations with stable roles |
+| **ABAC** | Attributes of user, resource and context | "Approve if amount < the user's limit and during business hours" | Fine-grained, contextual rules |
+| **ReBAC** | Relationships between entities | "Can edit if a member of the folder containing the document" | Google Drive-style sharing |
+
+In larger architectures, the decision moves out of code into a **policy engine** (OPA, Cedar, Zanzibar-style systems): services ask "may I?" and get yes or no, with versioned, auditable policies.
+
+## Where to enforce
+
+- **At the edge (gateway)**: authentication and coarse authorization (valid token, right scope).
+- **In the service**: fine-grained authorization, close to the data ("does this order belong to this customer?").
+- **Propagation**: services pass the user's identity along on internal calls, so each one decides with full context.
+
+<Tradeoffs
+  pros={[
+    'A central identity provider: single sign-on, MFA and password policies in one place.',
+    'Tokens allow local validation without a central bottleneck.',
+    'Policy engines make access rules auditable and testable.',
+  ]}
+  cons={[
+    'Revoking self-contained tokens is slow without extra mechanisms.',
+    'OAuth and OIDC have many details where one mistake opens a hole.',
+    'Distributed fine-grained authorization requires consistency across services.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'OIDC with a managed provider instead of building your own login.',
+    'Short access tokens with revocable refresh tokens.',
+    'Authorization close to the data, on top of the edge check.',
+  ]}
+  avoid={[
+    'Storing sensitive data inside a JWT: it is signed, not encrypted.',
+    'Relying only on the gateway for object-level authorization.',
+  ]}
+/>
+
+<Pitfall title="Broken object-level authorization">
+The `/orders/{id}` route requires login but does not check that the order belongs to the user. Changing the number in the URL reveals other people's orders. It is the most common API flaw (BOLA, first in the OWASP API Top 10). Every read and write by ID must verify ownership of the resource.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between authentication and authorization?', a: 'Authentication verifies the caller\'s identity. Authorization decides what that identity may do.' },
+    { q: 'What is the difference between OAuth 2.0 and OpenID Connect?', a: 'OAuth delegates access to resources through scopes. OIDC adds authentication, with an id_token that identifies the user.' },
+    { q: 'How do you revoke access when using JWTs?', a: 'With short-lived access tokens and refresh tokens revocable on the server; in critical cases, a revocation list checked during validation.' },
+    { q: 'What is PKCE for?', a: 'It prevents an intercepted authorization code from being exchanged for tokens, since the exchange requires a secret generated by the client that started the flow.' },
+  ]}
+/>
+
+<Related slugs={['architecture/api-gateway', 'security/zero-trust', 'security/multi-tenancy', 'security/secrets-encryption']} />
+
+## Further reading
+
+- IETF, [*RFC 6749: The OAuth 2.0 Authorization Framework*](https://www.rfc-editor.org/rfc/rfc6749) and [*OAuth 2.0 Security Best Current Practice (RFC 9700)*](https://www.rfc-editor.org/rfc/rfc9700).
+- OpenID Foundation, [*OpenID Connect Core 1.0*](https://openid.net/specs/openid-connect-core-1_0.html).
+- OWASP, [*API Security Top 10*](https://owasp.org/API-Security/).
+- Ruoming Pang et al., [*Zanzibar: Google's Consistent, Global Authorization System*](https://research.google/pubs/zanzibar-googles-consistent-global-authorization-system/) (USENIX ATC, 2019).

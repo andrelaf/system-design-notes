@@ -1,0 +1,115 @@
+---
+title: Privacy, data protection and auditing
+description: How personal data protection reshapes system design, from collection to deletion, and how to record who did what.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Laws such as Brazil's **LGPD** and Europe's **GDPR** turn privacy into an architecture requirement: knowing **where** personal data lives, collecting **only what is needed**, keeping it **only as long as necessary**, fulfilling access and deletion requests and proving who accessed what. It is far cheaper when designed in from the start (**privacy by design**) than bolted on later.
+</TLDR>
+
+## Principles that become requirements
+
+| Principle | Technical requirement |
+|---|---|
+| **Purpose and minimization** | Collect only the fields needed for a declared purpose |
+| **Limited retention** | Expiry policies per data type, enforced automatically |
+| **Data subject rights** | Export and delete one person's data across all systems |
+| **Security** | Encryption, access control, pseudonymization |
+| **Accountability** | Audit logs and records of processing |
+
+## Data map
+
+You cannot delete what you cannot find. Keep an **inventory**: which personal data each system holds, why, for how long and with whom it is shared. Personal data spreads across databases, caches, logs, queues, backups, data lakes and third-party tools.
+
+## Deletion in distributed systems
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Deletion in distributed systems
+    accDescr: Elements: Deletion request, Privacy orchestrator, Accounts service, Orders service anonymizes, keeps tax data, Data lake, Third parties via API, Confirmations.
+    R["Deletion request"] --> O["Privacy orchestrator"]
+    O --> A["Accounts service"]
+    O --> B["Orders service<br/>anonymizes, keeps tax data"]
+    O --> C["Data lake"]
+    O --> T["Third parties via API"]
+    A --> CF["Confirmations"]
+    B --> CF
+    C --> CF
+    T --> CF
+```
+
+- Publish a deletion event and track confirmation from each system (a saga-like pattern).
+- Some data must be kept by legal obligation (invoices): **anonymize** whatever is not required.
+- **Crypto-shredding**: encrypt each person's data with their own key; deleting the key makes everything else unreadable, including in backups and immutable event logs.
+
+## Protection techniques
+
+| Technique | What it does | Example |
+|---|---|---|
+| **Pseudonymization** | Replaces identifiers with codes reversible with a separate key | Analytics with `user_8f3a` instead of a tax ID |
+| **Anonymization** | Removes the possibility of re-identification | Aggregate statistics by region |
+| **Masking** | Hides part of the value on display | `***.***.123-45` |
+| **Tokenization** | Keeps the real value in an isolated vault | Card number |
+
+## Auditing
+
+Audit logs answer **who did what, when, from where and with what result**, especially for sensitive data and administrative actions.
+
+- **Immutable**: written to append-only storage or with locked retention.
+- **Separate** from application logs, with restricted access.
+- **No sensitive data in clear**: record that a tax ID was viewed, not the tax ID.
+- **Correlatable**: with the request ID and the actor's identity.
+
+<Tradeoffs
+  pros={[
+    'Less stored data means less risk and less cost.',
+    'Data subject rights become an automated process, not manual effort.',
+    'Auditing provides evidence in incidents and inspections.',
+  ]}
+  cons={[
+    'Inventory and deletion orchestration require ongoing discipline.',
+    'Anonymization reduces the analytical value of data.',
+    'Legal retention and the right to erasure sometimes conflict and need legal review.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Privacy by design in every system that handles personal data.',
+    'Crypto-shredding with event sourcing, immutable logs or long backups.',
+    'Pseudonymization in analytics and test environments.',
+  ]}
+  avoid={[
+    'Copying production data to staging without masking.',
+    'Writing personal data to application logs.',
+  ]}
+/>
+
+<Pitfall title="Personal data in logs">
+A debug log that records request bodies spreads names, documents and addresses across observability tools with long retention and broad access. Filter sensitive fields at the source and treat logs as personal data when that cannot be avoided.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is crypto-shredding?', a: 'Encrypting each data subject\'s data with their own key and deleting the key to make it unreadable everywhere, including backups and immutable logs.' },
+    { q: 'What is the difference between pseudonymization and anonymization?', a: 'With pseudonymization, re-identification is possible using information kept separately. With anonymization, it is no longer possible.' },
+    { q: 'Why is a data map a prerequisite for data protection laws?', a: 'You cannot export, correct or delete personal data without knowing which systems, copies and third parties hold it.' },
+    { q: 'What should an audit log record?', a: 'Who acted, what they did, when, from where and the result, without exposing the sensitive data itself.' },
+  ]}
+/>
+
+<Related slugs={['security/secrets-encryption', 'distributed-patterns/event-sourcing', 'distributed-patterns/saga', 'reliability/observability']} />
+
+## Further reading
+
+- Brazil, [*General Data Protection Law (LGPD, Law 13,709/2018)*](https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709.htm), in Portuguese.
+- European Union, [*General Data Protection Regulation (GDPR)*](https://eur-lex.europa.eu/eli/reg/2016/679/oj).
+- Ann Cavoukian, *Privacy by Design: The 7 Foundational Principles* (2009).
+- OWASP, [*Logging Cheat Sheet*](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html).

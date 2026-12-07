@@ -1,0 +1,110 @@
+---
+title: Multi-tenancy and isolation
+description: How to serve many customers on the same platform without one seeing the other's data or consuming their resources.
+level: advanced
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In SaaS, each customer (tenant) shares some of the infrastructure with others. The design decides **how much to share**: fully isolated (**silo**), fully shared (**pool**) or a mix (**bridge**). Isolation has two sides: **data** (one tenant never sees another's) and **performance** (a noisy tenant does not degrade the rest). The tenant identifier must be present across **the entire** stack.
+</TLDR>
+
+## Models
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: Models
+    accDescr: Elements: Silo: a stack per tenant, App A, Database A, App B, Database B, Pool: everything shared, App, Database with tenant_id.
+    subgraph SILO["Silo: a stack per tenant"]
+        direction LR
+        A1["App A"] --> D1[("Database A")]
+        B1["App B"] --> D2[("Database B")]
+    end
+    subgraph POOL["Pool: everything shared"]
+        direction LR
+        AP["App"] --> DP[("Database with tenant_id")]
+    end
+```
+
+| Model | Isolation | Cost per tenant | Operations | Good for |
+|---|---|---|---|---|
+| **Silo** | Maximum | High | Many stacks to update | Large, regulated customers with contractual demands |
+| **Pool** | Logical (code and policy) | Low | A single stack | Many small customers |
+| **Bridge** | Mixed: shared app, database or schema per tenant | Medium | In between | A common middle ground |
+
+It is common to combine them by **plan**: pool for the free tier and silo for enterprise customers, who pay for isolation.
+
+## Data isolation in the pool model
+
+- `tenant_id` in **every** table, index and cache key.
+- **Row-Level Security** in the database: the policy filters by tenant even if a query forgets the `WHERE`.
+- The tenant comes from the **authenticated token**, never from a parameter the client controls.
+- Per-tenant encryption keys when data is sensitive.
+- Automated tests that try to read another tenant's data.
+
+## Performance isolation
+
+| Problem | Technique |
+|---|---|
+| Noisy neighbor | Per-tenant rate limits and quotas |
+| Giant tenant | Partition by tenant; move it to its own cell or silo |
+| Heavy jobs | Per-tenant queues or fair queuing |
+| Failure caused by one tenant | Cells: each serves a subset of tenants |
+
+## Operations
+
+- **Tenant routing**: a directory service says where each tenant lives (which cell, region or database).
+- **Automated onboarding**: creating a tenant should be an API call, not a ticket.
+- **Per-tenant metrics and costs**, to know who consumes what and price correctly.
+- **Data residency**: some customers require their data to stay in a specific country.
+
+<Tradeoffs
+  pros={[
+    'Pool: low cost and a single stack to run.',
+    'Silo: strong isolation, easier customization and compliance.',
+    'Mixed models align infrastructure cost with customer value.',
+  ]}
+  cons={[
+    'Pool: one filter bug can expose data across customers.',
+    'Silo: cost and operational effort grow with the number of tenants.',
+    'Moving a tenant between models requires dedicated tooling.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Pool with Row-Level Security for many small customers.',
+    'A dedicated silo or cell for large or regulated customers.',
+    'Per-tenant quotas from day one.',
+  ]}
+  avoid={[
+    'Relying only on hand-written filters in every query.',
+    'Accepting the tenant as a client-supplied parameter.',
+  ]}
+/>
+
+<Pitfall title="A cache without the tenant in the key">
+A response cached under `report:monthly` instead of `tenant:42:report:monthly` is served to the next customer asking for the same report. Cross-tenant leaks often happen in caches, queues and temporary files, not in the database.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between the silo and pool models?', a: 'In a silo, each tenant has its own stack and data. In a pool, everyone shares the same infrastructure, separated logically by tenant_id.' },
+    { q: 'How do you reduce the risk of cross-tenant leaks in a pool?', a: 'With Row-Level Security in the database, the tenant taken from the authenticated token, the tenant in every cache key and tests that try to read others\' data.' },
+    { q: 'What is the noisy neighbor problem?', a: 'One tenant consuming shared resources to the point of degrading performance for the others.' },
+    { q: 'Why combine models by plan?', a: 'To offer strong isolation to those who pay for it while keeping cost low for most customers.' },
+  ]}
+/>
+
+<Related slugs={['reliability/cell-based-architecture', 'security/rate-limiting', 'security/authn-authz', 'data/sharding']} />
+
+## Further reading
+
+- AWS, [*SaaS Lens: SaaS Architecture Fundamentals*](https://docs.aws.amazon.com/whitepapers/latest/saas-architecture-fundamentals/saas-architecture-fundamentals.html).
+- Microsoft, [*Architect multitenant solutions on Azure*](https://learn.microsoft.com/azure/architecture/guide/multitenant/overview).
+- PostgreSQL, [*Row Security Policies*](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).

@@ -77,5 +77,14 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Prompt injection', def: 'Malicious instructions hidden in external content that try to make the model disobey the rules of the application.', see: 'ai/prompt-patterns' },
     { term: 'RAG', def: 'Retrieval-augmented generation: fetching relevant passages from a knowledge base and putting them in the prompt so the model answers from them.', see: 'ai/rag' },
     { term: 'Token', def: 'The unit of text an LLM processes; cost, latency and context limits are measured in tokens.', see: 'ai/llm-fundamentals' },
+    { term: 'OAuth 2.0', def: 'An access delegation protocol: an app receives limited permissions (scopes) to act on behalf of a user without knowing their password.', see: 'security/authn-authz' },
+    { term: 'OpenID Connect (OIDC)', def: 'An authentication layer on top of OAuth 2.0 that issues an id_token stating who the user is.', see: 'security/authn-authz' },
+    { term: 'JWT', def: 'A signed, self-contained token validated locally without a central lookup; it is signed, not encrypted.', see: 'security/authn-authz' },
+    { term: 'RBAC and ABAC', def: 'Authorization models based on roles (RBAC) or on attributes of the user, resource and context (ABAC).', see: 'security/authn-authz' },
+    { term: 'Zero trust', def: 'A security model where no call is trusted for its network origin: everything is authenticated, authorized and encrypted.', see: 'security/zero-trust' },
+    { term: 'Envelope encryption', def: 'Encrypting data with a data key and encrypting that key with a master key kept in a KMS.', see: 'security/secrets-encryption' },
+    { term: 'Token bucket', def: 'A rate limiting algorithm where tokens refill at a fixed rate and each request spends one, allowing limited bursts.', see: 'security/rate-limiting' },
+    { term: 'Multi-tenancy', def: 'Serving many customers (tenants) on the same platform with data and performance isolation between them.', see: 'security/multi-tenancy' },
+    { term: 'Crypto-shredding', def: 'Deleting the key that encrypts a person’s data to make it unreadable everywhere, including backups.', see: 'security/privacy-compliance' },
   ]}
 />

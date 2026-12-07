@@ -1,0 +1,122 @@
+---
+title: Autenticação e autorização
+description: Quem é você e o que pode fazer. Sessões, tokens, OAuth 2.0, OpenID Connect e os modelos RBAC, ABAC e ReBAC.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Autenticação** prova quem está chamando; **autorização** decide o que essa identidade pode fazer. Em sistemas distribuídos, a autenticação costuma ser delegada a um **provedor de identidade** (OIDC), que emite tokens; cada serviço valida o token e aplica a autorização **perto do dado**. A decisão central é entre **sessões** (estado no servidor, revogação fácil) e **tokens autocontidos** (sem consulta central, revogação difícil).
+</TLDR>
+
+## Sessão versus token
+
+| | Sessão com cookie | Token autocontido (JWT) |
+|---|---|---|
+| Onde fica o estado | No servidor (store de sessões) | Dentro do token, assinado |
+| Validação | Consulta ao store a cada requisição | Verificação local da assinatura |
+| Revogação | Imediata: apaga a sessão | Difícil: vale até expirar |
+| Tamanho | Um identificador pequeno | Centenas de bytes a alguns KB |
+| Bom para | Aplicações web com o próprio back-end | APIs e chamadas entre serviços |
+
+O meio-termo comum: **access token curto** (5 a 15 minutos) com **refresh token** longo, guardado com segurança e revogável no servidor. Assim a revogação leva no máximo alguns minutos sem consulta central a cada requisição.
+
+## OAuth 2.0 e OpenID Connect
+
+- **OAuth 2.0** é um protocolo de **delegação de acesso**: um app obtém permissão limitada (escopos) para agir em nome do usuário, sem receber a senha dele.
+- **OpenID Connect (OIDC)** adiciona **autenticação** sobre o OAuth: um `id_token` diz quem é o usuário.
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagrama: OAuth 2.0 e OpenID Connect
+    accDescr: Participantes: Usuário, Aplicação, Provedor de identidade, API. Passos: Usuário → Aplicação: entrar, Aplicação → Provedor de identidade: redireciona (authorization code + PKCE), Usuário → Provedor de identidade: login e consentimento, Provedor de identidade → Aplicação: código de autorização, Aplicação → Provedor de identidade: troca código por tokens, Provedor de identidade → Aplicação: id_token + access_token + refresh_token, Aplicação → API: requisição com access_token, API → API: valida assinatura, emissor, audiência e validade.
+    participant U as Usuário
+    participant A as Aplicação
+    participant I as Provedor de identidade
+    participant API as API
+    U->>A: entrar
+    A->>I: redireciona (authorization code + PKCE)
+    U->>I: login e consentimento
+    I-->>A: código de autorização
+    A->>I: troca código por tokens
+    I-->>A: id_token + access_token + refresh_token
+    A->>API: requisição com access_token
+    API->>API: valida assinatura, emissor, audiência e validade
+```
+
+Fluxos recomendados hoje:
+
+| Cenário | Fluxo |
+|---|---|
+| Web, mobile e SPA | Authorization Code com **PKCE** |
+| Serviço chamando serviço | Client Credentials (ou identidade de workload) |
+| Dispositivos sem teclado (TV) | Device Authorization |
+| Evitar | Implicit e Resource Owner Password, considerados inseguros |
+
+## Modelos de autorização
+
+| Modelo | Decide por | Exemplo | Quando |
+|---|---|---|---|
+| **RBAC** | Papéis | "Financeiro pode aprovar reembolsos" | Organizações com papéis estáveis |
+| **ABAC** | Atributos do usuário, recurso e contexto | "Aprovar se valor < limite do usuário e horário comercial" | Regras finas e contextuais |
+| **ReBAC** | Relações entre entidades | "Pode editar se for membro da pasta que contém o documento" | Compartilhamento estilo Google Drive |
+
+Em arquiteturas maiores, a decisão sai do código e vai para um **motor de políticas** (OPA, Cedar, sistemas no estilo Zanzibar): os serviços perguntam "pode?" e recebem sim ou não, com políticas versionadas e auditáveis.
+
+## Onde aplicar
+
+- **Na borda (gateway)**: autenticação e autorização grossa (token válido, escopo certo).
+- **No serviço**: autorização fina, perto do dado ("este pedido pertence a este cliente?").
+- **Propagação**: o serviço repassa a identidade do usuário nas chamadas internas, para que cada um decida com o contexto completo.
+
+<Tradeoffs
+  pros={[
+    'Provedor de identidade central: login único, MFA e políticas de senha num só lugar.',
+    'Tokens permitem validação local, sem gargalo central.',
+    'Motores de políticas tornam regras de acesso auditáveis e testáveis.',
+  ]}
+  cons={[
+    'Revogação de tokens autocontidos é lenta sem mecanismos extras.',
+    'OAuth e OIDC têm muitos detalhes em que um erro abre brechas.',
+    'Autorização fina distribuída exige consistência entre serviços.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'OIDC com um provedor gerenciado em vez de implementar login próprio.',
+    'Access tokens curtos com refresh tokens revogáveis.',
+    'Autorização perto do dado, além da checagem na borda.',
+  ]}
+  avoid={[
+    'Guardar dados sensíveis dentro de um JWT: ele é assinado, não criptografado.',
+    'Confiar só no gateway para autorização de objetos específicos.',
+  ]}
+/>
+
+<Pitfall title="Falha de autorização em nível de objeto">
+A rota `/pedidos/{id}` exige login, mas não confere se o pedido pertence ao usuário. Basta trocar o número na URL para ver pedidos de outras pessoas. É a falha mais comum em APIs (BOLA, primeira do OWASP API Top 10). Toda leitura e escrita por ID precisa verificar a posse do recurso.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre autenticação e autorização?', a: 'Autenticação verifica a identidade de quem chama. Autorização decide o que essa identidade pode fazer.' },
+    { q: 'Qual a diferença entre OAuth 2.0 e OpenID Connect?', a: 'OAuth delega acesso a recursos por meio de escopos. OIDC acrescenta autenticação, com um id_token que identifica o usuário.' },
+    { q: 'Como revogar acesso quando se usa JWT?', a: 'Com access tokens de vida curta e refresh tokens revogáveis no servidor; em casos críticos, uma lista de tokens revogados consultada na validação.' },
+    { q: 'Para que serve o PKCE?', a: 'Impede que um código de autorização interceptado seja trocado por tokens, porque a troca exige um segredo gerado pelo cliente que iniciou o fluxo.' },
+  ]}
+/>
+
+<Related slugs={['architecture/api-gateway', 'security/zero-trust', 'security/multi-tenancy', 'security/secrets-encryption']} />
+
+## Para aprofundar
+
+- IETF, [*RFC 6749: The OAuth 2.0 Authorization Framework*](https://www.rfc-editor.org/rfc/rfc6749) e [*OAuth 2.0 Security Best Current Practice (RFC 9700)*](https://www.rfc-editor.org/rfc/rfc9700).
+- OpenID Foundation, [*OpenID Connect Core 1.0*](https://openid.net/specs/openid-connect-core-1_0.html).
+- OWASP, [*API Security Top 10*](https://owasp.org/API-Security/).
+- Ruoming Pang et al., [*Zanzibar: Google's Consistent, Global Authorization System*](https://research.google/pubs/zanzibar-googles-consistent-global-authorization-system/) (USENIX ATC, 2019).

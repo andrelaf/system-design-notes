@@ -1,0 +1,102 @@
+---
+title: Zero trust e identidade de serviços
+description: Por que a rede interna não é confiável e como cada serviço prova quem é em cada chamada.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O modelo antigo confiava em tudo que estava "dentro" do perímetro: passou do firewall, está liberado. **Zero trust** parte do oposto: **nenhuma chamada é confiável pela origem na rede**. Toda requisição, de usuário ou de serviço, é autenticada, autorizada e criptografada, com o menor privilégio possível. A base é dar a cada serviço uma **identidade criptográfica** própria, em vez de depender de IPs.
+</TLDR>
+
+## Perímetro versus zero trust
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Perímetro versus zero trust
+    accDescr: Elementos: Modelo de perímetro, Firewall, Rede interna confiável serviços conversam livremente, Zero trust, Serviço A identidade A, mTLS + política: A pode chamar B?, Serviço B identidade B.
+    subgraph P["Modelo de perímetro"]
+        direction LR
+        FW["Firewall"] --> R["Rede interna confiável<br/>serviços conversam livremente"]
+    end
+    subgraph Z["Zero trust"]
+        direction LR
+        A["Serviço A<br/>identidade A"] -->|"mTLS + política: A pode chamar B?"| B["Serviço B<br/>identidade B"]
+    end
+```
+
+No perímetro, um atacante que compromete um único servidor interno alcança todo o resto (movimento lateral). Em zero trust, ele só alcança o que a identidade comprometida tinha permissão explícita para chamar.
+
+## Princípios
+
+- **Verificar explicitamente**: identidade, estado do dispositivo e contexto em cada acesso.
+- **Menor privilégio**: permissões mínimas, por tempo limitado.
+- **Assumir a violação**: segmentar, criptografar tudo e registrar tudo, como se o atacante já estivesse dentro.
+
+## Identidade de workloads
+
+| Mecanismo | Como funciona |
+|---|---|
+| **mTLS com certificados curtos** | Cada serviço recebe um certificado que identifica quem ele é, renovado automaticamente a cada poucas horas |
+| **SPIFFE / SPIRE** | Padrão para identidades de workload (`spiffe://empresa/pagamentos`), emitidas após atestar onde o processo roda |
+| **Identidade da nuvem** | Papéis atribuídos a VMs, funções ou pods (IAM roles, workload identity) trocados por credenciais temporárias |
+| **Tokens de serviço** | JWTs curtos emitidos para o serviço e validados pelo destino |
+
+Com identidade em vez de IP, políticas ficam legíveis e estáveis: "o serviço de pedidos pode chamar `POST /cobrancas` no serviço de pagamentos", independentemente de onde cada um roda.
+
+## Para pessoas
+
+- Acesso a sistemas internos por um **proxy com identidade** (o modelo BeyondCorp), em vez de VPN que abre a rede inteira.
+- **MFA** resistente a phishing (chaves de segurança, passkeys).
+- **Acesso just-in-time**: permissão administrativa concedida por algumas horas, com aprovação e registro.
+
+<Tradeoffs
+  pros={[
+    'Limita o movimento lateral após uma invasão.',
+    'Políticas baseadas em identidade, estáveis apesar de IPs dinâmicos.',
+    'Criptografia em todo o tráfego interno.',
+  ]}
+  cons={[
+    'Exige infraestrutura de identidade e certificados confiável e automatizada.',
+    'Mais pontos de verificação podem adicionar latência e falhas.',
+    'Migrar sistemas legados que dependem de confiança na rede é trabalhoso.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Ambientes com muitos serviços, nuvem e trabalho remoto.',
+    'Dados sensíveis ou regulados.',
+    'Service mesh ou plataforma que automatiza emissão e rotação de certificados.',
+  ]}
+  avoid={[
+    'Certificados de longa duração gerenciados à mão, que viram risco operacional.',
+    'Liberar o tráfego interno inteiro "temporariamente" para resolver um incidente.',
+  ]}
+/>
+
+<Pitfall title="Certificado que expira em produção">
+Com mTLS em todo lugar, um certificado expirado derruba a comunicação entre serviços de uma vez. Automatize a renovação, monitore a validade de cada certificado e de cada autoridade certificadora, e ensaie a rotação da CA antes de precisar dela.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a ideia central de zero trust?', a: 'Nenhuma requisição é confiável por vir de dentro da rede: toda chamada é autenticada, autorizada e criptografada com o menor privilégio.' },
+    { q: 'Por que identidade de serviço é melhor que liberar por IP?', a: 'IPs mudam e não dizem quem é o processo. Uma identidade criptográfica é verificável e permite políticas legíveis entre serviços.' },
+    { q: 'O que é movimento lateral?', a: 'Um atacante que compromete um sistema usar o acesso dele para alcançar outros sistemas da rede.' },
+    { q: 'O que é acesso just-in-time?', a: 'Conceder permissões elevadas só quando necessário, por tempo limitado, com aprovação e registro.' },
+  ]}
+/>
+
+<Related slugs={['architecture/service-mesh', 'security/authn-authz', 'security/secrets-encryption', 'foundations/networking']} />
+
+## Para aprofundar
+
+- NIST, [*SP 800-207: Zero Trust Architecture*](https://csrc.nist.gov/pubs/sp/800/207/final) (2020).
+- Rory Ward e Betsy Beyer, [*BeyondCorp: A New Approach to Enterprise Security*](https://research.google/pubs/beyondcorp-a-new-approach-to-enterprise-security/) (;login:, 2014).
+- [SPIFFE: Secure Production Identity Framework for Everyone](https://spiffe.io/docs/latest/spiffe-about/overview/).

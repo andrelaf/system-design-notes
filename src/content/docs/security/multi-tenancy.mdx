@@ -1,0 +1,110 @@
+---
+title: Multi-tenancy e isolamento
+description: Como servir muitos clientes na mesma plataforma sem que um veja os dados ou consuma os recursos do outro.
+level: advanced
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Em SaaS, cada cliente (tenant) compartilha parte da infraestrutura com os outros. O desenho decide **quanto compartilhar**: tudo isolado (**silo**), tudo compartilhado (**pool**) ou uma mistura (**bridge**). O isolamento tem duas faces: **de dados** (um tenant nunca vê o do outro) e **de desempenho** (um tenant barulhento não degrada os demais). O identificador do tenant precisa estar presente em **toda** a pilha.
+</TLDR>
+
+## Modelos
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Modelos
+    accDescr: Elementos: Silo: pilha por tenant, App A, Banco A, App B, Banco B, Pool: tudo compartilhado, App, Banco com tenant_id.
+    subgraph SILO["Silo: pilha por tenant"]
+        direction LR
+        A1["App A"] --> D1[("Banco A")]
+        B1["App B"] --> D2[("Banco B")]
+    end
+    subgraph POOL["Pool: tudo compartilhado"]
+        direction LR
+        AP["App"] --> DP[("Banco com tenant_id")]
+    end
+```
+
+| Modelo | Isolamento | Custo por tenant | Operação | Bom para |
+|---|---|---|---|---|
+| **Silo** | Máximo | Alto | Muitas pilhas para atualizar | Clientes grandes, regulados, com exigência contratual |
+| **Pool** | Lógico (por código e política) | Baixo | Uma pilha só | Muitos clientes pequenos |
+| **Bridge** | Misto: app compartilhada, banco ou esquema por tenant | Médio | Intermediária | Meio-termo comum |
+
+É comum combinar por **plano**: pool para o plano gratuito e silo para clientes enterprise, que pagam pelo isolamento.
+
+## Isolamento de dados no modelo pool
+
+- `tenant_id` em **todas** as tabelas, índices e chaves de cache.
+- **Row-Level Security** no banco: a política filtra por tenant mesmo que a consulta esqueça o `WHERE`.
+- O tenant vem do **token autenticado**, nunca de um parâmetro que o cliente controla.
+- Chaves de criptografia por tenant, quando os dados forem sensíveis.
+- Testes automatizados que tentam acessar dados de outro tenant.
+
+## Isolamento de desempenho
+
+| Problema | Técnica |
+|---|---|
+| Vizinho barulhento | Rate limits e quotas por tenant |
+| Tenant gigante | Particionar por tenant; mover para célula ou silo próprio |
+| Jobs pesados | Filas por tenant ou fila justa (fair queuing) |
+| Falha causada por um tenant | Células: cada uma atende um subconjunto de tenants |
+
+## Operação
+
+- **Roteamento por tenant**: um serviço de diretório diz onde cada tenant vive (qual célula, região ou banco).
+- **Onboarding automatizado**: criar um tenant precisa ser uma chamada de API, não um ticket.
+- **Métricas e custos por tenant**, para saber quem consome o quê e precificar corretamente.
+- **Residência de dados**: alguns clientes exigem que os dados fiquem num país específico.
+
+<Tradeoffs
+  pros={[
+    'Pool: custo baixo e operação de uma única pilha.',
+    'Silo: isolamento forte, personalização e conformidade facilitadas.',
+    'Modelos mistos alinham custo de infraestrutura ao valor do cliente.',
+  ]}
+  cons={[
+    'Pool: um bug de filtro pode expor dados entre clientes.',
+    'Silo: custo e esforço de operação crescem com o número de tenants.',
+    'Migrar um tenant entre modelos exige ferramentas próprias.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Pool com Row-Level Security para muitos clientes pequenos.',
+    'Silo ou célula dedicada para clientes grandes ou regulados.',
+    'Quotas por tenant desde o primeiro dia.',
+  ]}
+  avoid={[
+    'Confiar apenas em filtros escritos à mão em cada consulta.',
+    'Aceitar o tenant como parâmetro vindo do cliente.',
+  ]}
+/>
+
+<Pitfall title="Cache sem tenant na chave">
+Uma resposta guardada com a chave `relatorio:mensal` em vez de `tenant:42:relatorio:mensal` é servida ao próximo cliente que pedir o mesmo relatório. Vazamentos entre tenants frequentemente acontecem em caches, filas e arquivos temporários, não no banco.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre os modelos silo e pool?', a: 'No silo, cada tenant tem sua própria pilha e dados. No pool, todos compartilham a mesma infraestrutura, separados logicamente por tenant_id.' },
+    { q: 'Como reduzir o risco de vazamento entre tenants no modelo pool?', a: 'Com Row-Level Security no banco, tenant vindo do token autenticado, tenant em todas as chaves de cache e testes que tentam acessar dados alheios.' },
+    { q: 'O que é o problema do vizinho barulhento?', a: 'Um tenant consumindo recursos compartilhados a ponto de degradar o desempenho dos demais.' },
+    { q: 'Por que combinar modelos por plano?', a: 'Para oferecer isolamento forte a quem paga por ele, mantendo custo baixo para a maioria dos clientes.' },
+  ]}
+/>
+
+<Related slugs={['reliability/cell-based-architecture', 'security/rate-limiting', 'security/authn-authz', 'data/sharding']} />
+
+## Para aprofundar
+
+- AWS, [*SaaS Lens: SaaS Architecture Fundamentals*](https://docs.aws.amazon.com/whitepapers/latest/saas-architecture-fundamentals/saas-architecture-fundamentals.html).
+- Microsoft, [*Architect multitenant solutions on Azure*](https://learn.microsoft.com/azure/architecture/guide/multitenant/overview).
+- PostgreSQL, [*Row Security Policies*](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).

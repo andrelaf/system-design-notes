@@ -1,0 +1,109 @@
+---
+title: Rate limiting and edge protection
+description: Algorithms to cap requests, how to enforce them across many servers, and the layers of defense against abuse and DDoS.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Rate limiting** caps how many requests a client can make in an interval, protecting the system from abuse, buggy clients and spikes. The algorithms differ in how they handle bursts and how much memory they use; the **token bucket** is the most common default. In production, the challenge is **enforcing the limit consistently across many servers** and combining several layers: CDN, WAF, gateway and the service itself.
+</TLDR>
+
+## Algorithms
+
+| Algorithm | How it works | Bursts | Memory | Note |
+|---|---|---|---|---|
+| **Fixed window** | A per-minute counter that resets at the boundary | Allows double at the window edge | Minimal | Simple but imprecise at edges |
+| **Sliding window (log)** | Stores the time of each request | Precise | High | Exact, costly at volume |
+| **Sliding window (counter)** | Combines the current window with the previous one, weighted | Smoothed | Low | A good approximation, widely used |
+| **Token bucket** | Tokens arrive at a fixed rate up to a cap; each request spends one | Allows bursts up to the bucket size | Low | The industry default |
+| **Leaky bucket** | A queue drained at a constant rate | Fully smoothed | Low | Good for protecting fragile targets |
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Algorithms
+    accDescr: Elements: Refill: 10 tokens/s, Bucket: up to 50 tokens, Request, Token available?, yes: spend 1, Process, no, 429 Too Many Requests.
+    T["Refill: 10 tokens/s"] --> B[("Bucket: up to 50 tokens")]
+    R["Request"] --> C{"Token available?"}
+    B --> C
+    C -->|"yes: spend 1"| OK["Process"]
+    C -->|"no"| X["429 Too Many Requests"]
+```
+
+## Across many servers
+
+| Approach | How | Trade-off |
+|---|---|---|
+| **Local limit** | Each instance enforces limit ÷ number of instances | No dependency; imprecise with uneven load |
+| **Central store** | Counters in Redis with atomic operations (Lua scripts) | Precise; adds latency and a dependency |
+| **Hybrid** | Local limits with periodic synchronization | Balance between precision and cost |
+
+If the central store goes down, decide ahead of time: **fail open** (allow, protecting the experience) or **fail closed** (block, protecting the system). For public APIs, failing open with a local safety limit is usually best.
+
+## API good practices
+
+- Respond **429** with a `Retry-After` header.
+- Expose the state: `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`.
+- Limit by **API key, user or tenant**, not just IP (NAT and proxies share IPs).
+- Different limits per plan and per route cost: a heavy search is worth more "tokens" than a simple read.
+
+## Layers of defense
+
+| Layer | Protects against |
+|---|---|
+| **Network and anycast** (provider, CDN) | Volumetric DDoS (layers 3 and 4) |
+| **WAF** | Known attack patterns (injection, XSS), bots, IP reputation |
+| **Gateway** | Per-client abuse, quotas, authentication |
+| **Service** | Protecting its own capacity (load shedding, max concurrency) |
+
+<Tradeoffs
+  pros={[
+    'Protects the system from spikes, abuse and buggy clients.',
+    'Ensures fair use across clients and plans.',
+    'Cuts infrastructure cost spent on unwanted traffic.',
+  ]}
+  cons={[
+    'Poorly tuned limits block legitimate clients.',
+    'Precise distributed limits require a shared store.',
+    'One more rule to explain, document and tune.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Every public or partner API.',
+    'Expensive routes (search, export, login) with their own limits.',
+    'Protecting fragile dependencies, with a leaky bucket in front of them.',
+  ]}
+  avoid={[
+    'Limiting only by IP on authenticated APIs.',
+    'Using rate limiting as a substitute for adequate capacity.',
+  ]}
+/>
+
+<Pitfall title="Immediate retry after a 429">
+Clients that retry as soon as they get a 429 turn the limit into a storm. Document `Retry-After`, ship SDKs with exponential backoff and jitter, and consider penalizing clients that repeatedly ignore the limit.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why is the token bucket so widely used?', a: 'It allows controlled bursts (up to the bucket size) while keeping the average rate, with little memory and a simple implementation.' },
+    { q: 'What is the problem with a fixed window?', a: 'At the window boundary, a client can use the full limit at the end of one minute and again at the start of the next, doubling the rate for a few seconds.' },
+    { q: 'How do you enforce a global limit across instances?', a: 'With counters in a shared store and atomic operations, or with proportional local limits and periodic synchronization.' },
+    { q: 'Why not limit only by IP?', a: 'Many users share IPs behind NAT and proxies, and attackers switch IPs easily. API key, user or tenant are more precise.' },
+  ]}
+/>
+
+<Related slugs={['architecture/api-gateway', 'reliability/resilience-patterns', 'security/multi-tenancy', 'data/caching']} />
+
+## Further reading
+
+- Stripe Engineering, [*Scaling your API with rate limiters*](https://stripe.com/blog/rate-limiters) (2017).
+- Cloudflare, [*How we built rate limiting capable of scaling to millions of domains*](https://blog.cloudflare.com/counting-things-a-lot-of-different-things/) (2017).
+- IETF, [*RateLimit header fields for HTTP*](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/) (draft).
+- Microsoft, [*Rate Limiting pattern*](https://learn.microsoft.com/azure/architecture/patterns/rate-limiting-pattern) (Azure Architecture Center).

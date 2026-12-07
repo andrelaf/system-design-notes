@@ -1,0 +1,109 @@
+---
+title: Rate limiting e proteção de borda
+description: Algoritmos para limitar requisições, como aplicá-los em vários servidores e as camadas de defesa contra abuso e DDoS.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Rate limiting** limita quantas requisições um cliente pode fazer num intervalo, protegendo o sistema de abuso, de clientes com bugs e de picos. Os algoritmos diferem em como tratam rajadas e quanta memória usam; o **token bucket** é o padrão mais comum. Em produção, o desafio é **aplicar o limite de forma consistente em muitos servidores** e combinar várias camadas: CDN, WAF, gateway e o próprio serviço.
+</TLDR>
+
+## Algoritmos
+
+| Algoritmo | Como funciona | Rajadas | Memória | Observação |
+|---|---|---|---|---|
+| **Janela fixa** | Contador por minuto que zera na virada | Permite o dobro na virada da janela | Mínima | Simples, mas impreciso nas bordas |
+| **Janela deslizante (log)** | Guarda o horário de cada requisição | Precisa | Alta | Exato, caro em volume |
+| **Janela deslizante (contador)** | Combina a janela atual com a anterior, ponderada | Suavizada | Baixa | Boa aproximação, muito usada |
+| **Token bucket** | Fichas entram a uma taxa fixa até um máximo; cada requisição gasta uma | Permite rajadas até o tamanho do balde | Baixa | Padrão de mercado |
+| **Leaky bucket** | Fila que escoa a uma taxa constante | Suaviza totalmente | Baixa | Bom para proteger destinos frágeis |
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Algoritmos
+    accDescr: Elementos: Reposição: 10 fichas/s, Balde: até 50 fichas, Requisição, Há ficha?, sim: consome 1, Processa, não, 429 Too Many Requests.
+    T["Reposição: 10 fichas/s"] --> B[("Balde: até 50 fichas")]
+    R["Requisição"] --> C{"Há ficha?"}
+    B --> C
+    C -->|"sim: consome 1"| OK["Processa"]
+    C -->|"não"| X["429 Too Many Requests"]
+```
+
+## Em vários servidores
+
+| Abordagem | Como | Trade-off |
+|---|---|---|
+| **Limite local** | Cada instância aplica limite ÷ número de instâncias | Sem dependência; impreciso quando a carga é desigual |
+| **Store central** | Contadores no Redis com operações atômicas (scripts Lua) | Preciso; adiciona latência e uma dependência |
+| **Híbrido** | Limite local com sincronização periódica | Equilíbrio entre precisão e custo |
+
+Se o store central cair, decida antes: **falhar aberto** (libera, protege a experiência) ou **falhar fechado** (bloqueia, protege o sistema). Para APIs públicas, aberto com limite local de segurança costuma ser o melhor.
+
+## Boas práticas de API
+
+- Responda **429** com o cabeçalho `Retry-After`.
+- Informe o estado: `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`.
+- Limite por **chave de API, usuário ou tenant**, não só por IP (NAT e proxies compartilham IPs).
+- Limites diferentes por plano e por custo da rota: uma busca pesada vale mais "fichas" que uma leitura simples.
+
+## Camadas de defesa
+
+| Camada | Protege contra |
+|---|---|
+| **Rede e anycast** (provedor, CDN) | DDoS volumétrico (camadas 3 e 4) |
+| **WAF** | Padrões de ataque conhecidos (injeção, XSS), bots, reputação de IP |
+| **Gateway** | Abuso por cliente, quotas, autenticação |
+| **Serviço** | Proteção da própria capacidade (load shedding, concorrência máxima) |
+
+<Tradeoffs
+  pros={[
+    'Protege o sistema de picos, abusos e clientes com bugs.',
+    'Garante uso justo entre clientes e planos.',
+    'Reduz custo de infraestrutura gasto com tráfego indesejado.',
+  ]}
+  cons={[
+    'Limites mal calibrados bloqueiam clientes legítimos.',
+    'Limites distribuídos precisos exigem um store compartilhado.',
+    'Mais uma regra para explicar, documentar e ajustar.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Toda API pública ou de parceiros.',
+    'Rotas caras (busca, exportação, login) com limites próprios.',
+    'Proteção de dependências frágeis, com leaky bucket na frente delas.',
+  ]}
+  avoid={[
+    'Limitar só por IP em APIs autenticadas.',
+    'Usar rate limiting como substituto de capacidade adequada.',
+  ]}
+/>
+
+<Pitfall title="Retry imediato após o 429">
+Clientes que repetem a chamada assim que recebem 429 transformam o limite em tempestade. Documente o `Retry-After`, ofereça SDKs com backoff exponencial e jitter, e considere penalizar quem ignora o limite repetidamente.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que o token bucket é tão usado?', a: 'Porque permite rajadas controladas (até o tamanho do balde) mantendo a taxa média, com pouca memória e implementação simples.' },
+    { q: 'Qual o problema da janela fixa?', a: 'Na virada da janela, um cliente pode fazer o limite no fim de um minuto e de novo no início do seguinte, dobrando a taxa por alguns segundos.' },
+    { q: 'Como aplicar um limite global em várias instâncias?', a: 'Com contadores num store compartilhado e operações atômicas, ou com limites locais proporcionais e sincronização periódica.' },
+    { q: 'Por que não limitar só por IP?', a: 'Porque muitos usuários compartilham IP atrás de NAT e proxies, e atacantes trocam de IP com facilidade. Chave de API, usuário ou tenant são mais precisos.' },
+  ]}
+/>
+
+<Related slugs={['architecture/api-gateway', 'reliability/resilience-patterns', 'security/multi-tenancy', 'data/caching']} />
+
+## Para aprofundar
+
+- Stripe Engineering, [*Scaling your API with rate limiters*](https://stripe.com/blog/rate-limiters) (2017).
+- Cloudflare, [*How we built rate limiting capable of scaling to millions of domains*](https://blog.cloudflare.com/counting-things-a-lot-of-different-things/) (2017).
+- IETF, [*RateLimit header fields for HTTP*](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/) (draft).
+- Microsoft, [*Rate Limiting pattern*](https://learn.microsoft.com/azure/architecture/patterns/rate-limiting-pattern) (Azure Architecture Center).
