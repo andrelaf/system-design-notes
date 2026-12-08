@@ -1,0 +1,141 @@
+---
+title: Projetando um sistema de pagamentos
+description: Estudo de caso de pagamentos online com idempotência, máquina de estados, ledger de partidas dobradas e conciliação.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Em pagamentos, o volume costuma ser modesto e a **correção** é tudo: cobrar duas vezes ou perder um registro é inaceitável. O desenho gira em torno de quatro ideias: **idempotência** em toda chamada, uma **máquina de estados** explícita para cada pagamento, um **ledger imutável de partidas dobradas** como fonte da verdade financeira e **conciliação** diária com o que o provedor externo diz que aconteceu.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Cobrar o comprador por um provedor de pagamentos (PSP) com cartão ou Pix.
+- Repassar valores aos vendedores, descontando taxas.
+- Estornos totais e parciais.
+- Histórico e saldos consultáveis.
+
+**Não funcionais**
+- **Nunca** cobrar duas vezes nem perder um pagamento confirmado.
+- Auditável: cada centavo rastreável até sua origem.
+- Disponibilidade alta, mas consistência acima de tudo.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Pagamentos por dia | dado do problema | 10 milhões |
+| Média | 10.000.000 ÷ 86.400 | ~116/s |
+| Pico (10×, datas promocionais) | 116 × 10 | ~1.200/s |
+| Lançamentos no ledger | ~2 a 4 por pagamento | ~30 milhões por dia |
+| Armazenamento por ano | 30 milhões × 200 bytes × 365 | ~2,2 TB |
+
+Um banco relacional bem configurado atende esse volume. O que define o desenho são as garantias, não o throughput.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Checkout, Idempotency-Key, Serviço de pagamentos, Pagamentos máquina de estados, Provedor de pagamentos, webhook, outbox, Serviço de ledger, Ledger partidas dobradas, Conciliação diária, Relatórios do PSP, Repasses a vendedores.
+    C["Checkout"] -->|"Idempotency-Key"| PS["Serviço de pagamentos"]
+    PS --> DB[("Pagamentos<br/>máquina de estados")]
+    PS --> PSP["Provedor de pagamentos"]
+    PSP -.->|"webhook"| PS
+    PS -->|"outbox"| L["Serviço de ledger"]
+    L --> LDB[("Ledger<br/>partidas dobradas")]
+    R["Conciliação diária"] --> LDB
+    R --> REP["Relatórios do PSP"]
+    L --> W["Repasses a vendedores"]
+```
+
+## Aprofundamentos
+
+### Idempotência
+
+O cliente gera uma **chave de idempotência** por intenção de pagamento e a envia em todas as tentativas. O serviço grava a chave junto com o pagamento numa transação; uma repetição devolve o resultado original em vez de cobrar de novo. A mesma chave (ou uma derivada) é repassada ao PSP, que também deduplica.
+
+### Máquina de estados
+
+```mermaid
+stateDiagram-v2
+    accTitle: Diagrama: Máquina de estados
+    accDescr: Elementos: Criado, Autorizando, Autorizado, Recusado, Desconhecido, timeout, consulta ao PSP, Capturado, Estornado.
+    [*] --> Criado
+    Criado --> Autorizando
+    Autorizando --> Autorizado
+    Autorizando --> Recusado
+    Autorizando --> Desconhecido: timeout
+    Desconhecido --> Autorizado: consulta ao PSP
+    Desconhecido --> Recusado: consulta ao PSP
+    Autorizado --> Capturado
+    Capturado --> Estornado
+    Recusado --> [*]
+    Estornado --> [*]
+```
+
+O estado **desconhecido** é o mais importante: quando a chamada ao PSP expira, não se sabe se a cobrança aconteceu. Nunca trate timeout como falha. Consulte o PSP pela chave de idempotência, ou aguarde o webhook, antes de decidir.
+
+### Ledger de partidas dobradas
+
+Cada movimento gera lançamentos que **somam zero**: todo débito numa conta tem um crédito correspondente em outra.
+
+| Conta | Débito | Crédito |
+|---|---|---|
+| A receber do PSP | 100,00 | |
+| Saldo do vendedor | | 95,00 |
+| Receita de taxas | | 5,00 |
+
+- Lançamentos são **imutáveis**: correções são novos lançamentos de estorno, nunca `UPDATE`.
+- Saldos são derivados da soma dos lançamentos (com snapshots para desempenho).
+- Se a soma de todos os lançamentos não for zero, há um bug, e ele é detectável.
+
+### Consistência entre serviços
+
+O serviço de pagamentos grava o novo estado e um evento numa **outbox** na mesma transação; o ledger consome o evento de forma idempotente. Fluxos que envolvem vários passos (cobrar, reservar estoque, repassar) usam uma **saga** com compensações, como o estorno.
+
+### Conciliação
+
+Todo dia, o sistema compara os próprios registros com o relatório do PSP e do banco. Divergências (pagamento confirmado no PSP e ausente no ledger, valores diferentes) entram numa fila de investigação. A conciliação é a rede de segurança final para tudo o que escapou das outras garantias.
+
+<Tradeoffs
+  pros={[
+    'Idempotência e estado desconhecido eliminam cobranças duplicadas por retentativa.',
+    'Ledger imutável dá auditoria completa e detecção de inconsistências.',
+    'Conciliação captura erros de qualquer camada, inclusive do provedor.',
+  ]}
+  cons={[
+    'Mais estados, tabelas e processos do que um CRUD de pagamentos.',
+    'Consistência entre serviços é eventual e exige monitoramento.',
+    'Conciliação demanda operação humana para tratar divergências.',
+  ]}
+/>
+
+<Pitfall title="Timeout tratado como recusa">
+O PSP demora, a chamada expira, o sistema marca o pagamento como recusado e o cliente tenta de novo com outra chave. Resultado: duas cobranças. Timeout significa "não sei", e o caminho certo é consultar o resultado antes de qualquer nova tentativa.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Para que serve a chave de idempotência num pagamento?', a: 'Para que repetições da mesma intenção de pagamento retornem o resultado original em vez de gerar uma nova cobrança.' },
+    { q: 'Como tratar um timeout na chamada ao provedor?', a: 'Como estado desconhecido: consultar o provedor ou aguardar o webhook antes de decidir, nunca assumir falha.' },
+    { q: 'O que é um ledger de partidas dobradas?', a: 'Um registro imutável em que cada movimento gera débitos e créditos que somam zero, permitindo auditoria e detecção de erros.' },
+    { q: 'Por que conciliar com o provedor todos os dias?', a: 'Para detectar divergências que escaparam das outras garantias, como pagamentos confirmados no provedor e ausentes no sistema.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/saga', 'distributed-patterns/idempotent-consumer', 'distributed-patterns/event-sourcing', 'data/acid-base']} />
+
+## Para aprofundar
+
+- Stripe Engineering, [*Designing robust and predictable APIs with idempotency*](https://stripe.com/blog/idempotency) (2017).
+- Airbnb Engineering, [*Avoiding double payments in a distributed payments system*](https://medium.com/airbnb-engineering/avoiding-double-payments-in-a-distributed-payments-system-2981f6b070bb) (2019).
+- Square, [*Books: an immutable double-entry accounting database service*](https://developer.squareup.com/blog/books-an-immutable-double-entry-accounting-database-service/) (2019).
+- Modern Treasury, [*Accounting for developers*](https://www.moderntreasury.com/journal/accounting-for-developers-part-i).

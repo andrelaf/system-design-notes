@@ -1,0 +1,128 @@
+---
+title: Designing a notification system
+description: A case study of a platform that sends push, email and SMS to millions of users, with preferences, priorities and delivery tracking.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A notification platform receives requests from many internal services ("order shipped", "password changed", "sale") and delivers them via **push, email and SMS**, respecting user **preferences**, **priorities** and the limits of **external providers**. The heart of the design is an **asynchronous pipeline** with queues split by channel and priority, **deduplication** and **state tracking** for every message.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Send via push (iOS and Android), email and SMS.
+- Respect preferences (accepted channels, quiet hours, unsubscribe).
+- Templates with languages and variables.
+- Transactional (urgent) and marketing (bulk) notifications.
+- Query the delivery status of each notification.
+
+**Non-functional**
+- Transactional messages delivered in seconds; marketing can take minutes or hours.
+- No duplicate notifications for the user.
+- A marketing campaign must never delay a login code.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Notifications per day | 20 million users × 10 | 200 million |
+| Average | 200,000,000 ÷ 86,400 | ~2,300/s |
+| Campaign peak | 20 million in 10 minutes | ~33,000/s |
+| Status records | 200 million × ~300 bytes | ~60 GB per day |
+
+The campaign peak is over 10 times the average: the system must **absorb bursts in queues**, not size everything for the peak.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Architecture
+    accDescr: Elements: Internal services, Notification API, Validation, preferences and deduplication, Transactional queue, Marketing queue, Push workers, Email workers, SMS workers, APNs / FCM, Email provider, SMS provider, Delivery status.
+    S["Internal services"] --> API["Notification API"]
+    API --> V["Validation, preferences<br/>and deduplication"]
+    V --> QT[["Transactional queue"]]
+    V --> QM[["Marketing queue"]]
+    QT --> WP["Push workers"]
+    QT --> WE["Email workers"]
+    QM --> WP
+    QM --> WE
+    QT --> WS["SMS workers"]
+    WP --> P1["APNs / FCM"]
+    WE --> P2["Email provider"]
+    WS --> P3["SMS provider"]
+    WP --> ST[("Delivery status")]
+    WE --> ST
+    WS --> ST
+```
+
+1. The **API** receives the request with an idempotency key, the recipient, the type and the variables.
+2. The **validation** step checks preferences, renders the template and drops what the user does not accept.
+3. Messages go to **queues split by priority**, consumed by **per-channel workers**.
+4. Each worker calls the external provider, records the result and handles delivery callbacks (provider webhooks).
+
+## Deep dives
+
+### Priority and isolation
+
+**Separate** queues and workers for transactional and marketing traffic ensure 20 million promotional emails never sit in front of a verification code. Marketing workers also have their own **throughput cap**, so they do not exhaust provider quotas.
+
+### Deduplication
+
+- The calling service sends an **idempotency key** (for example, `order-123:shipped`).
+- The API stores the key with an expiry; repeated requests return the original result.
+- Workers are idempotent too: a resend after failure checks the status before calling the provider.
+
+### External providers
+
+- **Retries with backoff and jitter** for transient failures; permanent errors (invalid push token, nonexistent email) get their own handling, such as removing the token.
+- A **circuit breaker** per provider and, for SMS and email, a **secondary provider** for failover.
+- **Provider rate limits** honored via a token bucket in the workers.
+
+### Preferences and quiet hours
+
+Preferences live in a fast-read store, cached. Non-urgent notifications falling in quiet hours are **scheduled** for when they end, in the user's time zone.
+
+### Tracking
+
+Each notification has a state lifecycle: `created → queued → sent → delivered / failed / opened`. A time-series or columnar store holds the events, feeding per-message status and per-campaign metrics.
+
+<Tradeoffs
+  pros={[
+    'Queues absorb campaign peaks without oversizing workers.',
+    'Priority isolation protects critical messages.',
+    'Per-channel workers scale and fail independently.',
+  ]}
+  cons={[
+    'Asynchronous delivery needs state tracking to answer "did it arrive?".',
+    'Deduplication and idempotency add stores and complexity.',
+    'Dependence on external providers with their own limits and failures.',
+  ]}
+/>
+
+<Pitfall title="Dead push tokens">
+Users uninstall apps and the tokens stay in the database. Without removing tokens the provider flags as invalid, every campaign wastes time and quota on destinations that do not exist, and some providers start throttling senders who keep trying.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why separate transactional and marketing queues?', a: 'So large campaigns never delay urgent messages such as login codes.' },
+    { q: 'How do you avoid duplicate notifications?', a: 'An idempotency key at the API and workers that check status before resending.' },
+    { q: 'What do you do with permanent provider errors?', a: 'Do not retry: fix the cause, such as removing invalid tokens or flagging the email as nonexistent.' },
+    { q: 'How do you handle quiet hours?', a: 'Schedule non-urgent notifications for the end of the period, in the user\'s time zone.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'communication/messaging-patterns', 'distributed-patterns/idempotent-consumer', 'reliability/resilience-patterns']} />
+
+## Further reading
+
+- Google, [*Firebase Cloud Messaging*](https://firebase.google.com/docs/cloud-messaging).
+- Apple, [*User Notifications*](https://developer.apple.com/documentation/usernotifications).
+- Microsoft, [*Priority Queue pattern*](https://learn.microsoft.com/azure/architecture/patterns/priority-queue) (Azure Architecture Center).

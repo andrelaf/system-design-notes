@@ -1,0 +1,122 @@
+---
+title: Projetando um rate limiter distribuído
+description: Estudo de caso completo de um serviço de limites de requisição para uma API pública, dos requisitos à operação em várias regiões.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O problema: limitar requisições de milhões de clientes de uma API pública, com regras por plano e por rota, **sem virar o gargalo** do caminho crítico. A solução típica combina **regras declarativas**, **contadores num Redis particionado** atualizados com scripts atômicos, uma **checagem local** como primeira barreira e uma decisão explícita sobre o que fazer quando o store falha. Os algoritmos em si estão em [Rate limiting e proteção de borda](../../security/rate-limiting/); aqui o foco é o sistema em volta deles.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Limitar por chave de API, por usuário e por IP (para tráfego anônimo).
+- Regras por plano e por rota: `free: 100/min`, `pro: 2.000/min`, `POST /exports: 10/hora`.
+- Responder `429` com `Retry-After` e cabeçalhos de quota.
+- Alterar regras sem novo deploy.
+
+**Não funcionais**
+- Latência adicionada menor que **2 ms** no p99.
+- Disponibilidade maior que a da própria API: o limitador nunca pode derrubá-la.
+- Precisão "boa o suficiente": tolera-se ultrapassar o limite em poucos por cento.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Requisições por dia | dado do problema | 1 bilhão |
+| Média | 1.000.000.000 ÷ 86.400 | ~11.600/s |
+| Pico (3×) | 11.600 × 3 | ~35.000/s |
+| Chaves ativas | 50 milhões de clientes × 2 regras | 100 milhões de contadores |
+| Memória | 100 milhões × ~100 bytes | ~10 GB, cabe num cluster Redis pequeno |
+
+A carga em operações por segundo é modesta para Redis; o desafio está na **latência** e na **disponibilidade**, não no volume.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Cliente, API Gateway com módulo de limite, 1. checagem local, Cache local de decisões, 2. incrementa e consulta, Redis particionado por chave, Serviço de regras, publica regras, permitido, Serviços da API, métricas de bloqueio, Observabilidade.
+    C["Cliente"] --> G["API Gateway<br/>com módulo de limite"]
+    G -->|"1. checagem local"| L["Cache local de decisões"]
+    G -->|"2. incrementa e consulta"| R[("Redis particionado<br/>por chave")]
+    CFG["Serviço de regras"] -->|"publica regras"| G
+    G -->|"permitido"| API["Serviços da API"]
+    G -.->|"métricas de bloqueio"| M["Observabilidade"]
+```
+
+1. O **gateway** identifica o cliente (chave de API ou token) e descobre quais regras se aplicam.
+2. Consulta o **Redis**, onde um script Lua aplica o algoritmo e devolve "permitido" ou "bloqueado" em uma única ida e volta.
+3. Regras ficam num **serviço de configuração**, distribuídas para os gateways por push e mantidas em memória.
+
+## Aprofundamentos
+
+### Atomicidade no Redis
+
+Ler o contador, decidir e incrementar em três comandos separados cria uma condição de corrida: duas requisições simultâneas leem o mesmo valor e ambas passam. Um **script Lua** executa tudo atomicamente no servidor. Para o token bucket, o script guarda duas informações por chave (fichas restantes e horário da última reposição) e usa expiração automática para limpar chaves inativas.
+
+### Particionamento
+
+Contadores são independentes entre si, então particionar por **hash da chave do cliente** distribui a carga sem coordenação. Clientes gigantes podem concentrar tráfego num só nó: para eles, divida o limite em sub-chaves (`cliente:42:shard:0..7`) e some as frações.
+
+### Reduzindo a latência
+
+- **Pipeline** com o Redis e conexões persistentes.
+- **Cache local de bloqueio**: se um cliente foi bloqueado até o próximo segundo, o gateway nega localmente sem consultar o Redis.
+- **Lotes locais**: em limites altos, cada gateway reserva lotes de fichas (por exemplo, 100 de cada vez) e consome localmente, trocando precisão por menos idas ao Redis.
+
+### Quando o Redis falha
+
+| Opção | Efeito | Quando |
+|---|---|---|
+| **Falhar aberto** | Libera tudo | API pública em que a experiência importa mais |
+| **Falhar fechado** | Bloqueia tudo | Rotas caras ou sensíveis a abuso (login, envio de SMS) |
+| **Limite local de emergência** | Cada gateway aplica limite ÷ número de instâncias | Meio-termo recomendado |
+
+Proteja a chamada ao Redis com **timeout curto** (poucos milissegundos) e **circuit breaker**, para que lentidão no store não vire lentidão na API.
+
+### Várias regiões
+
+Contadores globais exigem sincronização entre regiões, com latência alta. A abordagem comum é **contar por região** e dividir o limite, ou sincronizar assincronamente e aceitar uma pequena ultrapassagem.
+
+<Tradeoffs
+  pros={[
+    'Store central dá limites precisos entre muitas instâncias.',
+    'Regras declarativas permitem ajustar planos sem deploy.',
+    'Cache local e lotes mantêm a latência baixa.',
+  ]}
+  cons={[
+    'Redis vira dependência do caminho crítico e precisa de alta disponibilidade.',
+    'Limites globais multi-região são imprecisos ou caros.',
+    'Otimizações locais trocam precisão por desempenho.',
+  ]}
+/>
+
+<Pitfall title="Limitador mais frágil que a API">
+Um limitador sem timeout e sem plano de falha transforma uma instabilidade do Redis em queda total da API. Teste o comportamento com o store fora do ar antes de colocar em produção.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que usar um script Lua no Redis?', a: 'Para ler, decidir e atualizar o contador numa só operação atômica, evitando que requisições simultâneas passem com o mesmo valor lido.' },
+    { q: 'Como evitar que o limitador vire gargalo de latência?', a: 'Com conexões persistentes, timeout curto, cache local de bloqueios e reserva de lotes de fichas em cada gateway.' },
+    { q: 'O que fazer quando o store de contadores falha?', a: 'Decidir antes por rota: falhar aberto, fechado ou aplicar um limite local de emergência, com circuit breaker na chamada.' },
+    { q: 'Como lidar com um cliente que concentra tráfego num nó?', a: 'Dividindo o limite dele em várias sub-chaves espalhadas pelo cluster e somando as frações.' },
+  ]}
+/>
+
+<Related slugs={['security/rate-limiting', 'architecture/api-gateway', 'data/caching', 'reliability/resilience-patterns']} />
+
+## Para aprofundar
+
+- Stripe Engineering, [*Scaling your API with rate limiters*](https://stripe.com/blog/rate-limiters) (2017).
+- Envoy Proxy, [*Global rate limiting*](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/other_features/global_rate_limiting).
+- Redis, [*Scripting with Lua*](https://redis.io/docs/latest/develop/programmability/eval-intro/).

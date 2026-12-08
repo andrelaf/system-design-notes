@@ -1,0 +1,122 @@
+---
+title: Projetando um chat em tempo real
+description: Estudo de caso de mensagens instantâneas com conexões persistentes, ordenação por conversa, grupos, presença e sincronização entre dispositivos.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um chat precisa entregar mensagens em **tempo real** a milhões de conexões abertas, manter a **ordem dentro de cada conversa**, guardar o histórico e sincronizar **vários dispositivos** do mesmo usuário. O desenho separa **gateways de conexão** (stateful, só mantêm WebSockets) de **serviços de mensagens** (stateless), usa um **número de sequência por conversa** para ordenar e sincronizar, e um banco **particionado por conversa** para o histórico.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Conversas um a um e grupos de até 500 pessoas.
+- Entrega em tempo real quando online; push quando offline.
+- Histórico persistente e sincronizado entre celular, web e desktop.
+- Confirmações de entrega e leitura, indicador de presença.
+
+**Não funcionais**
+- Latência de entrega abaixo de 300 ms entre usuários online.
+- Nenhuma mensagem perdida; ordem preservada dentro da conversa.
+- Disponibilidade alta, tolerando quedas de gateways.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Mensagens por dia | 50 milhões de usuários × 40 | 2 bilhões |
+| Média | 2.000.000.000 ÷ 86.400 | ~23.000/s |
+| Pico (3×) | 23.000 × 3 | ~70.000/s |
+| Armazenamento | 2 bilhões × 200 bytes | ~400 GB por dia, ~146 TB por ano sem replicação |
+| Conexões simultâneas | ~20 milhões no pico, ~50 mil por gateway | ~400 gateways |
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Dispositivo de Ana, WebSocket, Gateway 1, Dispositivo de Bruno, Gateway 2, Serviço de mensagens, Mensagens particionadas por conversa, Sequência por conversa, Registro de sessões usuário → gateway, roteia, offline, Notificações push.
+    A["Dispositivo de Ana"] <-->|"WebSocket"| G1["Gateway 1"]
+    B["Dispositivo de Bruno"] <-->|"WebSocket"| G2["Gateway 2"]
+    G1 --> MS["Serviço de mensagens"]
+    MS --> DB[("Mensagens<br/>particionadas por conversa")]
+    MS --> SEQ["Sequência por conversa"]
+    MS --> REG[("Registro de sessões<br/>usuário → gateway")]
+    MS -->|"roteia"| G2
+    MS -->|"offline"| PUSH["Notificações push"]
+```
+
+1. Cada dispositivo mantém um **WebSocket** com um gateway; o **registro de sessões** sabe em qual gateway cada usuário está conectado.
+2. Ao enviar, o gateway repassa ao **serviço de mensagens**, que atribui o próximo **número de sequência** da conversa, grava e só então confirma ao remetente.
+3. O serviço consulta o registro e encaminha a mensagem aos gateways dos destinatários online; para os offline, dispara push.
+
+## Aprofundamentos
+
+### Ordenação e sincronização
+
+Relógios de servidores diferentes não ordenam mensagens com confiança. Cada conversa tem um **contador monotônico** (`seq = 1, 2, 3…`), gerado pelo nó responsável por ela. Isso resolve duas coisas:
+- **Ordem**: clientes exibem por `seq`.
+- **Sincronização**: cada dispositivo guarda o último `seq` visto por conversa e, ao reconectar, pede "tudo depois de 1.042". Lacunas indicam mensagens perdidas e disparam uma busca.
+
+### Entrega confiável
+
+- O cliente gera um **ID próprio** para cada mensagem; reenvios após queda de conexão são deduplicados por ele.
+- O remetente só marca "enviada" após a confirmação do servidor, que acontece **depois** de gravar.
+- A entrega aos destinatários é **pelo menos uma vez**; o cliente descarta duplicatas pelo ID.
+
+### Grupos e fan-out
+
+Para grupos pequenos, a mensagem é gravada **uma vez** na conversa e o serviço faz **fan-out na entrega** para os membros online. Grupos muito grandes (canais com milhares de membros) não empurram para todos: clientes buscam ao abrir o canal (**fan-out na leitura**).
+
+### Armazenamento
+
+O padrão de acesso é "últimas N mensagens da conversa X", então um banco **wide-column** (Cassandra, ScyllaDB) com **partição por conversa** e ordenação por `seq` funciona bem. Conversas muito antigas ou enormes são divididas em **baldes de tempo** para manter partições de tamanho controlado.
+
+### Presença
+
+Presença muda o tempo todo e tolera imprecisão. Os gateways enviam **heartbeats**; um store em memória guarda "online até" com expiração. Mudanças são publicadas só para quem tem a conversa aberta ou o contato na lista, nunca para todos.
+
+### Queda de um gateway
+
+Os clientes reconectam a outro gateway (com backoff e jitter, para evitar uma tempestade), o registro de sessões é atualizado e a sincronização por `seq` recupera qualquer mensagem perdida durante a troca.
+
+<Tradeoffs
+  pros={[
+    'Gateways stateful isolados permitem escalar conexões separadamente da lógica.',
+    'Sequência por conversa dá ordem e sincronização simples entre dispositivos.',
+    'Partição por conversa casa com o padrão de leitura do histórico.',
+  ]}
+  cons={[
+    'Milhões de conexões persistentes exigem atenção a memória, deploys e reconexões.',
+    'O registro de sessões é um componente crítico e muito acessado.',
+    'Grupos grandes e presença geram fan-out caro se não forem limitados.',
+  ]}
+/>
+
+<Pitfall title="Deploy que derruba todas as conexões">
+Reiniciar todos os gateways de uma vez desconecta milhões de clientes, que tentam reconectar no mesmo segundo. Drene gateways aos poucos, avise os clientes para migrarem e use jitter na reconexão.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que usar um número de sequência por conversa?', a: 'Para ordenar mensagens sem depender de relógios e permitir que cada dispositivo peça tudo o que veio depois do último seq visto.' },
+    { q: 'Como evitar mensagens duplicadas após reconexão?', a: 'O cliente gera um ID por mensagem; servidor e destinatários descartam repetições por esse ID.' },
+    { q: 'Como entregar a um usuário conectado em outro gateway?', a: 'Consultando o registro de sessões, que mapeia cada usuário ao gateway em que está conectado, e encaminhando para lá.' },
+    { q: 'Por que não fazer fan-out na escrita para canais enormes?', a: 'Porque empurrar cada mensagem para milhares de membros é caro; eles buscam as mensagens ao abrir o canal.' },
+  ]}
+/>
+
+<Related slugs={['foundations/networking', 'data/sharding', 'data/id-generation', 'communication/messaging']} />
+
+## Para aprofundar
+
+- Discord Engineering, [*How Discord stores trillions of messages*](https://discord.com/blog/how-discord-stores-trillions-of-messages) (2023).
+- Slack Engineering, [*Real-time Messaging*](https://slack.engineering/real-time-messaging/) (2023).
+- MDN, [*The WebSocket API*](https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API).

@@ -25,6 +25,7 @@ const TRACKS = [
 	{ dir: 'delivery', pt: 'Entrega', en: 'Delivery' },
 	{ dir: 'craft', pt: 'Engenharia e cultura', en: 'Engineering craft' },
 	{ dir: 'ai', pt: 'IA e LLMs', en: 'AI & LLMs' },
+	{ dir: 'case-studies', pt: 'Estudos de caso', en: 'Case studies' },
 	{ dir: 'toolbox', pt: 'Ferramentas', en: 'Toolbox' },
 ];
 

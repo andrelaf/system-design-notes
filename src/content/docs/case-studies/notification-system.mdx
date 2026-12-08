@@ -1,0 +1,128 @@
+---
+title: Projetando um sistema de notificações
+description: Estudo de caso de uma plataforma que envia push, e-mail e SMS para milhões de usuários, com preferências, prioridades e rastreio de entrega.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma plataforma de notificações recebe pedidos de muitos serviços internos ("pedido enviado", "senha alterada", "promoção") e os entrega por **push, e-mail e SMS**, respeitando **preferências** do usuário, **prioridades** e limites dos **provedores externos**. O coração do desenho é uma **pipeline assíncrona** com filas separadas por canal e prioridade, **deduplicação** e **rastreio de estado** de cada mensagem.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Enviar por push (iOS e Android), e-mail e SMS.
+- Respeitar preferências (canais aceitos, horário de silêncio, descadastro).
+- Templates com idiomas e variáveis.
+- Notificações transacionais (urgentes) e de marketing (em massa).
+- Consultar o status de entrega de cada notificação.
+
+**Não funcionais**
+- Transacionais entregues em segundos; marketing pode levar minutos ou horas.
+- Nenhuma notificação duplicada para o usuário.
+- Uma campanha de marketing nunca pode atrasar um código de login.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Notificações por dia | 20 milhões de usuários × 10 | 200 milhões |
+| Média | 200.000.000 ÷ 86.400 | ~2.300/s |
+| Pico de campanha | 20 milhões em 10 minutos | ~33.000/s |
+| Registros de status | 200 milhões × ~300 bytes | ~60 GB por dia |
+
+O pico de campanha é mais de 10 vezes a média: o sistema precisa **absorver rajadas em fila**, não dimensionar tudo para o pico.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Serviços internos, API de notificações, Validação, preferências e deduplicação, Fila transacional, Fila de marketing, Workers de push, Workers de e-mail, Workers de SMS, APNs / FCM, Provedor de e-mail, Provedor de SMS, Status de entrega.
+    S["Serviços internos"] --> API["API de notificações"]
+    API --> V["Validação, preferências<br/>e deduplicação"]
+    V --> QT[["Fila transacional"]]
+    V --> QM[["Fila de marketing"]]
+    QT --> WP["Workers de push"]
+    QT --> WE["Workers de e-mail"]
+    QM --> WP
+    QM --> WE
+    QT --> WS["Workers de SMS"]
+    WP --> P1["APNs / FCM"]
+    WE --> P2["Provedor de e-mail"]
+    WS --> P3["Provedor de SMS"]
+    WP --> ST[("Status de entrega")]
+    WE --> ST
+    WS --> ST
+```
+
+1. A **API** recebe o pedido com uma chave de idempotência, o destinatário, o tipo e as variáveis.
+2. A etapa de **validação** consulta preferências, renderiza o template e descarta o que o usuário não aceita.
+3. Mensagens vão para **filas separadas por prioridade** e consumidas por **workers por canal**.
+4. Cada worker chama o provedor externo, registra o resultado e trata as respostas de entrega (webhooks dos provedores).
+
+## Aprofundamentos
+
+### Prioridade e isolamento
+
+Filas e workers **separados** para transacional e marketing garantem que 20 milhões de e-mails promocionais não fiquem na frente de um código de verificação. Os workers de marketing também têm **limite de vazão** próprio, para não esgotar a quota dos provedores.
+
+### Deduplicação
+
+- O serviço chamador envia uma **chave de idempotência** (por exemplo, `pedido-123:enviado`).
+- A API grava a chave com expiração; pedidos repetidos retornam o resultado original.
+- Os workers também são idempotentes: um reenvio após falha confere o status antes de chamar o provedor.
+
+### Provedores externos
+
+- **Retentativas com backoff e jitter** para falhas temporárias; erros permanentes (token de push inválido, e-mail inexistente) vão para tratamento próprio, como remover o token.
+- **Circuit breaker** por provedor e, para SMS e e-mail, um **provedor secundário** para failover.
+- **Rate limits do provedor** respeitados por meio de token bucket nos workers.
+
+### Preferências e horário de silêncio
+
+Preferências ficam num store de leitura rápida, com cache. Notificações não urgentes que caem no horário de silêncio são **agendadas** para o fim dele, no fuso do usuário.
+
+### Rastreio
+
+Cada notificação tem um ciclo de estados: `criada → enfileirada → enviada → entregue / falhou / aberta`. Um store de séries ou um banco orientado a colunas guarda os eventos, alimentando o status por mensagem e métricas por campanha.
+
+<Tradeoffs
+  pros={[
+    'Filas absorvem picos de campanha sem superdimensionar workers.',
+    'Isolamento por prioridade protege mensagens críticas.',
+    'Workers por canal escalam e falham de forma independente.',
+  ]}
+  cons={[
+    'Entrega assíncrona exige rastreio de estado para responder "chegou?".',
+    'Deduplicação e idempotência adicionam stores e complexidade.',
+    'Dependência de provedores externos com limites e falhas próprios.',
+  ]}
+/>
+
+<Pitfall title="Tokens de push mortos">
+Usuários desinstalam apps, e os tokens continuam no banco. Sem remover os tokens que o provedor marca como inválidos, cada campanha gasta tempo e quota com destinos que não existem, e alguns provedores passam a limitar quem insiste.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que separar filas transacionais e de marketing?', a: 'Para que grandes campanhas nunca atrasem mensagens urgentes, como códigos de login.' },
+    { q: 'Como evitar notificações duplicadas?', a: 'Com chave de idempotência na API e workers que conferem o status antes de reenviar.' },
+    { q: 'O que fazer com erros permanentes do provedor?', a: 'Não repetir: tratar a causa, como remover tokens inválidos ou marcar o e-mail como inexistente.' },
+    { q: 'Como lidar com o horário de silêncio?', a: 'Agendar notificações não urgentes para o fim do período, no fuso horário do usuário.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'communication/messaging-patterns', 'distributed-patterns/idempotent-consumer', 'reliability/resilience-patterns']} />
+
+## Para aprofundar
+
+- Google, [*Firebase Cloud Messaging*](https://firebase.google.com/docs/cloud-messaging).
+- Apple, [*User Notifications*](https://developer.apple.com/documentation/usernotifications).
+- Microsoft, [*Priority Queue pattern*](https://learn.microsoft.com/azure/architecture/patterns/priority-queue) (Azure Architecture Center).

@@ -1,0 +1,141 @@
+---
+title: Designing a payment system
+description: A case study of online payments with idempotency, a state machine, a double-entry ledger and reconciliation.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In payments, volume is usually modest and **correctness** is everything: charging twice or losing a record is unacceptable. The design revolves around four ideas: **idempotency** on every call, an explicit **state machine** for each payment, an **immutable double-entry ledger** as the financial source of truth and daily **reconciliation** against what the external provider says happened.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Charge the buyer through a payment service provider (PSP) by card or instant transfer.
+- Pay out to sellers, minus fees.
+- Full and partial refunds.
+- Queryable history and balances.
+
+**Non-functional**
+- **Never** charge twice or lose a confirmed payment.
+- Auditable: every cent traceable to its origin.
+- High availability, but consistency above all.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Payments per day | given | 10 million |
+| Average | 10,000,000 ÷ 86,400 | ~116/s |
+| Peak (10×, sales events) | 116 × 10 | ~1,200/s |
+| Ledger entries | ~2 to 4 per payment | ~30 million per day |
+| Storage per year | 30 million × 200 bytes × 365 | ~2.2 TB |
+
+A well-tuned relational database handles this volume. The guarantees, not the throughput, drive the design.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Architecture
+    accDescr: Elements: Checkout, Idempotency-Key, Payment service, Payments state machine, Payment provider, webhook, outbox, Ledger service, Ledger double entry, Daily reconciliation, PSP reports, Seller payouts.
+    C["Checkout"] -->|"Idempotency-Key"| PS["Payment service"]
+    PS --> DB[("Payments<br/>state machine")]
+    PS --> PSP["Payment provider"]
+    PSP -.->|"webhook"| PS
+    PS -->|"outbox"| L["Ledger service"]
+    L --> LDB[("Ledger<br/>double entry")]
+    R["Daily reconciliation"] --> LDB
+    R --> REP["PSP reports"]
+    L --> W["Seller payouts"]
+```
+
+## Deep dives
+
+### Idempotency
+
+The client generates an **idempotency key** per payment intent and sends it on every attempt. The service stores the key with the payment in one transaction; a repeat returns the original result instead of charging again. The same key (or a derived one) is passed to the PSP, which deduplicates as well.
+
+### State machine
+
+```mermaid
+stateDiagram-v2
+    accTitle: Diagram: State machine
+    accDescr: Elements: Created, Authorizing, Authorized, Declined, Unknown, timeout, query the PSP, Captured, Refunded.
+    [*] --> Created
+    Created --> Authorizing
+    Authorizing --> Authorized
+    Authorizing --> Declined
+    Authorizing --> Unknown: timeout
+    Unknown --> Authorized: query the PSP
+    Unknown --> Declined: query the PSP
+    Authorized --> Captured
+    Captured --> Refunded
+    Declined --> [*]
+    Refunded --> [*]
+```
+
+The **unknown** state matters most: when the PSP call times out, you do not know whether the charge happened. Never treat a timeout as a failure. Query the PSP by idempotency key, or wait for the webhook, before deciding.
+
+### Double-entry ledger
+
+Every movement produces entries that **sum to zero**: each debit in one account has a matching credit in another.
+
+| Account | Debit | Credit |
+|---|---|---|
+| Receivable from PSP | 100.00 | |
+| Seller balance | | 95.00 |
+| Fee revenue | | 5.00 |
+
+- Entries are **immutable**: corrections are new reversing entries, never an `UPDATE`.
+- Balances are derived from the sum of entries (with snapshots for performance).
+- If all entries do not sum to zero, there is a bug, and it is detectable.
+
+### Consistency across services
+
+The payment service writes the new state and an event to an **outbox** in the same transaction; the ledger consumes the event idempotently. Multi-step flows (charge, reserve stock, pay out) use a **saga** with compensations, such as a refund.
+
+### Reconciliation
+
+Every day, the system compares its own records with the PSP and bank reports. Mismatches (a payment confirmed at the PSP but missing from the ledger, different amounts) go to an investigation queue. Reconciliation is the final safety net for whatever slipped past the other guarantees.
+
+<Tradeoffs
+  pros={[
+    'Idempotency and the unknown state eliminate duplicate charges from retries.',
+    'An immutable ledger gives a full audit trail and inconsistency detection.',
+    'Reconciliation catches errors from any layer, including the provider.',
+  ]}
+  cons={[
+    'More states, tables and processes than a payments CRUD.',
+    'Consistency across services is eventual and needs monitoring.',
+    'Reconciliation needs human operations to handle mismatches.',
+  ]}
+/>
+
+<Pitfall title="A timeout treated as a decline">
+The PSP is slow, the call times out, the system marks the payment as declined and the customer retries with a new key. Result: two charges. A timeout means "I do not know", and the right path is to look up the result before any new attempt.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is an idempotency key for in a payment?', a: 'So repeats of the same payment intent return the original result instead of creating a new charge.' },
+    { q: 'How do you handle a timeout calling the provider?', a: 'As an unknown state: query the provider or wait for the webhook before deciding, never assume failure.' },
+    { q: 'What is a double-entry ledger?', a: 'An immutable record where each movement produces debits and credits that sum to zero, enabling auditing and error detection.' },
+    { q: 'Why reconcile with the provider every day?', a: 'To catch mismatches that slipped past other guarantees, such as payments confirmed at the provider but missing from the system.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/saga', 'distributed-patterns/idempotent-consumer', 'distributed-patterns/event-sourcing', 'data/acid-base']} />
+
+## Further reading
+
+- Stripe Engineering, [*Designing robust and predictable APIs with idempotency*](https://stripe.com/blog/idempotency) (2017).
+- Airbnb Engineering, [*Avoiding double payments in a distributed payments system*](https://medium.com/airbnb-engineering/avoiding-double-payments-in-a-distributed-payments-system-2981f6b070bb) (2019).
+- Square, [*Books: an immutable double-entry accounting database service*](https://developer.squareup.com/blog/books-an-immutable-double-entry-accounting-database-service/) (2019).
+- Modern Treasury, [*Accounting for developers*](https://www.moderntreasury.com/journal/accounting-for-developers-part-i).

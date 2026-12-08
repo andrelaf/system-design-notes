@@ -1,0 +1,122 @@
+---
+title: Designing a distributed rate limiter
+description: A full case study of a request-limiting service for a public API, from requirements to multi-region operation.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The problem: limit requests from millions of clients of a public API, with rules per plan and per route, **without becoming the bottleneck** on the critical path. The typical solution combines **declarative rules**, **counters in a partitioned Redis** updated with atomic scripts, a **local check** as the first barrier and an explicit decision about what to do when the store fails. The algorithms themselves are in [Rate limiting and edge protection](../../security/rate-limiting/); here the focus is the system around them.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Limit by API key, by user and by IP (for anonymous traffic).
+- Rules per plan and per route: `free: 100/min`, `pro: 2,000/min`, `POST /exports: 10/hour`.
+- Respond `429` with `Retry-After` and quota headers.
+- Change rules without a new deploy.
+
+**Non-functional**
+- Added latency under **2 ms** at p99.
+- Availability higher than the API itself: the limiter must never take it down.
+- "Good enough" precision: exceeding the limit by a few percent is tolerable.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Requests per day | given | 1 billion |
+| Average | 1,000,000,000 ÷ 86,400 | ~11,600/s |
+| Peak (3×) | 11,600 × 3 | ~35,000/s |
+| Active keys | 50 million clients × 2 rules | 100 million counters |
+| Memory | 100 million × ~100 bytes | ~10 GB, fits a small Redis cluster |
+
+The operations-per-second load is modest for Redis; the challenge is **latency** and **availability**, not volume.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Architecture
+    accDescr: Elements: Client, API Gateway with limit module, 1. local check, Local decision cache, 2. increment and check, Redis partitioned by key, Rules service, publishes rules, allowed, API services, block metrics, Observability.
+    C["Client"] --> G["API Gateway<br/>with limit module"]
+    G -->|"1. local check"| L["Local decision cache"]
+    G -->|"2. increment and check"| R[("Redis partitioned<br/>by key")]
+    CFG["Rules service"] -->|"publishes rules"| G
+    G -->|"allowed"| API["API services"]
+    G -.->|"block metrics"| M["Observability"]
+```
+
+1. The **gateway** identifies the client (API key or token) and finds which rules apply.
+2. It queries **Redis**, where a Lua script applies the algorithm and returns "allowed" or "blocked" in a single round trip.
+3. Rules live in a **configuration service**, pushed to gateways and kept in memory.
+
+## Deep dives
+
+### Atomicity in Redis
+
+Reading the counter, deciding and incrementing in three separate commands creates a race: two simultaneous requests read the same value and both pass. A **Lua script** runs it all atomically on the server. For a token bucket, the script keeps two values per key (remaining tokens and last refill time) and uses automatic expiry to clean up idle keys.
+
+### Partitioning
+
+Counters are independent of each other, so partitioning by **hash of the client key** spreads load without coordination. Giant clients can concentrate traffic on one node: for them, split the limit into sub-keys (`client:42:shard:0..7`) and sum the fractions.
+
+### Cutting latency
+
+- **Pipelining** to Redis and persistent connections.
+- **Local block cache**: if a client is blocked until the next second, the gateway denies locally without asking Redis.
+- **Local batches**: for high limits, each gateway reserves batches of tokens (say, 100 at a time) and spends them locally, trading precision for fewer Redis round trips.
+
+### When Redis fails
+
+| Option | Effect | When |
+|---|---|---|
+| **Fail open** | Allow everything | Public APIs where experience matters most |
+| **Fail closed** | Block everything | Expensive or abuse-prone routes (login, sending SMS) |
+| **Emergency local limit** | Each gateway enforces limit ÷ number of instances | The recommended middle ground |
+
+Protect the Redis call with a **short timeout** (a few milliseconds) and a **circuit breaker**, so slowness in the store does not become slowness in the API.
+
+### Multiple regions
+
+Global counters require cross-region synchronization, with high latency. The common approach is to **count per region** and split the limit, or sync asynchronously and accept a small overshoot.
+
+<Tradeoffs
+  pros={[
+    'A central store gives precise limits across many instances.',
+    'Declarative rules allow plan changes without deploys.',
+    'Local caching and batches keep latency low.',
+  ]}
+  cons={[
+    'Redis becomes a critical-path dependency and needs high availability.',
+    'Global multi-region limits are imprecise or expensive.',
+    'Local optimizations trade precision for performance.',
+  ]}
+/>
+
+<Pitfall title="A limiter more fragile than the API">
+A limiter with no timeout and no failure plan turns a Redis hiccup into a full API outage. Test the behavior with the store down before going to production.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why use a Lua script in Redis?', a: 'To read, decide and update the counter in a single atomic operation, so simultaneous requests cannot pass with the same value read.' },
+    { q: 'How do you keep the limiter from adding latency?', a: 'Persistent connections, a short timeout, a local block cache and reserving batches of tokens in each gateway.' },
+    { q: 'What happens when the counter store fails?', a: 'Decide in advance per route: fail open, fail closed or apply an emergency local limit, with a circuit breaker on the call.' },
+    { q: 'How do you handle a client concentrating traffic on one node?', a: 'Split its limit into several sub-keys spread across the cluster and sum the fractions.' },
+  ]}
+/>
+
+<Related slugs={['security/rate-limiting', 'architecture/api-gateway', 'data/caching', 'reliability/resilience-patterns']} />
+
+## Further reading
+
+- Stripe Engineering, [*Scaling your API with rate limiters*](https://stripe.com/blog/rate-limiters) (2017).
+- Envoy Proxy, [*Global rate limiting*](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/other_features/global_rate_limiting).
+- Redis, [*Scripting with Lua*](https://redis.io/docs/latest/develop/programmability/eval-intro/).
