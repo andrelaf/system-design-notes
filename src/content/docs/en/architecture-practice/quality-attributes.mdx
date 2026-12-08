@@ -1,0 +1,117 @@
+---
+title: Quality attributes
+description: How to turn vague non-functional requirements into measurable scenarios and prioritize the conflicts between them.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Features say **what** the system does; **quality attributes** say **how well**: performance, availability, security, ease of change, cost. They are what shape the architecture. The architect's job is to turn vague wishes ("it has to be fast") into **measurable scenarios** and to **prioritize**, because attributes compete with each other.
+</TLDR>
+
+## The most common attributes
+
+| Attribute | Question | Typical tactics |
+|---|---|---|
+| **Performance** | How fast does it respond under load? | Caching, asynchrony, parallelism |
+| **Availability** | How much of the time is it working? | Redundancy, failover, graceful degradation |
+| **Scalability** | Does it grow with demand at reasonable cost? | Partitioning, statelessness, queues |
+| **Security** | Does it resist unauthorized access and misuse? | Authentication, least privilege, encryption |
+| **Modifiability** | How much does change cost? | Loose coupling, cohesive modules, contracts |
+| **Testability** | How easy is it to verify? | Dependency injection, isolated environments |
+| **Observability** | Can we understand what happens in production? | Logs, metrics, traces, SLOs |
+| **Cost** | How much does it cost to build and run? | Right-sizing, managed services |
+
+The **ISO/IEC 25010** standard provides a full taxonomy, useful as a checklist so nothing is forgotten.
+
+## Quality scenarios
+
+"The system must be scalable" cannot be tested. A **quality scenario** has six parts:
+
+| Part | Example |
+|---|---|
+| **Source** | Customers during Black Friday |
+| **Stimulus** | 20 thousand orders per minute |
+| **Environment** | Normal operation, one availability zone down |
+| **Artifact** | Checkout service |
+| **Response** | Processes orders without loss |
+| **Measure** | p99 under 800 ms and error rate under 0.1% |
+
+The requirement then becomes something verifiable in a load test or an SLO.
+
+## Prioritizing with a utility tree
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Prioritizing with a utility tree
+    accDescr: Elements: Utility, Performance, Availability, Modifiability, Checkout p99 < 800 ms at peak (High, High), Survive losing a zone (High, Medium), New payment method in 2 weeks (Medium, Low).
+    U["Utility"] --> D["Performance"]
+    U --> AV["Availability"]
+    U --> M["Modifiability"]
+    D --> D1["Checkout p99 < 800 ms at peak<br/>(High, High)"]
+    AV --> A1["Survive losing a zone<br/>(High, Medium)"]
+    M --> M1["New payment method in 2 weeks<br/>(Medium, Low)"]
+```
+
+Each scenario gets two ratings: **business importance** and **technical difficulty**. Scenarios rated high on both drive architecture decisions and deserve early prototypes and tests.
+
+## Conflicting attributes
+
+| Gains | Usually loses | Example |
+|---|---|---|
+| Availability | Consistency | Replicas accepting writes during partitions |
+| Security | Performance and usability | Encryption and MFA at every step |
+| Performance | Modifiability | Optimizations coupled to implementation details |
+| Availability | Cost | Active-active multi-region |
+
+No architecture maximizes everything. Making the conflict explicit, and recording the choice in an ADR, beats discovering it in production.
+
+<Tradeoffs
+  pros={[
+    'Verifiable requirements instead of adjectives.',
+    'Clear priorities guide choices and trade-offs.',
+    'Scenarios become load tests, SLOs and fitness functions.',
+  ]}
+  cons={[
+    'Gathering scenarios takes time with the business and operations.',
+    'Initial numbers are estimates and need revisiting.',
+    'Many unprioritized scenarios paralyze decisions.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'At the start of a system or of a large structural change.',
+    'To justify expensive decisions such as multi-region or a rewrite.',
+  ]}
+  avoid={[
+    'Listing generic attributes with no measure or priority.',
+    'Treating every attribute as critical.',
+  ]}
+/>
+
+<Pitfall title="Non-functional requirements discovered in production">
+When nobody defines acceptable latency or expected volume, the architecture is chosen by taste and the limits show up at the first peak. Ask early: how much, how fast, how available, at what cost.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What are the six parts of a quality scenario?', a: 'Source, stimulus, environment, artifact, response and response measure.' },
+    { q: 'What is a utility tree for?', a: 'To organize quality scenarios and prioritize them by business importance and technical difficulty.' },
+    { q: 'Give an example of conflicting attributes.', a: 'Availability and consistency during network partitions, or security and performance with encryption and extra checks.' },
+    { q: 'Why is "the system must be fast" a bad requirement?', a: 'It is not measurable: it lacks load, environment, percentile and a time limit.' },
+  ]}
+/>
+
+<Related slugs={['architecture-practice/tradeoff-analysis', 'reliability/observability', 'performance/scalability', 'toolbox/availability']} />
+
+## Further reading
+
+- Len Bass, Paul Clements and Rick Kazman, *Software Architecture in Practice* (4th ed., 2021).
+- ISO, [*ISO/IEC 25010: product quality model*](https://iso25000.com/index.php/en/iso-25000-standards/iso-25010).
+- arc42, [*Quality model*](https://quality.arc42.org/).

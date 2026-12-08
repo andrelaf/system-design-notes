@@ -1,0 +1,118 @@
+---
+title: ADRs e RFCs
+description: Como registrar decisões de arquitetura e conduzir propostas técnicas para que o porquê não se perca com o tempo.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Código mostra **o que** foi decidido, mas quase nunca **por quê**. Um **ADR** (Architecture Decision Record) é um documento curto que registra uma decisão, o contexto em que foi tomada, as alternativas e as consequências. Uma **RFC** (ou design doc) é a proposta discutida **antes** da decisão, quando ela afeta vários times. Juntos, criam uma memória da arquitetura que sobrevive à rotatividade das pessoas.
+</TLDR>
+
+## O problema
+
+Dois anos depois, alguém pergunta: "por que usamos filas aqui em vez de chamadas diretas?". Quem decidiu saiu da empresa, a discussão ficou num chat apagado e o time tem duas opções ruins: manter algo que não entende ou desfazer algo que tinha um bom motivo.
+
+## Anatomia de um ADR
+
+```markdown
+# ADR 0012: Usar mensageria assíncrona entre Pedidos e Estoque
+
+Status: Aceito (2026-03-10)
+
+## Contexto
+Picos de Black Friday derrubam o Estoque e, em cascata, o checkout.
+O Estoque não precisa responder em tempo real para o pedido ser criado.
+
+## Decisão
+Pedidos publica o evento PedidoCriado; Estoque consome de forma assíncrona.
+
+## Alternativas consideradas
+- Chamada síncrona com circuit breaker: protege o checkout, mas perde reservas.
+- Escalar o Estoque para o pico: custo alto o ano inteiro.
+
+## Consequências
++ Checkout deixa de depender da disponibilidade do Estoque.
+- Reserva passa a ser eventual; precisamos tratar falta de estoque após a venda.
+```
+
+Boas práticas:
+- **Curto**: uma ou duas páginas. Se precisa de mais, é uma RFC.
+- **Imutável**: decisões mudam por meio de um **novo ADR** que substitui o anterior, nunca editando o antigo.
+- **Perto do código**: em `docs/adr/` no repositório, revisado por pull request.
+- **Numerado e com status**: proposto, aceito, rejeitado, substituído por ADR N.
+
+## Ciclo de vida
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Ciclo de vida
+    accDescr: Elementos: Proposto, Aceito, Rejeitado, Depreciado, Substituído por um novo ADR.
+    P["Proposto"] --> A["Aceito"]
+    P --> R["Rejeitado"]
+    A --> D["Depreciado"]
+    A --> S["Substituído<br/>por um novo ADR"]
+```
+
+## RFCs e design docs
+
+Decisões que atravessam times, são caras de reverter ou mudam contratos públicos merecem uma proposta discutida antes.
+
+| Etapa | O que acontece |
+|---|---|
+| Rascunho | Autor descreve problema, objetivos, não objetivos, proposta e alternativas |
+| Revisão | Times afetados comentam por um período definido (por exemplo, uma semana) |
+| Decisão | Um responsável claro aprova, pede mudanças ou rejeita |
+| Registro | A decisão final vira um ADR; a RFC fica como histórico da discussão |
+
+Uma seção que costuma faltar e faz muita diferença: **não objetivos**, o que a proposta deliberadamente não resolve.
+
+<Tradeoffs
+  pros={[
+    'Preserva o porquê das decisões e acelera o onboarding.',
+    'Torna explícitas as alternativas e as consequências aceitas.',
+    'RFCs alinham times antes que o custo de mudar seja alto.',
+  ]}
+  cons={[
+    'Exige disciplina para escrever enquanto a decisão é tomada.',
+    'Processos de RFC pesados demais atrasam decisões simples.',
+    'Registros desatualizados confundem mais do que ajudam.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'ADR para toda decisão estrutural: tecnologia, padrão de integração, modelo de dados.',
+    'RFC para mudanças entre times, contratos públicos e decisões difíceis de reverter.',
+  ]}
+  avoid={[
+    'Exigir RFC para decisões locais e facilmente reversíveis.',
+    'Guardar ADRs numa wiki desconectada do código que eles explicam.',
+  ]}
+/>
+
+<Pitfall title="O ADR escrito depois para justificar">
+Registros escritos meses depois tendem a racionalizar a escolha e omitir as alternativas e os riscos reais. O valor está em capturar o contexto do momento, inclusive o que não se sabia.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que um ADR registra?', a: 'Uma decisão de arquitetura, o contexto em que foi tomada, as alternativas consideradas e as consequências aceitas.' },
+    { q: 'Como mudar uma decisão já registrada?', a: 'Com um novo ADR que substitui o anterior, marcando o antigo como substituído, sem reescrevê-lo.' },
+    { q: 'Qual a diferença entre RFC e ADR?', a: 'A RFC é a proposta discutida antes da decisão; o ADR é o registro curto da decisão tomada.' },
+    { q: 'Por que incluir não objetivos numa proposta?', a: 'Para delimitar o escopo e evitar que a discussão se perca em problemas que a proposta não pretende resolver.' },
+  ]}
+/>
+
+<Related slugs={['architecture-practice/tradeoff-analysis', 'architecture-practice/c4-model', 'architecture-practice/quality-attributes', 'craft/broken-windows']} />
+
+## Para aprofundar
+
+- Michael Nygard, [*Documenting Architecture Decisions*](https://www.cognitect.com/blog/2011/11/15/documenting-architecture-decisions) (2011).
+- [Architectural Decision Records](https://adr.github.io/) e o modelo [MADR](https://adr.github.io/madr/).
+- Malte Ubl, [*Design Docs at Google*](https://www.industrialempathy.com/posts/design-docs-at-google/) (2020).

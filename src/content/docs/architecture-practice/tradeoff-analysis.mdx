@@ -1,0 +1,113 @@
+---
+title: Análise de trade-offs e build vs buy
+description: Métodos práticos para comparar alternativas, decidir no momento certo e escolher entre construir, comprar ou usar serviço gerenciado.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Em arquitetura, quase toda resposta começa com "depende". O trabalho é tornar explícito **do que depende**: comparar alternativas contra os atributos de qualidade priorizados, avaliar o **custo de reverter** cada escolha e decidir no **último momento responsável**. Para componentes de infraestrutura, a pergunta recorrente é **construir, comprar ou usar um serviço gerenciado**, e a resposta depende de quanto aquilo diferencia o negócio.
+</TLDR>
+
+## Matriz de decisão ponderada
+
+| Critério (peso) | Opção A: Kafka gerenciado | Opção B: RabbitMQ próprio | Opção C: fila da nuvem |
+|---|---|---|---|
+| Throughput no pico (3) | 5 | 3 | 4 |
+| Custo operacional (3) | 4 | 2 | 5 |
+| Reprocessamento de eventos (2) | 5 | 1 | 2 |
+| Experiência do time (1) | 2 | 5 | 4 |
+| **Total ponderado** | **39** | **22** | **35** |
+
+A matriz não decide sozinha, mas força a conversa sobre **critérios e pesos** antes da preferência pessoal. Se o resultado parecer errado, o problema costuma estar nos pesos, e essa discussão é o objetivo.
+
+## Reversibilidade
+
+| Tipo de decisão | Exemplo | Como decidir |
+|---|---|---|
+| **Porta de mão dupla** (reversível) | Biblioteca interna, formato de log, ferramenta de CI | Rápido, por quem está perto do problema |
+| **Porta de mão única** (cara de reverter) | Banco de dados principal, modelo de dados, contrato público, provedor de nuvem | Com análise, protótipo e registro em ADR |
+
+Muitas decisões podem ser **convertidas** em reversíveis com uma camada de abstração ou um contrato bem definido, ao custo de complexidade.
+
+## Último momento responsável
+
+Adiar uma decisão até o ponto em que **não decidir** começaria a custar caro. Até lá, mais informação reduz o risco de errar. Depois disso, a indecisão vira problema. Não é procrastinar: é proteger as opções enquanto se aprende.
+
+## Pontos de sensibilidade e de trade-off
+
+Do método ATAM (Architecture Tradeoff Analysis Method) vêm dois conceitos úteis mesmo fora do método completo:
+- **Ponto de sensibilidade**: uma decisão que afeta fortemente um atributo. Exemplo: o tamanho do pool de conexões afeta a latência.
+- **Ponto de trade-off**: uma decisão que afeta vários atributos em sentidos opostos. Exemplo: o nível de replicação aumenta a disponibilidade e piora a latência de escrita e o custo.
+
+## Construir, comprar ou serviço gerenciado
+
+```mermaid
+flowchart TD
+    accTitle: Diagrama: Construir, comprar ou serviço gerenciado
+    accDescr: Elementos: Diferencia o negócio?, sim, é o núcleo, Construir, não, é commodity, Existe serviço gerenciado que atende os requisitos?, sim, Usar gerenciado, não, Produto pronto atende?, Comprar ou adotar open source, Construir o mínimo, reavaliar depois.
+    Q{"Diferencia o negócio?"}
+    Q -->|"sim, é o núcleo"| B["Construir"]
+    Q -->|"não, é commodity"| G{"Existe serviço gerenciado<br/>que atende os requisitos?"}
+    G -->|"sim"| M["Usar gerenciado"]
+    G -->|"não"| C{"Produto pronto atende?"}
+    C -->|"sim"| P["Comprar ou adotar open source"]
+    C -->|"não"| B2["Construir o mínimo,<br/>reavaliar depois"]
+```
+
+Fatores a considerar:
+- **Custo total**: licença ou consumo, mais operação, plantão, atualização e integração ao longo de anos.
+- **Lock-in**: quanto custaria sair, e se esse risco é aceitável.
+- **Tempo até o valor**: construir quase sempre leva mais que o estimado.
+- **Competência do time**: operar um banco distribuído próprio exige especialistas.
+
+<Tradeoffs
+  pros={[
+    'Decisões justificáveis e revisáveis em vez de preferência pessoal.',
+    'Esforço de análise proporcional ao custo de errar.',
+    'Foco do time de engenharia no que diferencia o negócio.',
+  ]}
+  cons={[
+    'Matrizes podem dar falsa precisão a julgamentos subjetivos.',
+    'Análises longas atrasam decisões reversíveis.',
+    'Serviços gerenciados trazem lock-in e custos que crescem com o uso.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Matriz ponderada para escolhas tecnológicas de longo prazo.',
+    'Classificar decisões por reversibilidade antes de escolher o processo.',
+    'Serviços gerenciados para infraestrutura que não diferencia o negócio.',
+  ]}
+  avoid={[
+    'Analisar por semanas uma decisão fácil de desfazer.',
+    'Construir internamente algo commodity por gosto técnico.',
+  ]}
+/>
+
+<Pitfall title="Currículo como critério">
+Escolher uma tecnologia porque é interessante de aprender, e não porque resolve o problema melhor, é comum e caro. Se a matriz só funciona com um peso enorme em "time quer usar", vale dizer isso em voz alta.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma porta de mão única?', a: 'Uma decisão cara ou impossível de reverter, que merece análise cuidadosa, protótipo e registro.' },
+    { q: 'O que significa decidir no último momento responsável?', a: 'Adiar a decisão até o ponto em que não decidir passaria a custar caro, ganhando informação sem gerar atraso.' },
+    { q: 'O que é um ponto de trade-off?', a: 'Uma decisão que melhora um atributo de qualidade e piora outro, como replicação que aumenta disponibilidade e a latência de escrita.' },
+    { q: 'Quando construir em vez de comprar?', a: 'Quando o componente diferencia o negócio ou nenhuma opção pronta atende aos requisitos essenciais.' },
+  ]}
+/>
+
+<Related slugs={['architecture-practice/adr-rfc', 'architecture-practice/quality-attributes', 'data/cap-pacelc', 'architecture-practice/evolutionary-architecture']} />
+
+## Para aprofundar
+
+- SEI, [*Architecture Tradeoff Analysis Method (ATAM)*](https://www.sei.cmu.edu/library/architecture-tradeoff-analysis-method-collection/).
+- Martin Fowler, [*Utility vs Strategic Dichotomy*](https://martinfowler.com/bliki/UtilityVsStrategicDichotomy.html) (2010).
+- Mary e Tom Poppendieck, *Lean Software Development* (2003), origem do "último momento responsável".

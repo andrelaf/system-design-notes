@@ -1,0 +1,100 @@
+---
+title: Technical debt
+description: What it is, where it comes from, how to measure where it really hurts and how to negotiate repayment with the business.
+level: fundamental
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Technical debt** is the future cost of shortcuts taken now: every change in that area becomes slower and riskier (the **interest**) until someone refactors (repays the **principal**). Not all debt is bad: sometimes it is a conscious loan to reach the market sooner. The problem is **invisible, unplanned** debt. Managing it well means knowing where it is, what it costs and paying first where the interest is highest.
+</TLDR>
+
+## The four quadrants
+
+| | **Reckless** | **Prudent** |
+|---|---|---|
+| **Deliberate** | "We do not have time for design." | "We ship now and refactor right after, knowing what we owe." |
+| **Inadvertent** | "What is layering?" | "Now we understand how we should have modeled this." |
+
+Prudent, inadvertent debt is unavoidable: understanding of the domain only matures over time. Deliberate, reckless debt does the most damage.
+
+## Where debt hurts: hotspots
+
+Bad code nobody touches costs little. What matters is debt in **areas that change often**.
+
+```mermaid
+quadrantChart
+    accTitle: Diagram: Where debt hurts: hotspots
+    title Where to pay debt first
+    x-axis Rarely changed --> Often changed
+    y-axis Low complexity --> High complexity
+    quadrant-1 Pay first
+    quadrant-2 Monitor
+    quadrant-3 Ignore
+    quadrant-4 Keep simple
+    Checkout: [0.85, 0.8]
+    Legacy reports: [0.15, 0.85]
+    Sign-up: [0.7, 0.3]
+    Utilities: [0.2, 0.2]
+```
+
+Git history shows which files change most; analysis tools show complexity. Crossing the two points to where refactoring pays off most.
+
+## How to manage it
+
+- **Make it visible**: a debt register with estimated impact ("every checkout change takes 2 extra days").
+- **Talk in business cost**, not technical purity: lead time, incidents, onboarding.
+- **Reserve ongoing capacity** (for example, 15 to 20% of each cycle) instead of waiting for a "refactoring project" that never gets approved.
+- **Pay alongside features**: refactor the area you are about to change, before changing it.
+- **Boy scout rule**: leave the code a little better than you found it.
+- **For large debts**, replace gradually (Strangler Fig) instead of rewriting everything.
+
+<Tradeoffs
+  pros={[
+    'Deliberate, prudent debt speeds up learning and time to market.',
+    'Prioritizing by hotspots focuses effort where it pays off most.',
+    'Business-cost language makes repayment easier to approve.',
+  ]}
+  cons={[
+    'Invisible interest accumulates until delivery grinds to a halt.',
+    'Measuring impact requires data and discipline.',
+    'Big rewrites to pay off debt often fail.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Taking on debt consciously, with a record and a repayment plan.',
+    'Paying first in complex areas that change often.',
+  ]}
+  avoid={[
+    'Calling any code the team dislikes technical debt.',
+    'Postponing all repayment to a future refactoring project.',
+  ]}
+/>
+
+<Pitfall title="The big rewrite">
+When debt becomes unbearable, the idea of rewriting from scratch appears. The new version has to catch up with years of hidden rules while the old one keeps changing, and the project drags on. Incremental replacement, one part at a time, is almost always safer.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the interest on technical debt?', a: 'The extra effort every change in the affected area requires while the debt is not paid.' },
+    { q: 'What separates prudent from reckless debt?', a: 'Prudent debt is taken on or recognized with awareness of its consequences and a plan; reckless debt ignores the cost.' },
+    { q: 'How do you prioritize which debts to pay?', a: 'By crossing change frequency and complexity: pay first where the code is complex and changes often.' },
+    { q: 'How do you convince the business to invest in paying debt?', a: 'By showing the cost in business terms such as lead time, incidents and risk, not code quality.' },
+  ]}
+/>
+
+<Related slugs={['craft/broken-windows', 'architecture/strangler-fig', 'architecture-practice/evolutionary-architecture', 'architecture-practice/adr-rfc']} />
+
+## Further reading
+
+- Ward Cunningham, [*The WyCash Portfolio Management System*](http://c2.com/doc/oopsla92.html) (OOPSLA, 1992), origin of the metaphor.
+- Martin Fowler, [*Technical Debt Quadrant*](https://martinfowler.com/bliki/TechnicalDebtQuadrant.html) (2009).
+- Adam Tornhill, *Your Code as a Crime Scene* (2nd ed., 2024).

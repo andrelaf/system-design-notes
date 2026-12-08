@@ -1,0 +1,110 @@
+---
+title: Arquitetura evolutiva e fitness functions
+description: Como proteger as características importantes de uma arquitetura com verificações automáticas enquanto o sistema muda.
+level: advanced
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Arquiteturas se degradam aos poucos: um atalho aqui, uma dependência proibida ali. **Arquitetura evolutiva** aceita que o sistema vai mudar e foca em proteger o que importa. A ferramenta central é a **fitness function**: uma verificação automática, normalmente no pipeline, que mede se uma característica da arquitetura continua dentro do limite aceito. É o equivalente a testes unitários, só que para atributos de qualidade e regras estruturais.
+</TLDR>
+
+## Exemplos de fitness functions
+
+| Protege | Verificação | Quando roda |
+|---|---|---|
+| Camadas e dependências | "O domínio não importa nada da infraestrutura" (ArchUnit, dependency-cruiser) | Em todo build |
+| Acoplamento entre serviços | Nenhum serviço lê o banco de outro | Em todo build, via análise de configuração |
+| Desempenho | p95 de rotas críticas abaixo do limite num teste de carga | Antes de cada release |
+| Segurança | Sem dependências com vulnerabilidade crítica | Em todo build e diariamente |
+| Contratos | Mudanças de API compatíveis com consumidores | Em todo pull request |
+| Disponibilidade | Experimentos de caos com o SLO preservado | Periodicamente em produção |
+| Custo | Custo por requisição abaixo do orçamento | Diariamente |
+
+## Um exemplo em código
+
+```java
+@ArchTest
+static final ArchRule dominio_independente =
+    noClasses().that().resideInAPackage("..dominio..")
+        .should().dependOnClassesThat()
+        .resideInAnyPackage("..infraestrutura..", "org.springframework..");
+```
+
+Se alguém fizer o domínio depender do framework, o build falha com uma mensagem clara, antes da revisão de código e muito antes de virar um problema de manutenção.
+
+## Tipos
+
+- **Atômica**: verifica um aspecto isolado (uma regra de dependência).
+- **Holística**: verifica a combinação de vários (desempenho com segurança ativada).
+- **Disparada**: roda em eventos, como build ou deploy.
+- **Contínua**: roda o tempo todo em produção, como monitoração de SLOs.
+
+## Princípios da arquitetura evolutiva
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Princípios da arquitetura evolutiva
+    accDescr: Elementos: Mudança incremental deploys pequenos e frequentes, Fitness functions verificam características, Observação em produção, Ajuste da arquitetura e dos limites.
+    M["Mudança incremental<br/>deploys pequenos e frequentes"] --> F["Fitness functions<br/>verificam características"]
+    F --> O["Observação em produção"]
+    O --> A["Ajuste da arquitetura<br/>e dos limites"]
+    A --> M
+```
+
+- **Mudança incremental**: entrega contínua e deploys pequenos tornam a evolução segura.
+- **Acoplamento apropriado**: limites claros permitem mudar uma parte sem reescrever o resto.
+- **Arquitetura sacrificial**: aceitar que a primeira versão será substituída quando a escala ou o entendimento mudarem.
+- **Decisões adiadas**: manter opções abertas até o último momento responsável.
+
+<Tradeoffs
+  pros={[
+    'Regras de arquitetura verificadas automaticamente, não só em revisões.',
+    'Degradação detectada cedo, quando corrigir é barato.',
+    'Documentação executável do que a arquitetura promete.',
+  ]}
+  cons={[
+    'Verificações mal calibradas geram falsos alarmes e são desativadas.',
+    'Testes holísticos, como carga e caos, são caros de manter.',
+    'Exige acordo sobre quais características realmente importam.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Regras de dependência em sistemas com vários times ou camadas.',
+    'Limites de desempenho e custo em sistemas sensíveis a eles.',
+    'Cada atributo de qualidade prioritário ganhando ao menos uma verificação.',
+  ]}
+  avoid={[
+    'Fitness functions sem dono, que ninguém ajusta quando o contexto muda.',
+    'Dezenas de regras triviais que escondem as importantes.',
+  ]}
+/>
+
+<Pitfall title="A regra que todo mundo ignora">
+Uma verificação que falha com frequência por motivos irrelevantes acaba marcada como "permitido falhar" e deixa de proteger qualquer coisa. Poucas regras importantes, com mensagens claras, valem mais do que muitas ignoradas.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma fitness function?', a: 'Uma verificação automática que mede se uma característica da arquitetura continua dentro de um limite aceitável.' },
+    { q: 'Dê um exemplo de fitness function estrutural.', a: 'Uma regra no build que impede o pacote de domínio de depender da infraestrutura ou do framework.' },
+    { q: 'Qual a diferença entre fitness function disparada e contínua?', a: 'A disparada roda em eventos como build e deploy; a contínua monitora a característica o tempo todo em produção.' },
+    { q: 'O que é arquitetura sacrificial?', a: 'Aceitar desde o início que uma versão do sistema será substituída quando a escala ou o entendimento do problema mudarem.' },
+  ]}
+/>
+
+<Related slugs={['architecture-practice/quality-attributes', 'architecture-practice/technical-debt', 'delivery/deployment-strategies', 'architecture/strangler-fig']} />
+
+## Para aprofundar
+
+- Neal Ford, Rebecca Parsons, Patrick Kua e Pramod Sadalage, *Building Evolutionary Architectures* (2ª ed., 2022).
+- Thoughtworks Technology Radar, [*Architectural fitness function*](https://www.thoughtworks.com/radar/techniques/architectural-fitness-function).
+- [ArchUnit](https://www.archunit.org/), testes de arquitetura para Java.
+- Martin Fowler, [*Sacrificial Architecture*](https://martinfowler.com/bliki/SacrificialArchitecture.html) (2014).

@@ -1,0 +1,100 @@
+---
+title: Dívida técnica
+description: O que é, de onde vem, como medir onde ela dói de verdade e como negociar o pagamento com o negócio.
+level: fundamental
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Dívida técnica** é o custo futuro de atalhos no presente: cada mudança naquela área fica mais lenta e arriscada (os **juros**) até alguém refatorar (pagar o **principal**). Nem toda dívida é ruim: às vezes é um empréstimo consciente para chegar antes ao mercado. O problema é a dívida **invisível e sem plano**. Gerenciar bem é saber onde ela está, quanto custa e pagar primeiro onde os juros são mais altos.
+</TLDR>
+
+## Os quatro quadrantes
+
+| | **Imprudente** | **Prudente** |
+|---|---|---|
+| **Deliberada** | "Não temos tempo para design." | "Vamos lançar agora e refatorar logo depois, sabendo o que estamos devendo." |
+| **Inadvertida** | "O que é separação em camadas?" | "Agora entendemos como deveríamos ter modelado isso." |
+
+A dívida prudente e inadvertida é inevitável: o entendimento do domínio só amadurece com o tempo. A deliberada e imprudente é a que mais causa estrago.
+
+## Onde a dívida dói: hotspots
+
+Código ruim que ninguém altera custa pouco. O que importa é a dívida em **áreas que mudam com frequência**.
+
+```mermaid
+quadrantChart
+    accTitle: Diagrama: Onde a dívida dói: hotspots
+    title Onde pagar a dívida primeiro
+    x-axis Pouca mudança --> Muita mudança
+    y-axis Baixa complexidade --> Alta complexidade
+    quadrant-1 Pagar primeiro
+    quadrant-2 Monitorar
+    quadrant-3 Ignorar
+    quadrant-4 Manter simples
+    Checkout: [0.85, 0.8]
+    Relatórios antigos: [0.15, 0.85]
+    Cadastro: [0.7, 0.3]
+    Utilitários: [0.2, 0.2]
+```
+
+O histórico do Git mostra quais arquivos mudam mais; ferramentas de análise mostram complexidade. O cruzamento dos dois aponta onde a refatoração traz mais retorno.
+
+## Como gerenciar
+
+- **Torne visível**: um registro de dívidas com impacto estimado ("cada mudança no checkout leva 2 dias a mais").
+- **Fale em custo de negócio**, não em pureza técnica: tempo de entrega, incidentes, onboarding.
+- **Reserve capacidade contínua** (por exemplo, 15 a 20% de cada ciclo) em vez de esperar um "projeto de refatoração" que nunca é aprovado.
+- **Pague junto com a funcionalidade**: refatore a área que você vai mudar, antes de mudá-la.
+- **Regra do escoteiro**: deixe o código um pouco melhor do que encontrou.
+- **Para dívidas grandes**, substitua aos poucos (Strangler Fig) em vez de reescrever tudo.
+
+<Tradeoffs
+  pros={[
+    'Dívida deliberada e prudente acelera aprendizado e chegada ao mercado.',
+    'Priorizar por hotspots concentra esforço onde ele rende mais.',
+    'Linguagem de custo de negócio facilita aprovar o pagamento.',
+  ]}
+  cons={[
+    'Juros invisíveis se acumulam até travar a entrega.',
+    'Medir o impacto exige dados e disciplina.',
+    'Grandes reescritas para quitar dívida costumam falhar.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Assumir dívida conscientemente, com registro e plano de pagamento.',
+    'Pagar primeiro em áreas complexas que mudam com frequência.',
+  ]}
+  avoid={[
+    'Chamar qualquer código de que o time não gosta de dívida técnica.',
+    'Adiar todo pagamento para um projeto futuro de refatoração.',
+  ]}
+/>
+
+<Pitfall title="A grande reescrita">
+Quando a dívida fica insuportável, surge a ideia de reescrever do zero. A versão nova precisa alcançar anos de regras escondidas enquanto a antiga continua mudando, e o projeto se arrasta. Substituição incremental, uma parte de cada vez, é quase sempre mais segura.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que são os juros da dívida técnica?', a: 'O esforço extra que cada mudança na área afetada passa a exigir enquanto a dívida não é paga.' },
+    { q: 'O que diferencia dívida prudente de imprudente?', a: 'A prudente é assumida ou reconhecida com consciência das consequências e um plano; a imprudente ignora o custo.' },
+    { q: 'Como priorizar quais dívidas pagar?', a: 'Cruzando frequência de mudança e complexidade: pagar primeiro onde o código é complexo e muda muito.' },
+    { q: 'Como convencer o negócio a investir em pagar dívida?', a: 'Mostrando o custo em termos de negócio, como tempo de entrega, incidentes e risco, não em qualidade de código.' },
+  ]}
+/>
+
+<Related slugs={['craft/broken-windows', 'architecture/strangler-fig', 'architecture-practice/evolutionary-architecture', 'architecture-practice/adr-rfc']} />
+
+## Para aprofundar
+
+- Ward Cunningham, [*The WyCash Portfolio Management System*](http://c2.com/doc/oopsla92.html) (OOPSLA, 1992), origem da metáfora.
+- Martin Fowler, [*Technical Debt Quadrant*](https://martinfowler.com/bliki/TechnicalDebtQuadrant.html) (2009).
+- Adam Tornhill, *Your Code as a Crime Scene* (2ª ed., 2024).

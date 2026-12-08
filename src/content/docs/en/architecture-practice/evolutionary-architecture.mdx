@@ -1,0 +1,110 @@
+---
+title: Evolutionary architecture and fitness functions
+description: How to protect the important characteristics of an architecture with automated checks while the system changes.
+level: advanced
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Architectures degrade gradually: a shortcut here, a forbidden dependency there. **Evolutionary architecture** accepts that the system will change and focuses on protecting what matters. The central tool is the **fitness function**: an automated check, usually in the pipeline, that measures whether an architectural characteristic stays within the accepted limit. It is the equivalent of unit tests, but for quality attributes and structural rules.
+</TLDR>
+
+## Examples of fitness functions
+
+| Protects | Check | When it runs |
+|---|---|---|
+| Layers and dependencies | "The domain imports nothing from infrastructure" (ArchUnit, dependency-cruiser) | Every build |
+| Coupling between services | No service reads another service's database | Every build, via config analysis |
+| Performance | p95 of critical routes under the limit in a load test | Before every release |
+| Security | No dependencies with critical vulnerabilities | Every build and daily |
+| Contracts | API changes compatible with consumers | Every pull request |
+| Availability | Chaos experiments with the SLO preserved | Periodically in production |
+| Cost | Cost per request under budget | Daily |
+
+## An example in code
+
+```java
+@ArchTest
+static final ArchRule domain_is_independent =
+    noClasses().that().resideInAPackage("..domain..")
+        .should().dependOnClassesThat()
+        .resideInAnyPackage("..infrastructure..", "org.springframework..");
+```
+
+If someone makes the domain depend on the framework, the build fails with a clear message, before code review and long before it becomes a maintenance problem.
+
+## Kinds
+
+- **Atomic**: checks one isolated aspect (a dependency rule).
+- **Holistic**: checks a combination (performance with security turned on).
+- **Triggered**: runs on events such as build or deploy.
+- **Continuous**: runs all the time in production, such as SLO monitoring.
+
+## Principles of evolutionary architecture
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Principles of evolutionary architecture
+    accDescr: Elements: Incremental change small, frequent deploys, Fitness functions check characteristics, Observation in production, Adjust the architecture and the limits.
+    M["Incremental change<br/>small, frequent deploys"] --> F["Fitness functions<br/>check characteristics"]
+    F --> O["Observation in production"]
+    O --> A["Adjust the architecture<br/>and the limits"]
+    A --> M
+```
+
+- **Incremental change**: continuous delivery and small deploys make evolution safe.
+- **Appropriate coupling**: clear boundaries let you change one part without rewriting the rest.
+- **Sacrificial architecture**: accept that the first version will be replaced when scale or understanding changes.
+- **Deferred decisions**: keep options open until the last responsible moment.
+
+<Tradeoffs
+  pros={[
+    'Architecture rules checked automatically, not only in reviews.',
+    'Degradation caught early, when fixing it is cheap.',
+    'Executable documentation of what the architecture promises.',
+  ]}
+  cons={[
+    'Poorly tuned checks raise false alarms and get disabled.',
+    'Holistic tests such as load and chaos are expensive to maintain.',
+    'Requires agreement on which characteristics really matter.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Dependency rules in systems with several teams or layers.',
+    'Performance and cost limits in systems sensitive to them.',
+    'At least one check for each prioritized quality attribute.',
+  ]}
+  avoid={[
+    'Fitness functions without an owner, never adjusted when context changes.',
+    'Dozens of trivial rules hiding the important ones.',
+  ]}
+/>
+
+<Pitfall title="The rule everyone ignores">
+A check that fails often for irrelevant reasons ends up marked "allowed to fail" and stops protecting anything. A few important rules with clear messages are worth more than many ignored ones.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a fitness function?', a: 'An automated check that measures whether an architectural characteristic stays within an acceptable limit.' },
+    { q: 'Give an example of a structural fitness function.', a: 'A build rule that prevents the domain package from depending on infrastructure or the framework.' },
+    { q: 'What is the difference between triggered and continuous fitness functions?', a: 'Triggered ones run on events such as build and deploy; continuous ones monitor the characteristic all the time in production.' },
+    { q: 'What is sacrificial architecture?', a: 'Accepting from the start that a version of the system will be replaced when scale or understanding of the problem changes.' },
+  ]}
+/>
+
+<Related slugs={['architecture-practice/quality-attributes', 'architecture-practice/technical-debt', 'delivery/deployment-strategies', 'architecture/strangler-fig']} />
+
+## Further reading
+
+- Neal Ford, Rebecca Parsons, Patrick Kua and Pramod Sadalage, *Building Evolutionary Architectures* (2nd ed., 2022).
+- Thoughtworks Technology Radar, [*Architectural fitness function*](https://www.thoughtworks.com/radar/techniques/architectural-fitness-function).
+- [ArchUnit](https://www.archunit.org/), architecture tests for Java.
+- Martin Fowler, [*Sacrificial Architecture*](https://martinfowler.com/bliki/SacrificialArchitecture.html) (2014).

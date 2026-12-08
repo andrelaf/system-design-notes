@@ -1,0 +1,112 @@
+---
+title: Modelo C4 e documentação de arquitetura
+description: Diagramas em níveis de zoom para explicar um sistema a públicos diferentes, e como manter a documentação viva.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O **modelo C4** organiza diagramas de arquitetura em quatro níveis de zoom, como um mapa: **Contexto**, **Contêineres**, **Componentes** e **Código**. Cada nível responde a perguntas de um público diferente, de executivos a desenvolvedores. A notação é simples (caixas com nome, tipo, tecnologia e responsabilidade; setas com intenção), e o que mais importa é a **consistência** entre os níveis.
+</TLDR>
+
+## Os quatro níveis
+
+| Nível | Mostra | Público | Pergunta respondida |
+|---|---|---|---|
+| **1. Contexto** | O sistema como uma caixa, seus usuários e sistemas externos | Todos, inclusive não técnicos | O que é e com quem conversa? |
+| **2. Contêineres** | Aplicações e armazenamentos que rodam separadamente (API, SPA, banco, fila) | Arquitetos, devs, operação | Quais peças executáveis existem e como se comunicam? |
+| **3. Componentes** | Módulos dentro de um contêiner | Desenvolvedores do contêiner | Como este serviço está organizado por dentro? |
+| **4. Código** | Classes e tabelas | Raramente necessário | Gerado por ferramentas, se for útil |
+
+Na prática, os níveis 1 e 2 entregam a maior parte do valor. O nível 4 quase nunca vale o esforço de manter à mão.
+
+## Exemplo: nível de contêineres
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Exemplo: nível de contêineres
+    accDescr: Elementos: Cliente [Pessoa], Loja online [Sistema], Web app [SPA, React] catálogo e checkout, API de pedidos [Java, Spring] regras de pedido, Banco de pedidos [PostgreSQL], Fila de eventos [Kafka], Provedor de pagamentos [Sistema externo], navega e compra HTTPS, chama JSON/HTTPS, lê e grava SQL, publica PedidoCriado, cobra HTTPS.
+    U["Cliente<br/>[Pessoa]"]
+    subgraph L["Loja online [Sistema]"]
+        W["Web app<br/>[SPA, React]<br/>catálogo e checkout"]
+        A["API de pedidos<br/>[Java, Spring]<br/>regras de pedido"]
+        DB[("Banco de pedidos<br/>[PostgreSQL]")]
+        Q[["Fila de eventos<br/>[Kafka]"]]
+    end
+    P["Provedor de pagamentos<br/>[Sistema externo]"]
+    U -->|"navega e compra<br/>HTTPS"| W
+    W -->|"chama<br/>JSON/HTTPS"| A
+    A -->|"lê e grava<br/>SQL"| DB
+    A -->|"publica PedidoCriado"| Q
+    A -->|"cobra<br/>HTTPS"| P
+```
+
+## Regras de notação
+
+- Todo elemento tem **nome, tipo, tecnologia e uma frase de responsabilidade**.
+- Toda seta tem **intenção e protocolo** ("publica PedidoCriado", "SQL"), não só uma linha solta.
+- Todo diagrama tem **título, escopo e legenda**.
+- Setas num só sentido sempre que possível, mostrando quem inicia a interação.
+
+## Diagramas complementares
+
+- **Paisagem do sistema**: vários sistemas da empresa num só mapa.
+- **Implantação**: onde cada contêiner roda (regiões, clusters, zonas).
+- **Dinâmico**: a sequência de chamadas de um fluxo específico.
+
+## Documentação viva
+
+- **Diagramas como código** (Structurizr DSL, PlantUML, Mermaid) versionados junto ao sistema e revisados em pull requests.
+- Um **modelo único** gerando várias visões evita diagramas contraditórios.
+- Um esqueleto como o **arc42** organiza o resto: objetivos, restrições, contexto, decisões (ADRs), riscos e glossário.
+
+<Tradeoffs
+  pros={[
+    'Linguagem comum e simples para conversas de arquitetura.',
+    'Níveis de zoom adequados a cada público.',
+    'Fácil de versionar como código.',
+  ]}
+  cons={[
+    'Não substitui diagramas de sequência, estados ou implantação detalhada.',
+    'Diagramas desenhados à mão envelhecem rápido.',
+    'O nível de componentes exige esforço para manter atualizado.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Contexto e contêineres para todo sistema relevante.',
+    'Componentes para serviços complexos ou em fase de refatoração.',
+    'Diagramas como código para manter consistência entre visões.',
+  ]}
+  avoid={[
+    'Diagramas sem legenda, com caixas e setas de significado ambíguo.',
+    'Manter o nível de código à mão.',
+  ]}
+/>
+
+<Pitfall title="O diagrama que mistura tudo">
+Um único desenho com usuários, microsserviços, classes, tabelas e servidores tenta servir a todos e não serve a ninguém. Separe por nível de abstração e deixe cada diagrama contar uma história só.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Quais são os quatro níveis do C4?', a: 'Contexto, contêineres, componentes e código.' },
+    { q: 'O que é um contêiner no C4?', a: 'Uma unidade que executa ou armazena dados separadamente, como uma API, uma SPA, um banco ou uma fila. Não é necessariamente um contêiner Docker.' },
+    { q: 'O que toda seta de um diagrama C4 deve indicar?', a: 'A intenção da interação e, quando relevante, o protocolo ou a tecnologia.' },
+    { q: 'Por que usar diagramas como código?', a: 'Para versionar, revisar e gerar várias visões consistentes a partir de um só modelo.' },
+  ]}
+/>
+
+<Related slugs={['architecture-practice/adr-rfc', 'architecture-practice/quality-attributes', 'architecture/monolith-microservices', 'toolbox/design-interview']} />
+
+## Para aprofundar
+
+- Simon Brown, [*The C4 model for visualising software architecture*](https://c4model.com/).
+- [arc42: template de documentação de arquitetura](https://arc42.org/).
+- [Structurizr](https://structurizr.com/), ferramenta de diagramas como código para C4.

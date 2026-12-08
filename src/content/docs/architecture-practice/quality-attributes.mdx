@@ -1,0 +1,117 @@
+---
+title: Atributos de qualidade
+description: Como transformar requisitos não funcionais vagos em cenários mensuráveis e priorizar os conflitos entre eles.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Funcionalidades dizem **o que** o sistema faz; **atributos de qualidade** dizem **quão bem**: desempenho, disponibilidade, segurança, facilidade de mudança, custo. São eles que moldam a arquitetura. O trabalho do arquiteto é transformar desejos vagos ("tem que ser rápido") em **cenários mensuráveis** e **priorizar**, porque atributos competem entre si.
+</TLDR>
+
+## Os atributos mais comuns
+
+| Atributo | Pergunta | Táticas típicas |
+|---|---|---|
+| **Desempenho** | Quão rápido responde sob carga? | Cache, assincronia, paralelismo |
+| **Disponibilidade** | Quanto tempo está funcionando? | Redundância, failover, degradação graciosa |
+| **Escalabilidade** | Cresce com a demanda a custo razoável? | Particionamento, stateless, filas |
+| **Segurança** | Resiste a acesso e uso indevidos? | Autenticação, menor privilégio, criptografia |
+| **Modificabilidade** | Quanto custa mudar? | Baixo acoplamento, módulos coesos, contratos |
+| **Testabilidade** | Quão fácil é verificar? | Injeção de dependências, ambientes isolados |
+| **Observabilidade** | Conseguimos entender o que acontece em produção? | Logs, métricas, traces, SLOs |
+| **Custo** | Quanto custa construir e operar? | Dimensionamento certo, serviços gerenciados |
+
+A norma **ISO/IEC 25010** traz uma taxonomia completa, útil como checklist para não esquecer nenhum.
+
+## Cenários de qualidade
+
+"O sistema deve ser escalável" não pode ser testado. Um **cenário de qualidade** tem seis partes:
+
+| Parte | Exemplo |
+|---|---|
+| **Fonte** | Clientes durante a Black Friday |
+| **Estímulo** | 20 mil pedidos por minuto |
+| **Ambiente** | Operação normal, uma zona de disponibilidade fora |
+| **Artefato** | Serviço de checkout |
+| **Resposta** | Processa os pedidos sem perda |
+| **Medida** | p99 abaixo de 800 ms e erro abaixo de 0,1% |
+
+Assim o requisito vira algo verificável num teste de carga ou num SLO.
+
+## Priorização com árvore de utilidade
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Priorização com árvore de utilidade
+    accDescr: Elementos: Utilidade, Desempenho, Disponibilidade, Modificabilidade, Checkout p99 < 800 ms no pico (Alta, Alta), Sobreviver à perda de uma zona (Alta, Média), Novo meio de pagamento em 2 semanas (Média, Baixa).
+    U["Utilidade"] --> D["Desempenho"]
+    U --> AV["Disponibilidade"]
+    U --> M["Modificabilidade"]
+    D --> D1["Checkout p99 < 800 ms no pico<br/>(Alta, Alta)"]
+    AV --> A1["Sobreviver à perda de uma zona<br/>(Alta, Média)"]
+    M --> M1["Novo meio de pagamento em 2 semanas<br/>(Média, Baixa)"]
+```
+
+Cada cenário recebe duas notas: **importância para o negócio** e **dificuldade técnica**. Os cenários com nota alta nas duas guiam as decisões de arquitetura e merecem protótipos e testes cedo.
+
+## Atributos em conflito
+
+| Ganha | Costuma perder | Exemplo |
+|---|---|---|
+| Disponibilidade | Consistência | Réplicas aceitando escrita durante partições |
+| Segurança | Desempenho e usabilidade | Criptografia e MFA em cada etapa |
+| Desempenho | Modificabilidade | Otimizações acopladas a detalhes de implementação |
+| Disponibilidade | Custo | Multi-região ativo-ativo |
+
+Não existe arquitetura que maximize tudo. Tornar o conflito explícito, e registrar a escolha num ADR, é melhor do que descobri-lo em produção.
+
+<Tradeoffs
+  pros={[
+    'Requisitos verificáveis em vez de adjetivos.',
+    'Prioridades claras guiam escolhas e trade-offs.',
+    'Cenários viram testes de carga, SLOs e fitness functions.',
+  ]}
+  cons={[
+    'Levantar cenários exige tempo com o negócio e a operação.',
+    'Números iniciais são estimativas e precisam ser revisados.',
+    'Muitos cenários sem priorização paralisam as decisões.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'No início de um sistema ou de uma mudança estrutural grande.',
+    'Para justificar decisões caras, como multi-região ou reescrita.',
+  ]}
+  avoid={[
+    'Listar atributos genéricos sem medida nem prioridade.',
+    'Tratar todo atributo como crítico.',
+  ]}
+/>
+
+<Pitfall title="Requisitos não funcionais descobertos em produção">
+Quando ninguém define a latência aceitável ou o volume esperado, a arquitetura é escolhida por gosto e os limites aparecem no primeiro pico. Pergunte cedo: quanto, quão rápido, quão disponível, a que custo.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Quais são as seis partes de um cenário de qualidade?', a: 'Fonte, estímulo, ambiente, artefato, resposta e medida da resposta.' },
+    { q: 'Para que serve a árvore de utilidade?', a: 'Para organizar cenários de qualidade e priorizá-los por importância para o negócio e dificuldade técnica.' },
+    { q: 'Dê um exemplo de atributos em conflito.', a: 'Disponibilidade e consistência durante partições de rede, ou segurança e desempenho com criptografia e verificações extras.' },
+    { q: 'Por que "o sistema deve ser rápido" é um requisito ruim?', a: 'Porque não é mensurável: falta carga, ambiente, percentil e limite de tempo.' },
+  ]}
+/>
+
+<Related slugs={['architecture-practice/tradeoff-analysis', 'reliability/observability', 'performance/scalability', 'toolbox/availability']} />
+
+## Para aprofundar
+
+- Len Bass, Paul Clements e Rick Kazman, *Software Architecture in Practice* (4ª ed., 2021).
+- ISO, [*ISO/IEC 25010: product quality model*](https://iso25000.com/index.php/en/iso-25000-standards/iso-25010).
+- arc42, [*Quality model*](https://quality.arc42.org/).

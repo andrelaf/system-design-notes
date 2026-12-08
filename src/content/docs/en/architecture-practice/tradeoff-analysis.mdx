@@ -1,0 +1,113 @@
+---
+title: Trade-off analysis and build vs buy
+description: Practical methods to compare alternatives, decide at the right moment and choose between building, buying or using a managed service.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In architecture, almost every answer starts with "it depends". The job is to make explicit **what it depends on**: compare alternatives against the prioritized quality attributes, assess the **cost of reversing** each choice and decide at the **last responsible moment**. For infrastructure components, the recurring question is **build, buy or use a managed service**, and the answer depends on how much that piece differentiates the business.
+</TLDR>
+
+## Weighted decision matrix
+
+| Criterion (weight) | Option A: managed Kafka | Option B: self-run RabbitMQ | Option C: cloud queue |
+|---|---|---|---|
+| Peak throughput (3) | 5 | 3 | 4 |
+| Operational cost (3) | 4 | 2 | 5 |
+| Event replay (2) | 5 | 1 | 2 |
+| Team experience (1) | 2 | 5 | 4 |
+| **Weighted total** | **39** | **22** | **35** |
+
+The matrix does not decide on its own, but it forces the conversation about **criteria and weights** before personal preference. If the result looks wrong, the problem is usually in the weights, and that discussion is the point.
+
+## Reversibility
+
+| Kind of decision | Example | How to decide |
+|---|---|---|
+| **Two-way door** (reversible) | Internal library, log format, CI tool | Quickly, by those close to the problem |
+| **One-way door** (costly to reverse) | Primary database, data model, public contract, cloud provider | With analysis, a prototype and an ADR |
+
+Many decisions can be **converted** into reversible ones with an abstraction layer or a well-defined contract, at the cost of complexity.
+
+## The last responsible moment
+
+Delay a decision until the point where **not deciding** would start to cost a lot. Until then, more information reduces the risk of getting it wrong. After that, indecision becomes the problem. This is not procrastination: it is protecting options while you learn.
+
+## Sensitivity and trade-off points
+
+Two ideas from ATAM (Architecture Tradeoff Analysis Method) are useful even outside the full method:
+- **Sensitivity point**: a decision that strongly affects one attribute. Example: connection pool size affects latency.
+- **Trade-off point**: a decision that affects several attributes in opposite directions. Example: the replication level increases availability and worsens write latency and cost.
+
+## Build, buy or managed service
+
+```mermaid
+flowchart TD
+    accTitle: Diagram: Build, buy or managed service
+    accDescr: Elements: Does it differentiate the business?, yes, it is core, Build, no, it is a commodity, Is there a managed service that meets the requirements?, yes, Use managed, no, Does an off-the-shelf product fit?, Buy or adopt open source, Build the minimum, revisit later.
+    Q{"Does it differentiate<br/>the business?"}
+    Q -->|"yes, it is core"| B["Build"]
+    Q -->|"no, it is a commodity"| G{"Is there a managed service<br/>that meets the requirements?"}
+    G -->|"yes"| M["Use managed"]
+    G -->|"no"| C{"Does an off-the-shelf<br/>product fit?"}
+    C -->|"yes"| P["Buy or adopt open source"]
+    C -->|"no"| B2["Build the minimum,<br/>revisit later"]
+```
+
+Factors to weigh:
+- **Total cost**: license or usage, plus operations, on-call, upgrades and integration over years.
+- **Lock-in**: how much leaving would cost, and whether that risk is acceptable.
+- **Time to value**: building almost always takes longer than estimated.
+- **Team skills**: running your own distributed database requires specialists.
+
+<Tradeoffs
+  pros={[
+    'Justifiable, reviewable decisions instead of personal preference.',
+    'Analysis effort proportional to the cost of being wrong.',
+    'Engineering focus on what differentiates the business.',
+  ]}
+  cons={[
+    'Matrices can lend false precision to subjective judgments.',
+    'Long analyses delay reversible decisions.',
+    'Managed services bring lock-in and costs that grow with usage.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'A weighted matrix for long-term technology choices.',
+    'Classifying decisions by reversibility before choosing the process.',
+    'Managed services for infrastructure that does not differentiate the business.',
+  ]}
+  avoid={[
+    'Analyzing for weeks a decision that is easy to undo.',
+    'Building a commodity in-house for technical taste.',
+  ]}
+/>
+
+<Pitfall title="Resume-driven choices">
+Picking a technology because it is interesting to learn, not because it solves the problem better, is common and expensive. If the matrix only works with a huge weight on "the team wants to use it", say so out loud.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a one-way door decision?', a: 'A decision that is expensive or impossible to reverse, deserving careful analysis, a prototype and a record.' },
+    { q: 'What does deciding at the last responsible moment mean?', a: 'Delaying the decision until not deciding would start to cost a lot, gaining information without causing delay.' },
+    { q: 'What is a trade-off point?', a: 'A decision that improves one quality attribute and worsens another, like replication raising availability and write latency.' },
+    { q: 'When should you build rather than buy?', a: 'When the component differentiates the business or no ready-made option meets the essential requirements.' },
+  ]}
+/>
+
+<Related slugs={['architecture-practice/adr-rfc', 'architecture-practice/quality-attributes', 'data/cap-pacelc', 'architecture-practice/evolutionary-architecture']} />
+
+## Further reading
+
+- SEI, [*Architecture Tradeoff Analysis Method (ATAM)*](https://www.sei.cmu.edu/library/architecture-tradeoff-analysis-method-collection/).
+- Martin Fowler, [*Utility vs Strategic Dichotomy*](https://martinfowler.com/bliki/UtilityVsStrategicDichotomy.html) (2010).
+- Mary and Tom Poppendieck, *Lean Software Development* (2003), origin of the "last responsible moment".
