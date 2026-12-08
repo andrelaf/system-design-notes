@@ -1,0 +1,109 @@
+---
+title: Team Topologies and Conway's law
+description: How team structure shapes architecture, the four team types and the three interaction modes.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Conway's law** says systems end up mirroring the communication structure of the organizations that build them. **Team Topologies** uses that deliberately: instead of designing the architecture and then distributing teams, it designs the teams to produce the desired architecture (the **inverse Conway maneuver**). The model offers **four team types**, **three interaction modes** and one central criterion: the **cognitive load** each team can carry.
+</TLDR>
+
+## Conway's law in practice
+
+- Three teams working on a compiler tend to produce a three-pass compiler.
+- If front end, back end and database are separate teams, every feature crosses three queues and the system grows coupled layers.
+- If two services belong to teams that barely talk, the integration between them will be the most fragile part of the system.
+
+The **inverse maneuver** starts from the target architecture: want independent services per domain? Create independent teams per domain, owning them end to end.
+
+## The four team types
+
+| Type | Mission | Example |
+|---|---|---|
+| **Stream-aligned** | Deliver continuous value on a business flow, end to end | Checkout team, seller onboarding team |
+| **Platform** | Provide internal services that reduce other teams' load | Deploy platform, observability, data |
+| **Enabling** | Help other teams acquire capabilities, for a limited time | Testing, security or performance specialists |
+| **Complicated-subsystem** | Own a part that requires highly specialized knowledge | Pricing engine, video processing |
+
+Most teams should be **stream-aligned**; the other three exist so those can flow faster.
+
+## The three interaction modes
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: The three interaction modes
+    accDescr: Elements: Stream-aligned team Checkout, Collaboration time-boxed, Stream-aligned team Payments, Platform team, X-as-a-Service, Enabling team Observability, Facilitating, Complicated-subsystem Anti-fraud.
+    S1["Stream-aligned team<br/>Checkout"] <-->|"Collaboration<br/>time-boxed"| S2["Stream-aligned team<br/>Payments"]
+    P["Platform team"] -->|"X-as-a-Service"| S1
+    P -->|"X-as-a-Service"| S2
+    E["Enabling team<br/>Observability"] -.->|"Facilitating"| S1
+    C["Complicated-subsystem<br/>Anti-fraud"] -->|"X-as-a-Service"| S2
+```
+
+| Mode | How it works | When |
+|---|---|---|
+| **Collaboration** | Two teams work closely together | Discovery and innovation; should be time-boxed |
+| **X-as-a-Service** | One team consumes another team's service with little interaction | Stable, well-defined boundaries |
+| **Facilitating** | One team helps another learn and get unblocked | Adopting new practices and tools |
+
+Interactions should be **deliberate** and change over time: collaboration during discovery, X-as-a-Service once the boundary stabilizes.
+
+## Cognitive load
+
+A team can only master a limited set of domains and technologies. When load exceeds that limit, quality drops and delivery slows. Warning signs: the team owns many unrelated services, every incident needs a different person, onboarding takes months. Remedies: split responsibilities by domain, move repeated capabilities into the platform and use enabling teams.
+
+## The team API
+
+Each team makes explicit how it interacts with others: what it offers (services, libraries, documentation), how to make requests, communication channels, support hours and versioning practices. This reduces interruptions and makes collaboration predictable.
+
+<Tradeoffs
+  pros={[
+    'Aligns organizational structure with the desired architecture.',
+    'Reduces dependencies and queues between teams.',
+    'Gives a shared vocabulary to discuss organization and platforms.',
+  ]}
+  cons={[
+    'Reorganizations carry a high human cost and take months to settle.',
+    'Poorly run platforms become bottlenecks instead of accelerators.',
+    'Measuring cognitive load is subjective.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Organizations with several teams delivering on the same product.',
+    'Before or during a migration from a monolith to services.',
+    'To justify and design a platform team.',
+  ]}
+  avoid={[
+    'Copying another company\'s structure without looking at your own value stream.',
+    'Creating a platform team before repeated needs exist.',
+  ]}
+/>
+
+<Pitfall title="Microservices with teams organized by layer">
+Splitting the system into services by domain while keeping front-end, back-end and database teams makes every change cross three teams and coordinate several deploys. The architecture becomes distributed and the coupling remains, now in the organization.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does Conway\'s law state?', a: 'That system design tends to copy the communication structure of the organization that builds it.' },
+    { q: 'What is the inverse Conway maneuver?', a: 'Designing the team structure according to the desired architecture, so the system evolves in that direction.' },
+    { q: 'What are the four team types?', a: 'Stream-aligned, platform, enabling and complicated-subsystem.' },
+    { q: 'Why should collaboration between teams be time-boxed?', a: 'It is expensive in communication; it serves discovery and should evolve into X-as-a-Service once the boundary stabilizes.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'architecture/monolith-microservices', 'architecture-practice/technical-debt', 'craft/broken-windows']} />
+
+## Further reading
+
+- Matthew Skelton and Manuel Pais, *Team Topologies* (2nd ed., 2025) and the [key concepts](https://teamtopologies.com/key-concepts).
+- Melvin Conway, [*How Do Committees Invent?*](http://www.melconway.com/Home/Committees_Paper.html) (Datamation, 1968).
+- Martin Fowler, [*Conway's Law*](https://martinfowler.com/bliki/ConwaysLaw.html) (2022).

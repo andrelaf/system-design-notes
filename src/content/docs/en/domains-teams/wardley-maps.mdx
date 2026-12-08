@@ -1,0 +1,107 @@
+---
+title: Wardley Maps
+description: Maps that position a business's components by visibility to the user and by maturity, to guide strategic decisions.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **Wardley Map** places the components of a solution on two axes: **visibility to the user** (vertical) and **evolution** (horizontal), from new and uncertain to commodity. The map shows **where to innovate, where to standardize and where to buy**, and how the landscape will shift, since everything tends to move right over time. It bridges business strategy and architecture decisions.
+</TLDR>
+
+## The two axes
+
+**Vertical, value chain**: at the top, the user need; below, the components it depends on, increasingly less visible.
+
+**Horizontal, evolution**:
+
+| Stage | Characteristics | Example today |
+|---|---|---|
+| **Genesis** | New, uncertain, changing fast, few understand it | Domain-specific autonomous agents |
+| **Custom-built** | Built to order, every company does it differently | An in-house recommendation engine |
+| **Product** | Several comparable options on the market | Observability tools, CRMs |
+| **Commodity** | Standardized, predictable, pay per use | Cloud compute, storage, electricity |
+
+## A simplified map
+
+```mermaid
+quadrantChart
+    accTitle: Diagram: A simplified map
+    title Online store: visibility and evolution
+    x-axis Genesis --> Commodity
+    y-axis Invisible --> Visible to the user
+    Shopping experience: [0.45, 0.92]
+    Recommendations: [0.25, 0.7]
+    Checkout: [0.55, 0.75]
+    Payments: [0.72, 0.55]
+    Search: [0.58, 0.4]
+    Database: [0.82, 0.28]
+    Compute: [0.93, 0.1]
+```
+
+In a full map, lines connect each component to its dependencies, and arrows show where each is evolving.
+
+## What the map teaches
+
+- **Method follows evolution**: genesis calls for experimentation and small teams; commodity calls for efficiency and outsourcing. Using one method for everything is a common mistake.
+- **Build vs buy made visible**: building something already commoditized wastes effort; outsourcing what differentiates gives away the advantage.
+- **Inertia**: custom components the market has already turned into products or services are migration candidates.
+- **Anticipation**: what is custom today tends to become a product; design boundaries that allow swapping the implementation later.
+
+## Relationship to architecture
+
+| Position on the map | Architecture implication |
+|---|---|
+| Genesis, highly visible | Flexible architecture, frequent deploys, sacrificial architecture |
+| Custom-built in the business core | Invest in the domain model, tests and a dedicated team |
+| Product or commodity | Managed service, with an abstraction layer to reduce lock-in |
+
+<Tradeoffs
+  pros={[
+    'Makes the strategy behind technical choices explicit and debatable.',
+    'Helps decide where to invest your own effort and where to use the market.',
+    'Anticipates change instead of reacting to it.',
+  ]}
+  cons={[
+    'Positioning components is subjective and requires market knowledge.',
+    'Takes practice to produce value beyond a nice drawing.',
+    'Maps age and need to be revisited.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Platform and build vs buy decisions with multi-year impact.',
+    'Strategic product and technology planning.',
+    'To explain to executives why to invest in one component and not another.',
+  ]}
+  avoid={[
+    'Tactical, reversible day-to-day decisions.',
+    'Maps drawn by one person without checking them with people who know the market.',
+  ]}
+/>
+
+<Pitfall title="Treating a commodity as a differentiator">
+Teams that run their own queueing, authentication or deploy system because "ours is special" spend effort that could go to the business core. The map helps ask: does this differentiate what the user perceives?
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What are the axes of a Wardley Map?', a: 'Visibility to the user on the vertical axis, and evolution from genesis to commodity on the horizontal axis.' },
+    { q: 'What are the four stages of evolution?', a: 'Genesis, custom-built, product and commodity.' },
+    { q: 'Why use different methods per stage?', a: 'Genesis demands experimentation and tolerance for uncertainty, while commodity demands efficiency and predictability.' },
+    { q: 'What does the map suggest about a commodity built in-house?', a: 'That it is a candidate to be replaced by a market service or product, freeing effort for the core.' },
+  ]}
+/>
+
+<Related slugs={['architecture-practice/tradeoff-analysis', 'domains-teams/strategic-ddd', 'architecture-practice/evolutionary-architecture', 'domains-teams/team-topologies']} />
+
+## Further reading
+
+- Simon Wardley, [*Wardley Maps*](https://medium.com/wardleymaps), a book published for free in chapters.
+- Ben Mosior, [*Learn Wardley Mapping*](https://learnwardleymapping.com/).

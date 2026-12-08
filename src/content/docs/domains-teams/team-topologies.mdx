@@ -1,0 +1,109 @@
+---
+title: Team Topologies e a Lei de Conway
+description: Como a estrutura dos times molda a arquitetura, os quatro tipos de time e os três modos de interação.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+A **Lei de Conway** diz que sistemas acabam espelhando a estrutura de comunicação das organizações que os constroem. **Team Topologies** usa isso a favor: em vez de desenhar a arquitetura e depois distribuir times, desenha os times para produzir a arquitetura desejada (a **manobra inversa de Conway**). O modelo propõe **quatro tipos de time**, **três modos de interação** e um critério central: a **carga cognitiva** que cada time consegue suportar.
+</TLDR>
+
+## A Lei de Conway na prática
+
+- Três times trabalhando num compilador tendem a produzir um compilador de três passes.
+- Se front-end, back-end e banco são times separados, cada funcionalidade atravessa três filas e o sistema ganha camadas acopladas.
+- Se dois serviços pertencem a times que mal conversam, a integração entre eles será a parte mais frágil do sistema.
+
+A **manobra inversa** parte da arquitetura alvo: quer serviços independentes por domínio? Crie times independentes por domínio, donos de ponta a ponta.
+
+## Os quatro tipos de time
+
+| Tipo | Missão | Exemplo |
+|---|---|---|
+| **Stream-aligned** | Entregar valor contínuo num fluxo de negócio, de ponta a ponta | Time de checkout, time de onboarding de vendedores |
+| **Platform** | Oferecer serviços internos que reduzem a carga dos outros times | Plataforma de deploy, observabilidade, dados |
+| **Enabling** | Ajudar outros times a adquirir capacidades, por tempo limitado | Especialistas em testes, segurança ou performance |
+| **Complicated-subsystem** | Cuidar de uma parte que exige conhecimento muito especializado | Motor de precificação, processamento de vídeo |
+
+A maioria dos times deve ser **stream-aligned**; os outros três existem para que esses fluam mais rápido.
+
+## Os três modos de interação
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Os três modos de interação
+    accDescr: Elementos: Time stream-aligned Checkout, Colaboração por tempo limitado, Time stream-aligned Pagamentos, Time de plataforma, X-as-a-Service, Time enabling Observabilidade, Facilitação, Complicated-subsystem Antifraude.
+    S1["Time stream-aligned<br/>Checkout"] <-->|"Colaboração<br/>por tempo limitado"| S2["Time stream-aligned<br/>Pagamentos"]
+    P["Time de plataforma"] -->|"X-as-a-Service"| S1
+    P -->|"X-as-a-Service"| S2
+    E["Time enabling<br/>Observabilidade"] -.->|"Facilitação"| S1
+    C["Complicated-subsystem<br/>Antifraude"] -->|"X-as-a-Service"| S2
+```
+
+| Modo | Como funciona | Quando |
+|---|---|---|
+| **Colaboração** | Dois times trabalham juntos de perto | Descoberta e inovação; deve ter prazo |
+| **X-as-a-Service** | Um time consome o serviço do outro com pouca interação | Fronteiras estáveis e bem definidas |
+| **Facilitação** | Um time ajuda o outro a aprender e destravar | Adoção de práticas e ferramentas novas |
+
+Interações devem ser **deliberadas** e mudar com o tempo: colaboração na descoberta, X-as-a-Service quando a fronteira estabiliza.
+
+## Carga cognitiva
+
+Um time só consegue dominar um conjunto limitado de domínios e tecnologias. Quando a carga passa do limite, a qualidade cai e as entregas desaceleram. Sinais de alerta: o time cuida de muitos serviços sem relação, cada incidente exige alguém diferente, o onboarding leva meses. Remédios: dividir responsabilidades por domínio, mover capacidades repetidas para a plataforma e usar times enabling.
+
+## A API do time
+
+Cada time deixa explícito como interage com os outros: o que oferece (serviços, bibliotecas, documentação), como receber pedidos, canais de comunicação, horários de suporte e práticas de versionamento. Isso reduz interrupções e torna previsível a colaboração.
+
+<Tradeoffs
+  pros={[
+    'Alinha a estrutura organizacional à arquitetura desejada.',
+    'Reduz dependências e filas entre times.',
+    'Dá vocabulário comum para discutir organização e plataforma.',
+  ]}
+  cons={[
+    'Reorganizações têm custo humano alto e levam meses para estabilizar.',
+    'Plataformas mal geridas viram gargalos em vez de aceleradores.',
+    'Medir carga cognitiva é subjetivo.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Organizações com vários times entregando no mesmo produto.',
+    'Antes ou durante a migração de um monólito para serviços.',
+    'Para justificar e desenhar um time de plataforma.',
+  ]}
+  avoid={[
+    'Copiar a estrutura de outra empresa sem olhar o próprio fluxo de valor.',
+    'Criar um time de plataforma antes de existirem necessidades repetidas.',
+  ]}
+/>
+
+<Pitfall title="Microsserviços com times organizados por camada">
+Dividir o sistema em serviços por domínio, mas manter times de front-end, back-end e banco, faz cada mudança atravessar três times e coordenar vários deploys. A arquitetura fica distribuída e o acoplamento continua, agora na organização.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que diz a Lei de Conway?', a: 'Que o design dos sistemas tende a copiar a estrutura de comunicação da organização que os constrói.' },
+    { q: 'O que é a manobra inversa de Conway?', a: 'Desenhar a estrutura dos times de acordo com a arquitetura desejada, para que o sistema evolua nessa direção.' },
+    { q: 'Quais são os quatro tipos de time?', a: 'Stream-aligned, platform, enabling e complicated-subsystem.' },
+    { q: 'Por que a colaboração entre times deve ter prazo?', a: 'Porque é cara em comunicação; serve para descoberta e deve evoluir para X-as-a-Service quando a fronteira estabilizar.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'architecture/monolith-microservices', 'architecture-practice/technical-debt', 'craft/broken-windows']} />
+
+## Para aprofundar
+
+- Matthew Skelton e Manuel Pais, *Team Topologies* (2ª ed., 2025) e os [conceitos principais](https://teamtopologies.com/key-concepts).
+- Melvin Conway, [*How Do Committees Invent?*](http://www.melconway.com/Home/Committees_Paper.html) (Datamation, 1968).
+- Martin Fowler, [*Conway's Law*](https://martinfowler.com/bliki/ConwaysLaw.html) (2022).

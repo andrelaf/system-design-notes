@@ -5,7 +5,7 @@ description: What this notebook is, who writes it and how it evolves.
 
 **System Design Notes** is my study notebook on systems architecture, open to anyone who wants to use it.
 
-I am André Amorim, a software engineer. I study System Design continuously and, instead of leaving what I learn scattered across loose notes, I organize it here as short notes with my own examples and diagrams drawn for this site.
+I study System Design continuously and, instead of leaving what I learn scattered across loose notes, I organize it here as short notes with my own examples and diagrams drawn for this site.
 
 ## What you will find
 

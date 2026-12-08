@@ -5,7 +5,7 @@ description: O que é este caderno, quem escreve e como ele evolui.
 
 **System Design Notes** é o meu caderno de estudo de arquitetura de sistemas, aberto para quem quiser consultar.
 
-Eu sou André Amorim, engenheiro de software. Estudo System Design de forma contínua e, em vez de deixar o que aprendo espalhado em anotações soltas, organizo tudo aqui em notas curtas, com exemplos próprios e diagramas desenhados para este site.
+Estudo System Design de forma contínua e, em vez de deixar o que aprendo espalhado em anotações soltas, organizo tudo aqui em notas curtas, com exemplos próprios e diagramas desenhados para este site.
 
 ## O que você encontra aqui
 

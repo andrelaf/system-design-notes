@@ -1,0 +1,115 @@
+---
+title: Event Storming
+description: Oficina colaborativa para descobrir um domínio a partir dos eventos de negócio e chegar a fronteiras, comandos e políticas.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Event Storming** é uma oficina em que especialistas do negócio e engenheiros mapeiam um processo colando post-its numa parede longa, a partir dos **eventos de domínio**: fatos no passado, como "Pedido confirmado". Em poucas horas, aparecem o fluxo real, as divergências entre áreas, os gargalos e as fronteiras naturais entre contextos. É uma das formas mais rápidas de alinhar entendimento antes de desenhar sistemas.
+</TLDR>
+
+## Os três níveis
+
+| Nível | Objetivo | Participantes | Resultado |
+|---|---|---|---|
+| **Big Picture** | Entender o negócio de ponta a ponta | Muitas áreas, 10 a 30 pessoas | Linha do tempo, hotspots, contextos candidatos |
+| **Process Level** | Detalhar um processo específico | Time do processo e especialistas | Comandos, políticas, atores e sistemas |
+| **Design Level** | Desenhar o software | Time de engenharia e especialistas | Agregados, regras e eventos para implementar |
+
+## A gramática das cores
+
+| Cor | Elemento | Exemplo |
+|---|---|---|
+| Laranja | **Evento de domínio** (passado) | Pagamento aprovado |
+| Azul | **Comando** (intenção) | Aprovar pagamento |
+| Amarelo pequeno | **Ator** (quem decide) | Analista de crédito |
+| Amarelo grande | **Agregado** (quem garante a regra) | Pedido |
+| Lilás | **Política** ("sempre que X, faça Y") | Sempre que o pagamento for aprovado, reservar estoque |
+| Rosa grande | **Sistema externo** | Gateway de pagamento |
+| Verde | **Modelo de leitura** (informação para decidir) | Limite de crédito disponível |
+| Vermelho | **Hotspot** (dúvida, conflito, problema) | "Ninguém sabe quem cancela pedidos parados" |
+
+As cores variam entre facilitadores. O importante é manter uma legenda visível na parede.
+
+## O fluxo que se repete
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: O fluxo que se repete
+    accDescr: Elementos: Ator, Comando, Modelo de leitura, Agregado ou sistema externo, Evento de domínio, Política, Próximo comando.
+    A["Ator"] --> C["Comando"]
+    RM["Modelo de leitura"] -.-> A
+    C --> AG["Agregado ou<br/>sistema externo"]
+    AG --> E["Evento de domínio"]
+    E --> P["Política"]
+    P --> C2["Próximo comando"]
+```
+
+Ler essa sequência na parede é ler o processo: alguém, olhando certa informação, toma uma decisão, que gera um fato, que dispara uma regra automática, que gera a próxima decisão.
+
+## Roteiro de uma sessão Big Picture
+
+1. **Caos**: todos colam eventos em laranja, sem ordem, por 20 a 30 minutos.
+2. **Linha do tempo**: o grupo ordena os eventos e elimina duplicatas.
+3. **Marcos e fases**: eventos que separam etapas do negócio ("pedido entregue").
+4. **Hotspots**: conflitos e dúvidas viram post-its vermelhos; ninguém resolve na hora.
+5. **Atores e sistemas**: quem participa de cada trecho.
+6. **Fronteiras**: grupos de eventos com linguagem e donos próprios sugerem **bounded contexts**.
+
+## Dicas de facilitação
+
+- Parede longa (ou quadro virtual) e espaço para andar; nada de cadeiras ao redor de uma mesa.
+- Os especialistas certos na sala valem mais do que qualquer técnica.
+- Comece pelos eventos, não pelos sistemas atuais, para não reproduzir as limitações de hoje.
+- Fotografe e registre; o resultado vira insumo para ADRs, context map e backlog.
+
+<Tradeoffs
+  pros={[
+    'Alinha negócio e engenharia numa linguagem comum em poucas horas.',
+    'Revela conflitos e lacunas do processo cedo e de forma visual.',
+    'Produz candidatos a bounded contexts e eventos de integração.',
+  ]}
+  cons={[
+    'Depende de reunir as pessoas certas ao mesmo tempo.',
+    'Facilitação ruim vira discussão sem resultado.',
+    'O resultado precisa ser refinado depois; não é um design pronto.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'No início de um produto ou ao entrar num domínio desconhecido.',
+    'Antes de dividir um monólito ou redesenhar um processo crítico.',
+    'Para integrar times novos ao domínio.',
+  ]}
+  avoid={[
+    'Processos triviais e bem conhecidos.',
+    'Sessões sem especialistas do negócio, só com engenheiros.',
+  ]}
+/>
+
+<Pitfall title="Começar pelos sistemas atuais">
+Quando a oficina descreve telas e tabelas em vez de fatos do negócio, o resultado reproduz o legado com outro nome. Pergunte sempre "o que aconteceu no negócio?", e não "o que o sistema faz?".
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um evento de domínio?', a: 'Um fato relevante para o negócio que já aconteceu, escrito no passado, como Pagamento aprovado.' },
+    { q: 'Qual a diferença entre comando e política?', a: 'O comando é uma intenção disparada por um ator; a política é uma regra automática do tipo sempre que X, faça Y.' },
+    { q: 'O que é um hotspot no Event Storming?', a: 'Um ponto de dúvida, conflito ou problema registrado para ser tratado depois, sem travar a sessão.' },
+    { q: 'Como o Event Storming ajuda a definir bounded contexts?', a: 'Grupos de eventos com linguagem, atores e donos próprios indicam fronteiras naturais entre contextos.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'distributed-patterns/event-sourcing', 'communication/messaging', 'architecture-practice/adr-rfc']} />
+
+## Para aprofundar
+
+- Alberto Brandolini, [*EventStorming*](https://www.eventstorming.com/) e o livro [*Introducing EventStorming*](https://leanpub.com/introducing_eventstorming).
+- DDD Crew, [*EventStorming Glossary & Cheat sheet*](https://github.com/ddd-crew/eventstorming-glossary-cheat-sheet).

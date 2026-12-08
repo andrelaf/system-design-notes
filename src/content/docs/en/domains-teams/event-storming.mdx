@@ -1,0 +1,115 @@
+---
+title: Event Storming
+description: A collaborative workshop to discover a domain from its business events and arrive at boundaries, commands and policies.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Event Storming** is a workshop where domain experts and engineers map a process by sticking notes on a long wall, starting from **domain events**: facts in the past tense, such as "Order confirmed". Within a few hours, the real flow, disagreements between areas, bottlenecks and natural boundaries between contexts emerge. It is one of the fastest ways to align understanding before designing systems.
+</TLDR>
+
+## The three levels
+
+| Level | Goal | Participants | Outcome |
+|---|---|---|---|
+| **Big Picture** | Understand the business end to end | Many areas, 10 to 30 people | Timeline, hotspots, candidate contexts |
+| **Process Level** | Detail one specific process | The process team and experts | Commands, policies, actors and systems |
+| **Design Level** | Design the software | Engineering team and experts | Aggregates, rules and events to implement |
+
+## The color grammar
+
+| Color | Element | Example |
+|---|---|---|
+| Orange | **Domain event** (past tense) | Payment approved |
+| Blue | **Command** (intent) | Approve payment |
+| Small yellow | **Actor** (who decides) | Credit analyst |
+| Large yellow | **Aggregate** (who enforces the rule) | Order |
+| Lilac | **Policy** ("whenever X, do Y") | Whenever a payment is approved, reserve stock |
+| Large pink | **External system** | Payment gateway |
+| Green | **Read model** (information for deciding) | Available credit limit |
+| Red | **Hotspot** (question, conflict, problem) | "Nobody knows who cancels stalled orders" |
+
+Colors vary between facilitators. What matters is keeping a visible legend on the wall.
+
+## The recurring flow
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: The recurring flow
+    accDescr: Elements: Actor, Command, Read model, Aggregate or external system, Domain event, Policy, Next command.
+    A["Actor"] --> C["Command"]
+    RM["Read model"] -.-> A
+    C --> AG["Aggregate or<br/>external system"]
+    AG --> E["Domain event"]
+    E --> P["Policy"]
+    P --> C2["Next command"]
+```
+
+Reading this sequence on the wall is reading the process: someone, looking at some information, makes a decision, which produces a fact, which triggers an automatic rule, which produces the next decision.
+
+## A Big Picture session script
+
+1. **Chaos**: everyone sticks orange events, in no order, for 20 to 30 minutes.
+2. **Timeline**: the group orders the events and removes duplicates.
+3. **Milestones and phases**: events that separate business stages ("order delivered").
+4. **Hotspots**: conflicts and questions become red notes; nobody resolves them on the spot.
+5. **Actors and systems**: who takes part in each stretch.
+6. **Boundaries**: clusters of events with their own language and owners suggest **bounded contexts**.
+
+## Facilitation tips
+
+- A long wall (or virtual board) and room to walk; no chairs around a table.
+- The right experts in the room are worth more than any technique.
+- Start from events, not current systems, so you do not reproduce today's limitations.
+- Photograph and record; the outcome feeds ADRs, the context map and the backlog.
+
+<Tradeoffs
+  pros={[
+    'Aligns business and engineering on a common language in a few hours.',
+    'Surfaces process conflicts and gaps early and visually.',
+    'Produces candidate bounded contexts and integration events.',
+  ]}
+  cons={[
+    'Depends on gathering the right people at the same time.',
+    'Poor facilitation turns into discussion without results.',
+    'The outcome must be refined later; it is not a finished design.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'At the start of a product or when entering an unfamiliar domain.',
+    'Before splitting a monolith or redesigning a critical process.',
+    'To onboard new teams into the domain.',
+  ]}
+  avoid={[
+    'Trivial, well-known processes.',
+    'Sessions without domain experts, with engineers only.',
+  ]}
+/>
+
+<Pitfall title="Starting from the current systems">
+When the workshop describes screens and tables instead of business facts, the result reproduces the legacy under a new name. Always ask "what happened in the business?", not "what does the system do?".
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a domain event?', a: 'A business-relevant fact that has already happened, written in the past tense, such as Payment approved.' },
+    { q: 'What is the difference between a command and a policy?', a: 'A command is an intent triggered by an actor; a policy is an automatic rule of the form whenever X, do Y.' },
+    { q: 'What is a hotspot in Event Storming?', a: 'A point of doubt, conflict or problem recorded to be handled later, without blocking the session.' },
+    { q: 'How does Event Storming help define bounded contexts?', a: 'Clusters of events with their own language, actors and owners indicate natural boundaries between contexts.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'distributed-patterns/event-sourcing', 'communication/messaging', 'architecture-practice/adr-rfc']} />
+
+## Further reading
+
+- Alberto Brandolini, [*EventStorming*](https://www.eventstorming.com/) and the book [*Introducing EventStorming*](https://leanpub.com/introducing_eventstorming).
+- DDD Crew, [*EventStorming Glossary & Cheat sheet*](https://github.com/ddd-crew/eventstorming-glossary-cheat-sheet).

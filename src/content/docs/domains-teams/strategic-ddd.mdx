@@ -1,0 +1,107 @@
+---
+title: DDD estratégico e context mapping
+description: Subdomínios, bounded contexts e os padrões de relacionamento entre contextos que definem como modelos e times se integram.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O lado **estratégico** do Domain-Driven Design responde onde investir e onde traçar fronteiras. Primeiro, classifica o negócio em **subdomínios** (núcleo, suporte e genérico) para saber onde está a vantagem competitiva. Depois, divide o software em **bounded contexts**, cada um com seu modelo e sua linguagem. Por fim, um **context map** explicita como os contextos se relacionam, e esse relacionamento é tanto técnico quanto político: quem depende de quem e quem manda no contrato.
+</TLDR>
+
+## Subdomínios
+
+| Tipo | O que é | Exemplo num marketplace | Estratégia |
+|---|---|---|---|
+| **Núcleo** (core) | O que diferencia o negócio | Precificação dinâmica, ranqueamento de ofertas | Construir, com os melhores engenheiros |
+| **Suporte** | Necessário e específico, mas não diferencia | Cadastro de vendedores, gestão de devoluções | Construir de forma simples ou terceirizar |
+| **Genérico** | Problema resolvido igual em toda empresa | Autenticação, envio de e-mail, contabilidade | Comprar ou usar serviço pronto |
+
+Essa classificação conversa diretamente com a decisão de [build vs buy](../../architecture-practice/tradeoff-analysis/): investir esforço próprio no núcleo e usar o mercado no resto.
+
+## Bounded contexts e linguagem ubíqua
+
+Um **bounded context** é uma fronteira dentro da qual cada termo tem um significado só. "Pedido" no contexto de Vendas é uma intenção de compra com carrinho e cupom; em Logística é um volume com peso e endereço. Tentar um modelo único de "Pedido" para toda a empresa gera uma entidade gigante que ninguém entende. Dentro de cada contexto, código, conversas e documentação usam a mesma **linguagem ubíqua**.
+
+## Padrões de context mapping
+
+| Padrão | Relação | Quando aparece |
+|---|---|---|
+| **Partnership** | Dois times evoluem juntos, coordenando mudanças | Contextos muito acoplados com objetivos comuns |
+| **Shared Kernel** | Compartilham um pedaço pequeno de modelo ou código | Conceitos realmente idênticos; exige muita coordenação |
+| **Customer/Supplier** | O fornecedor (upstream) prioriza necessidades do cliente (downstream) | Times com bom relacionamento e planejamento conjunto |
+| **Conformist** | O downstream adota o modelo do upstream como ele é | Upstream sem incentivo para mudar, como um sistema de outra área |
+| **Anti-Corruption Layer** | O downstream traduz o modelo externo para o seu | Legados ou fornecedores com modelos ruins ou instáveis |
+| **Open Host Service** | O upstream oferece uma API pensada para muitos consumidores | Plataformas e serviços usados por vários times |
+| **Published Language** | Um formato de troca documentado e estável | Eventos públicos, padrões da indústria |
+| **Separate Ways** | Sem integração; cada um resolve do seu jeito | Quando integrar custa mais que duplicar |
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Padrões de context mapping
+    accDescr: Elementos: Vendas (núcleo), Customer/Supplier eventos de pedido, Logística (suporte), Conformist, Identidade (genérico, SaaS), Anti-Corruption Layer, Transportadora (sistema externo), Pagamentos, Open Host Service + Published Language, Faturamento.
+    V["Vendas<br/>(núcleo)"] -->|"Customer/Supplier<br/>eventos de pedido"| L["Logística<br/>(suporte)"]
+    V -->|"Conformist"| ID["Identidade<br/>(genérico, SaaS)"]
+    L -->|"Anti-Corruption Layer"| T["Transportadora<br/>(sistema externo)"]
+    P["Pagamentos"] -->|"Open Host Service<br/>+ Published Language"| V
+    P --> F["Faturamento"]
+```
+
+Ler o mapa revela riscos: um contexto **núcleo** conformista a um fornecedor fraco é um problema estratégico; muitos contextos dependentes de um único upstream mostram onde está o gargalo organizacional.
+
+## Do mapa à arquitetura
+
+- Bounded contexts são os **melhores candidatos a fronteiras de serviço** e de time.
+- Relações upstream e downstream indicam quem publica contratos e quem os consome.
+- Uma ACL vira um componente concreto: adaptadores que isolam o modelo interno.
+
+<Tradeoffs
+  pros={[
+    'Concentra investimento onde está a vantagem competitiva.',
+    'Fronteiras claras reduzem acoplamento e ambiguidade de termos.',
+    'O context map torna visíveis dependências técnicas e políticas.',
+  ]}
+  cons={[
+    'Exige tempo com especialistas do negócio para acertar as fronteiras.',
+    'Fronteiras erradas no início são caras de mover depois.',
+    'A tradução entre modelos adiciona código e latência.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Domínios complexos com várias áreas de negócio e times.',
+    'Antes de dividir um monólito em serviços.',
+    'Para decidir onde construir e onde comprar.',
+  ]}
+  avoid={[
+    'CRUDs simples, em que a modelagem estratégica pesa mais do que ajuda.',
+    'Definir contextos só pela estrutura atual de tabelas.',
+  ]}
+/>
+
+<Pitfall title="Um modelo canônico para a empresa toda">
+A tentação de criar "o modelo de Cliente da empresa" gera uma entidade com centenas de campos, dona de ninguém e que todo time precisa coordenar para mudar. Modelos diferentes por contexto, ligados por identificadores e traduções, envelhecem muito melhor.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Quais são os três tipos de subdomínio?', a: 'Núcleo, que diferencia o negócio; suporte, específico mas não diferencial; e genérico, resolvido igual em qualquer empresa.' },
+    { q: 'O que é um bounded context?', a: 'Uma fronteira dentro da qual um modelo e seus termos têm significado único e consistente.' },
+    { q: 'Quando usar uma Anti-Corruption Layer?', a: 'Quando o modelo de um sistema upstream é ruim ou instável e não se quer que ele contamine o modelo próprio.' },
+    { q: 'O que significa uma relação conformista?', a: 'O downstream adota o modelo do upstream sem tradução, normalmente porque não tem poder para influenciá-lo.' },
+  ]}
+/>
+
+<Related slugs={['architecture/monolith-microservices', 'architecture/strangler-fig', 'domains-teams/event-storming', 'domains-teams/team-topologies']} />
+
+## Para aprofundar
+
+- Eric Evans, *Domain-Driven Design* (2003), parte IV sobre design estratégico.
+- Martin Fowler, [*Bounded Context*](https://martinfowler.com/bliki/BoundedContext.html) (2014).
+- DDD Crew, [*Context Mapping*](https://github.com/ddd-crew/context-mapping) e [*Bounded Context Canvas*](https://github.com/ddd-crew/bounded-context-canvas).

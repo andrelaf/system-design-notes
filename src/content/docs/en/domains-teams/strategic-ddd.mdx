@@ -1,0 +1,107 @@
+---
+title: Strategic DDD and context mapping
+description: Subdomains, bounded contexts and the relationship patterns between contexts that define how models and teams integrate.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The **strategic** side of Domain-Driven Design answers where to invest and where to draw boundaries. First, it classifies the business into **subdomains** (core, supporting and generic) to find the competitive advantage. Then it splits the software into **bounded contexts**, each with its own model and language. Finally, a **context map** makes explicit how contexts relate, and that relationship is as political as it is technical: who depends on whom and who owns the contract.
+</TLDR>
+
+## Subdomains
+
+| Type | What it is | Marketplace example | Strategy |
+|---|---|---|---|
+| **Core** | What differentiates the business | Dynamic pricing, offer ranking | Build, with your best engineers |
+| **Supporting** | Necessary and specific, but not differentiating | Seller onboarding, returns management | Build simply or outsource |
+| **Generic** | A problem solved the same way everywhere | Authentication, email sending, accounting | Buy or use an off-the-shelf service |
+
+This classification ties directly into the [build vs buy](../../architecture-practice/tradeoff-analysis/) decision: invest your own effort in the core and use the market for the rest.
+
+## Bounded contexts and ubiquitous language
+
+A **bounded context** is a boundary inside which each term has a single meaning. "Order" in the Sales context is a purchase intent with a cart and a coupon; in Logistics it is a parcel with weight and address. Trying to build one "Order" model for the whole company produces a giant entity nobody understands. Inside each context, code, conversations and documentation use the same **ubiquitous language**.
+
+## Context mapping patterns
+
+| Pattern | Relationship | When it shows up |
+|---|---|---|
+| **Partnership** | Two teams evolve together, coordinating changes | Tightly coupled contexts with shared goals |
+| **Shared Kernel** | They share a small piece of model or code | Truly identical concepts; demands heavy coordination |
+| **Customer/Supplier** | The supplier (upstream) prioritizes the customer's (downstream) needs | Teams with a good relationship and joint planning |
+| **Conformist** | The downstream adopts the upstream model as is | Upstream has no incentive to change, such as another department's system |
+| **Anti-Corruption Layer** | The downstream translates the external model into its own | Legacy systems or vendors with poor or unstable models |
+| **Open Host Service** | The upstream offers an API designed for many consumers | Platforms and services used by several teams |
+| **Published Language** | A documented, stable exchange format | Public events, industry standards |
+| **Separate Ways** | No integration; each solves it their own way | When integrating costs more than duplicating |
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Context mapping patterns
+    accDescr: Elements: Sales (core), Customer/Supplier order events, Logistics (supporting), Conformist, Identity (generic, SaaS), Anti-Corruption Layer, Carrier (external system), Payments, Open Host Service + Published Language, Billing.
+    V["Sales<br/>(core)"] -->|"Customer/Supplier<br/>order events"| L["Logistics<br/>(supporting)"]
+    V -->|"Conformist"| ID["Identity<br/>(generic, SaaS)"]
+    L -->|"Anti-Corruption Layer"| T["Carrier<br/>(external system)"]
+    P["Payments"] -->|"Open Host Service<br/>+ Published Language"| V
+    P --> F["Billing"]
+```
+
+Reading the map reveals risks: a **core** context conforming to a weak supplier is a strategic problem; many contexts depending on a single upstream show where the organizational bottleneck is.
+
+## From map to architecture
+
+- Bounded contexts are the **best candidates for service and team boundaries**.
+- Upstream and downstream relationships show who publishes contracts and who consumes them.
+- An ACL becomes a concrete component: adapters that isolate the internal model.
+
+<Tradeoffs
+  pros={[
+    'Focuses investment where the competitive advantage is.',
+    'Clear boundaries reduce coupling and ambiguous terms.',
+    'The context map makes technical and political dependencies visible.',
+  ]}
+  cons={[
+    'Requires time with domain experts to get boundaries right.',
+    'Early wrong boundaries are expensive to move later.',
+    'Translating between models adds code and latency.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Complex domains with several business areas and teams.',
+    'Before splitting a monolith into services.',
+    'To decide where to build and where to buy.',
+  ]}
+  avoid={[
+    'Simple CRUD apps, where strategic modeling costs more than it helps.',
+    'Defining contexts only from the current table structure.',
+  ]}
+/>
+
+<Pitfall title="One canonical model for the whole company">
+The temptation to create "the company Customer model" yields an entity with hundreds of fields, owned by nobody, that every team must coordinate to change. Different models per context, linked by identifiers and translations, age much better.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What are the three kinds of subdomain?', a: 'Core, which differentiates the business; supporting, specific but not differentiating; and generic, solved the same way at any company.' },
+    { q: 'What is a bounded context?', a: 'A boundary inside which a model and its terms have a single, consistent meaning.' },
+    { q: 'When should you use an Anti-Corruption Layer?', a: 'When an upstream system model is poor or unstable and you do not want it to contaminate your own model.' },
+    { q: 'What does a conformist relationship mean?', a: 'The downstream adopts the upstream model without translation, usually because it has no power to influence it.' },
+  ]}
+/>
+
+<Related slugs={['architecture/monolith-microservices', 'architecture/strangler-fig', 'domains-teams/event-storming', 'domains-teams/team-topologies']} />
+
+## Further reading
+
+- Eric Evans, *Domain-Driven Design* (2003), part IV on strategic design.
+- Martin Fowler, [*Bounded Context*](https://martinfowler.com/bliki/BoundedContext.html) (2014).
+- DDD Crew, [*Context Mapping*](https://github.com/ddd-crew/context-mapping) and [*Bounded Context Canvas*](https://github.com/ddd-crew/bounded-context-canvas).

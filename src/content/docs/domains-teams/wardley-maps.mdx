@@ -1,0 +1,107 @@
+---
+title: Wardley Maps
+description: Mapas que posicionam os componentes de um negócio pela visibilidade ao usuário e pela maturidade, para orientar decisões estratégicas.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **Wardley Map** posiciona os componentes de uma solução em dois eixos: **visibilidade para o usuário** (vertical) e **evolução** (horizontal), de algo novo e incerto até commodity. O mapa mostra **onde inovar, onde padronizar e onde comprar**, e como o cenário vai mudar, porque tudo tende a se mover para a direita com o tempo. É a ponte entre a estratégia do negócio e as decisões de arquitetura.
+</TLDR>
+
+## Os dois eixos
+
+**Vertical, cadeia de valor**: no topo, a necessidade do usuário; abaixo, os componentes de que ela depende, cada vez menos visíveis.
+
+**Horizontal, evolução**:
+
+| Estágio | Características | Exemplo de hoje |
+|---|---|---|
+| **Gênese** | Novo, incerto, mudando rápido, poucos entendem | Agentes autônomos específicos de um domínio |
+| **Customizado** | Construído sob medida, cada empresa faz diferente | Motor de recomendação próprio |
+| **Produto** | Várias opções no mercado, comparáveis | Ferramentas de observabilidade, CRMs |
+| **Commodity** | Padronizado, previsível, cobrado por uso | Computação em nuvem, armazenamento, energia |
+
+## Um mapa simplificado
+
+```mermaid
+quadrantChart
+    accTitle: Diagrama: Um mapa simplificado
+    title Loja online: visibilidade e evolução
+    x-axis Gênese --> Commodity
+    y-axis Invisível --> Visível ao usuário
+    Experiência de compra: [0.45, 0.92]
+    Recomendações: [0.25, 0.7]
+    Checkout: [0.55, 0.75]
+    Pagamentos: [0.72, 0.55]
+    Busca: [0.58, 0.4]
+    Banco de dados: [0.82, 0.28]
+    Computação: [0.93, 0.1]
+```
+
+Num mapa completo, linhas ligam cada componente aos que ele depende, e setas mostram para onde cada um está evoluindo.
+
+## O que o mapa ensina
+
+- **Método conforme a evolução**: gênese pede experimentação e times pequenos; commodity pede eficiência e terceirização. Usar o mesmo método em tudo é um erro comum.
+- **Build vs buy visível**: construir algo que já é commodity desperdiça esforço; terceirizar o que é diferencial entrega a vantagem.
+- **Inércia**: componentes customizados que o mercado já transformou em produto ou serviço são candidatos a migração.
+- **Antecipação**: o que hoje é customizado tende a virar produto; vale desenhar fronteiras que permitam trocar a implementação depois.
+
+## Relação com arquitetura
+
+| Posição no mapa | Implicação de arquitetura |
+|---|---|
+| Gênese, alta visibilidade | Arquitetura flexível, deploy frequente, arquitetura sacrificial |
+| Customizado no núcleo do negócio | Investir em modelo de domínio, testes e time dedicado |
+| Produto ou commodity | Serviço gerenciado, com uma camada de abstração para reduzir lock-in |
+
+<Tradeoffs
+  pros={[
+    'Torna explícita e discutível a estratégia por trás das escolhas técnicas.',
+    'Ajuda a decidir onde investir esforço próprio e onde usar o mercado.',
+    'Antecipa mudanças em vez de reagir a elas.',
+  ]}
+  cons={[
+    'Posicionar componentes é subjetivo e depende de conhecer o mercado.',
+    'Exige prática para gerar valor além de um desenho bonito.',
+    'Mapas envelhecem e precisam ser revisitados.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Decisões de plataforma e de build vs buy com impacto de vários anos.',
+    'Planejamento estratégico de produto e tecnologia.',
+    'Para explicar a executivos por que investir num componente e não em outro.',
+  ]}
+  avoid={[
+    'Decisões táticas e reversíveis do dia a dia.',
+    'Mapas feitos por uma pessoa só, sem confrontar com quem conhece o mercado.',
+  ]}
+/>
+
+<Pitfall title="Tratar commodity como diferencial">
+Times que mantêm o próprio sistema de filas, de autenticação ou de deploy porque "o nosso é especial" gastam esforço que poderia ir para o núcleo do negócio. O mapa ajuda a perguntar: isso diferencia o que o usuário percebe?
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Quais são os eixos de um Wardley Map?', a: 'Visibilidade para o usuário, na vertical, e evolução, de gênese a commodity, na horizontal.' },
+    { q: 'Quais são os quatro estágios de evolução?', a: 'Gênese, customizado, produto e commodity.' },
+    { q: 'Por que usar métodos diferentes por estágio?', a: 'Porque gênese exige experimentação e tolerância à incerteza, enquanto commodity exige eficiência e previsibilidade.' },
+    { q: 'O que o mapa sugere sobre um componente commodity construído internamente?', a: 'Que é candidato a ser substituído por um serviço ou produto do mercado, liberando esforço para o núcleo.' },
+  ]}
+/>
+
+<Related slugs={['architecture-practice/tradeoff-analysis', 'domains-teams/strategic-ddd', 'architecture-practice/evolutionary-architecture', 'domains-teams/team-topologies']} />
+
+## Para aprofundar
+
+- Simon Wardley, [*Wardley Maps*](https://medium.com/wardleymaps), livro publicado gratuitamente em capítulos.
+- Ben Mosior, [*Learn Wardley Mapping*](https://learnwardleymapping.com/).
