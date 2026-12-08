@@ -1,0 +1,125 @@
+---
+title: Protobuf, Avro e schema registry
+description: Formatos de serialização com esquema e as regras de compatibilidade que permitem evoluir mensagens sem quebrar produtores e consumidores.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Em sistemas distribuídos, produtores e consumidores são implantados em momentos diferentes, então mensagens de versões diferentes convivem. **Protobuf**, **Avro** e **JSON Schema** descrevem o formato com um esquema; um **schema registry** guarda as versões e **recusa mudanças incompatíveis** antes que cheguem à produção. A regra de ouro: evoluir sempre de forma compatível e nunca reaproveitar identificadores de campos.
+</TLDR>
+
+## Os formatos
+
+| | Protobuf | Avro | JSON Schema |
+|---|---|---|---|
+| Codificação | Binária compacta | Binária compacta | Texto (JSON) |
+| Identifica campos por | **Número** do campo | **Nome**, resolvendo esquema do escritor e do leitor | Nome |
+| Uso típico | gRPC, serviços internos | Kafka e pipelines de dados | APIs públicas, eventos legíveis |
+| Geração de código | Forte | Opcional | Opcional |
+
+## Protobuf: regras de evolução
+
+```protobuf
+message Pedido {
+  string id = 1;
+  string status = 2;
+  double total = 3;
+  reserved 4;                  // campo removido: o número nunca volta a ser usado
+  reserved "cupom";
+  optional string canal = 5;   // campo novo: consumidores antigos ignoram
+}
+```
+
+| Mudança | Seguro? |
+|---|---|
+| Adicionar campo novo com número novo | Sim |
+| Remover campo e marcar o número como `reserved` | Sim |
+| Renomear campo mantendo o número | Sim no binário; quebra quem usa JSON |
+| Mudar o número de um campo | **Não** |
+| Reaproveitar um número removido | **Não**: dados antigos serão lidos com outro significado |
+| Mudar o tipo (por exemplo, `string` para `int32`) | **Não** |
+
+## Schema registry
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagrama: Schema registry
+    accDescr: Participantes: Produtor, Schema registry, Kafka, Consumidor. Passos: Produtor → Schema registry: registra esquema v3, Schema registry → Schema registry: verifica compatibilidade com v2, Schema registry → Produtor: aceito, id 17, Produtor → Kafka: mensagem com id 17 + dados, Consumidor → Kafka: lê mensagem, Consumidor → Schema registry: busca esquema 17 (com cache), Consumidor → Consumidor: desserializa com o esquema certo.
+    participant P as Produtor
+    participant R as Schema registry
+    participant K as Kafka
+    participant C as Consumidor
+    P->>R: registra esquema v3
+    R->>R: verifica compatibilidade com v2
+    R-->>P: aceito, id 17
+    P->>K: mensagem com id 17 + dados
+    C->>K: lê mensagem
+    C->>R: busca esquema 17 (com cache)
+    C->>C: desserializa com o esquema certo
+```
+
+Cada mensagem carrega só o **id do esquema**, não o esquema inteiro. Ferramentas comuns: Confluent Schema Registry, Apicurio, AWS Glue Schema Registry e Buf Schema Registry.
+
+## Modos de compatibilidade
+
+| Modo | Garante que | Permite | Ordem de deploy |
+|---|---|---|---|
+| **Backward** | O esquema novo lê dados escritos com o anterior | Remover campos, adicionar opcionais | Consumidores primeiro |
+| **Forward** | O esquema anterior lê dados escritos com o novo | Adicionar campos, remover opcionais | Produtores primeiro |
+| **Full** | As duas coisas | Só adicionar ou remover campos opcionais | Qualquer ordem |
+| **Transitive** | A garantia vale contra **todas** as versões anteriores, não só a última | | |
+
+Para tópicos com retenção longa, que podem ser reprocessados desde o início, use os modos **transitivos**.
+
+<Tradeoffs
+  pros={[
+    'Mudanças incompatíveis bloqueadas antes de chegar à produção.',
+    'Mensagens binárias menores e mais rápidas de processar.',
+    'Esquema como documentação viva e fonte para geração de código.',
+  ]}
+  cons={[
+    'O registry vira dependência de produtores e consumidores.',
+    'Formatos binários são menos fáceis de inspecionar à mão.',
+    'Regras de compatibilidade exigem disciplina e ferramentas no pipeline.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Eventos consumidos por vários times ou guardados por muito tempo.',
+    'Comunicação interna de alto volume entre serviços, com Protobuf e gRPC.',
+    'Pipelines de dados, com Avro e registry.',
+  ]}
+  avoid={[
+    'JSON sem esquema em eventos compartilhados entre muitos consumidores.',
+    'Desligar a verificação de compatibilidade para fazer um deploy passar.',
+  ]}
+/>
+
+<Pitfall title="Campo obrigatório adicionado">
+Tornar obrigatório um campo novo parece inofensivo, mas mensagens antigas (e produtores ainda não atualizados) não o têm, e os consumidores passam a falhar. Campos novos devem ser opcionais e ter valor padrão; obrigatoriedade se impõe na validação de negócio, não no formato.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Por que nunca reaproveitar um número de campo no Protobuf?', a: 'Porque dados antigos gravados com aquele número seriam lidos como o campo novo, com outro significado e tipo.' },
+    { q: 'O que garante a compatibilidade backward?', a: 'Que consumidores com o esquema novo conseguem ler dados escritos com o esquema anterior.' },
+    { q: 'O que a mensagem carrega quando se usa um schema registry?', a: 'O identificador do esquema e os dados; o esquema completo é buscado no registry e mantido em cache.' },
+    { q: 'Quando usar modos de compatibilidade transitivos?', a: 'Quando dados de qualquer versão antiga podem ser lidos, como em tópicos de retenção longa ou reprocessamento completo.' },
+  ]}
+/>
+
+<Related slugs={['communication/event-streaming', 'communication/sync-apis', 'open-specs/cloudevents', 'open-specs/openapi-asyncapi']} />
+
+## Para aprofundar
+
+- Google, [*Protocol Buffers: Updating a message type*](https://protobuf.dev/programming-guides/proto3/#updating).
+- Apache Avro, [*Specification: Schema resolution*](https://avro.apache.org/docs/1.12.0/specification/#schema-resolution).
+- Confluent, [*Schema Evolution and Compatibility*](https://docs.confluent.io/platform/current/schema-registry/fundamentals/schema-evolution.html).
+- Martin Kleppmann, *Designing Data-Intensive Applications* (2017), capítulo 4.

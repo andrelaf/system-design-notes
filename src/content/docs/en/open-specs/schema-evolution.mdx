@@ -1,0 +1,125 @@
+---
+title: Protobuf, Avro and schema registries
+description: Schema-based serialization formats and the compatibility rules that let messages evolve without breaking producers and consumers.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In distributed systems, producers and consumers are deployed at different times, so messages of different versions coexist. **Protobuf**, **Avro** and **JSON Schema** describe the format with a schema; a **schema registry** stores the versions and **rejects incompatible changes** before they reach production. The golden rule: always evolve compatibly and never reuse field identifiers.
+</TLDR>
+
+## The formats
+
+| | Protobuf | Avro | JSON Schema |
+|---|---|---|---|
+| Encoding | Compact binary | Compact binary | Text (JSON) |
+| Identifies fields by | Field **number** | **Name**, resolving writer and reader schemas | Name |
+| Typical use | gRPC, internal services | Kafka and data pipelines | Public APIs, human-readable events |
+| Code generation | Strong | Optional | Optional |
+
+## Protobuf: evolution rules
+
+```protobuf
+message Order {
+  string id = 1;
+  string status = 2;
+  double total = 3;
+  reserved 4;                  // removed field: the number is never reused
+  reserved "coupon";
+  optional string channel = 5; // new field: old consumers ignore it
+}
+```
+
+| Change | Safe? |
+|---|---|
+| Add a new field with a new number | Yes |
+| Remove a field and mark its number `reserved` | Yes |
+| Rename a field keeping its number | Yes in binary; breaks JSON users |
+| Change a field number | **No** |
+| Reuse a removed number | **No**: old data will be read with a different meaning |
+| Change the type (for example, `string` to `int32`) | **No** |
+
+## Schema registry
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagram: Schema registry
+    accDescr: Participants: Producer, Schema registry, Kafka, Consumer. Steps: Producer → Schema registry: register schema v3, Schema registry → Schema registry: check compatibility with v2, Schema registry → Producer: accepted, id 17, Producer → Kafka: message with id 17 + data, Consumer → Kafka: read message, Consumer → Schema registry: fetch schema 17 (cached), Consumer → Consumer: deserialize with the right schema.
+    participant P as Producer
+    participant R as Schema registry
+    participant K as Kafka
+    participant C as Consumer
+    P->>R: register schema v3
+    R->>R: check compatibility with v2
+    R-->>P: accepted, id 17
+    P->>K: message with id 17 + data
+    C->>K: read message
+    C->>R: fetch schema 17 (cached)
+    C->>C: deserialize with the right schema
+```
+
+Each message carries only the **schema id**, not the whole schema. Common tools: Confluent Schema Registry, Apicurio, AWS Glue Schema Registry and Buf Schema Registry.
+
+## Compatibility modes
+
+| Mode | Guarantees that | Allows | Deploy order |
+|---|---|---|---|
+| **Backward** | The new schema reads data written with the previous one | Removing fields, adding optional ones | Consumers first |
+| **Forward** | The previous schema reads data written with the new one | Adding fields, removing optional ones | Producers first |
+| **Full** | Both | Only adding or removing optional fields | Any order |
+| **Transitive** | The guarantee holds against **all** previous versions, not just the latest | | |
+
+For topics with long retention that may be replayed from the beginning, use the **transitive** modes.
+
+<Tradeoffs
+  pros={[
+    'Incompatible changes blocked before they reach production.',
+    'Smaller binary messages that are faster to process.',
+    'Schema as living documentation and a source for code generation.',
+  ]}
+  cons={[
+    'The registry becomes a dependency of producers and consumers.',
+    'Binary formats are harder to inspect by hand.',
+    'Compatibility rules require discipline and pipeline tooling.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Events consumed by several teams or retained for a long time.',
+    'High-volume internal service communication, with Protobuf and gRPC.',
+    'Data pipelines, with Avro and a registry.',
+  ]}
+  avoid={[
+    'Schemaless JSON for events shared by many consumers.',
+    'Turning off compatibility checks to get a deploy through.',
+  ]}
+/>
+
+<Pitfall title="A required field added">
+Making a new field required looks harmless, but old messages (and producers not yet updated) lack it, and consumers start failing. New fields should be optional with a default value; requiredness belongs in business validation, not in the format.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'Why never reuse a field number in Protobuf?', a: 'Because old data written with that number would be read as the new field, with a different meaning and type.' },
+    { q: 'What does backward compatibility guarantee?', a: 'That consumers using the new schema can read data written with the previous schema.' },
+    { q: 'What does a message carry when using a schema registry?', a: 'The schema identifier and the data; the full schema is fetched from the registry and cached.' },
+    { q: 'When should you use transitive compatibility modes?', a: 'When data from any old version may be read, such as long-retention topics or full replays.' },
+  ]}
+/>
+
+<Related slugs={['communication/event-streaming', 'communication/sync-apis', 'open-specs/cloudevents', 'open-specs/openapi-asyncapi']} />
+
+## Further reading
+
+- Google, [*Protocol Buffers: Updating a message type*](https://protobuf.dev/programming-guides/proto3/#updating).
+- Apache Avro, [*Specification: Schema resolution*](https://avro.apache.org/docs/1.12.0/specification/#schema-resolution).
+- Confluent, [*Schema Evolution and Compatibility*](https://docs.confluent.io/platform/current/schema-registry/fundamentals/schema-evolution.html).
+- Martin Kleppmann, *Designing Data-Intensive Applications* (2017), chapter 4.

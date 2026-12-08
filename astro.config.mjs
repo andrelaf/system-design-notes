@@ -27,6 +27,7 @@ const TRACKS = [
 	{ dir: 'domains-teams', pt: 'Domínios e times', en: 'Domains & teams' },
 	{ dir: 'craft', pt: 'Engenharia e cultura', en: 'Engineering craft' },
 	{ dir: 'ai', pt: 'IA e LLMs', en: 'AI & LLMs' },
+	{ dir: 'open-specs', pt: 'Especificações abertas', en: 'Open specifications' },
 	{ dir: 'case-studies', pt: 'Estudos de caso', en: 'Case studies' },
 	{ dir: 'toolbox', pt: 'Ferramentas', en: 'Toolbox' },
 ];

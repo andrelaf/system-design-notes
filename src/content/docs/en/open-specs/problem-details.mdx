@@ -1,0 +1,109 @@
+---
+title: Problem Details (RFC 9457)
+description: The standard format for error responses in HTTP APIs, and how to use it for useful, safe and consistent errors.
+level: fundamental
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Every API tends to invent its own error format: `{"error": "..."}`, `{"message": ..., "code": ...}`, `{"errors": [...]}`. Clients need a different parser for each. **Problem Details**, defined by **RFC 9457** (successor to RFC 7807), standardizes the body of HTTP error responses with the `application/problem+json` media type and a few fields with fixed meaning, leaving room for extensions.
+</TLDR>
+
+## The fields
+
+| Field | Meaning |
+|---|---|
+| `type` | A URI identifying the problem **type**; ideally it points to human-readable documentation |
+| `title` | A short summary of the type, the same for every occurrence |
+| `status` | The HTTP status code, repeated in the body |
+| `detail` | An explanation of this specific occurrence, for humans |
+| `instance` | A URI identifying this occurrence, useful for support and logs |
+
+Additional fields are **extensions** and can carry whatever the client needs to react.
+
+## Example
+
+```http
+HTTP/1.1 422 Unprocessable Content
+Content-Type: application/problem+json
+
+{
+  "type": "https://api.shop.com/problems/insufficient-funds",
+  "title": "Insufficient funds",
+  "status": 422,
+  "detail": "Your balance of $30.00 does not cover the $50.00 purchase.",
+  "instance": "/payments/req-7f3a9",
+  "balance": 30.00,
+  "amount": 50.00,
+  "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
+}
+```
+
+For validation errors across several fields, an extension such as `errors` lists each problem with the field path (`/address/zip`) and the message.
+
+## Good practices
+
+```mermaid
+flowchart TD
+    accTitle: Diagram: Good practices
+    accDescr: Elements: API error, Can the client fix it?, yes, 4xx + specific type and actionable details, no, 5xx + generic type no internal details, Log with instance and traceId.
+    E["API error"] --> Q{"Can the client fix it?"}
+    Q -->|"yes"| C4["4xx + specific type<br/>and actionable details"]
+    Q -->|"no"| C5["5xx + generic type<br/>no internal details"]
+    C4 --> L["Log with instance and traceId"]
+    C5 --> L
+```
+
+- **A stable, documented `type`**: clients decide by `type`, never by the text of `title` or `detail`.
+- **Consistent status codes**: 400 for malformed requests, 404 for not found, 409 for state conflicts, 422 for business rules, 429 for limits, 5xx for server failures.
+- **No internal details**: stack traces, SQL queries and server names stay in the logs, linked by `instance` or `traceId`.
+- **Messages for humans** in `detail`; data for machines in extensions.
+
+<Tradeoffs
+  pros={[
+    'A common error format across APIs and teams.',
+    'Clients, SDKs and gateways handle errors generically.',
+    'Extensions allow specific information without breaking the standard.',
+  ]}
+  cons={[
+    'Requires discipline to keep types documented and stable.',
+    'Migrating existing APIs changes the error contract for clients.',
+    'It does not define business error codes; those are still yours.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Every new HTTP API, public or internal.',
+    'Gateways that standardize errors from several services.',
+  ]}
+  avoid={[
+    'Returning 200 with an error body.',
+    'Exposing server exception messages in detail.',
+  ]}
+/>
+
+<Pitfall title="A client that parses the text">
+When the error type only appears in the message ("Insufficient funds for..."), clients start comparing strings, and any wording change or translation breaks them. Always provide a stable `type` and, if needed, extensions with structured data.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the Problem Details media type?', a: 'application/problem+json, or application/problem+xml for the XML variant.' },
+    { q: 'What is the difference between title and detail?', a: 'title summarizes the problem type and is the same for every occurrence; detail explains this specific occurrence.' },
+    { q: 'Why should clients decide by the type field?', a: 'Because it is a stable identifier, while titles and messages may change wording or language.' },
+    { q: 'How do you link a returned error to the server log without exposing internal details?', a: 'Include an occurrence identifier such as instance or traceId, and keep technical details only in the log.' },
+  ]}
+/>
+
+<Related slugs={['communication/sync-apis', 'open-specs/openapi-asyncapi', 'security/rate-limiting', 'open-specs/opentelemetry']} />
+
+## Further reading
+
+- IETF, [*RFC 9457: Problem Details for HTTP APIs*](https://www.rfc-editor.org/rfc/rfc9457) (2023).
+- IANA, [*HTTP Problem Types registry*](https://www.iana.org/assignments/http-problem-types/http-problem-types.xhtml).

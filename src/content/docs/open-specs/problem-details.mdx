@@ -1,0 +1,109 @@
+---
+title: Problem Details (RFC 9457)
+description: O formato padrão para respostas de erro em APIs HTTP, e como usá-lo para erros úteis, seguros e consistentes.
+level: fundamental
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Cada API costuma inventar seu formato de erro: `{"error": "..."}`, `{"message": ..., "code": ...}`, `{"errors": [...]}`. Clientes precisam de um parser diferente para cada uma. **Problem Details**, definido pela **RFC 9457** (sucessora da RFC 7807), padroniza o corpo das respostas de erro HTTP com o tipo de mídia `application/problem+json` e alguns campos de significado fixo, deixando espaço para extensões.
+</TLDR>
+
+## Os campos
+
+| Campo | Significado |
+|---|---|
+| `type` | URI que identifica o **tipo** de problema; idealmente aponta para documentação legível |
+| `title` | Resumo curto do tipo, igual para todas as ocorrências |
+| `status` | O código HTTP, repetido no corpo |
+| `detail` | Explicação desta ocorrência específica, para humanos |
+| `instance` | URI que identifica esta ocorrência, útil para suporte e logs |
+
+Campos adicionais são **extensões** e podem carregar o que o cliente precisa para reagir.
+
+## Exemplo
+
+```http
+HTTP/1.1 422 Unprocessable Content
+Content-Type: application/problem+json
+
+{
+  "type": "https://api.loja.com/problemas/saldo-insuficiente",
+  "title": "Saldo insuficiente",
+  "status": 422,
+  "detail": "O saldo de R$ 30,00 não cobre a compra de R$ 50,00.",
+  "instance": "/pagamentos/req-7f3a9",
+  "saldo": 30.00,
+  "valor": 50.00,
+  "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
+}
+```
+
+Para erros de validação com vários campos, uma extensão como `errors` lista cada problema com o caminho do campo (`/endereco/cep`) e a mensagem.
+
+## Boas práticas
+
+```mermaid
+flowchart TD
+    accTitle: Diagrama: Boas práticas
+    accDescr: Elementos: Erro na API, O cliente pode corrigir?, sim, 4xx + type específico e detalhes acionáveis, não, 5xx + type genérico sem detalhes internos, Registrar com instance e traceId.
+    E["Erro na API"] --> Q{"O cliente pode corrigir?"}
+    Q -->|"sim"| C4["4xx + type específico<br/>e detalhes acionáveis"]
+    Q -->|"não"| C5["5xx + type genérico<br/>sem detalhes internos"]
+    C4 --> L["Registrar com instance e traceId"]
+    C5 --> L
+```
+
+- **`type` estável e documentado**: clientes decidem pelo `type`, nunca pelo texto do `title` ou do `detail`.
+- **Código HTTP coerente**: 400 para requisição malformada, 404 para não encontrado, 409 para conflito de estado, 422 para regra de negócio, 429 para limite, 5xx para falhas do servidor.
+- **Nada de detalhes internos**: stack traces, consultas SQL e nomes de servidores ficam nos logs, ligados pelo `instance` ou pelo `traceId`.
+- **Mensagens para humanos** no `detail`; dados para máquinas nas extensões.
+
+<Tradeoffs
+  pros={[
+    'Um formato de erro comum entre APIs e times.',
+    'Clientes, SDKs e gateways tratam erros de forma genérica.',
+    'Extensões permitem informação específica sem quebrar o padrão.',
+  ]}
+  cons={[
+    'Exige disciplina para manter os tipos documentados e estáveis.',
+    'Migrar APIs existentes muda o contrato de erro para os clientes.',
+    'Não define códigos de erro de negócio; isso continua sendo seu.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Toda API HTTP nova, pública ou interna.',
+    'Gateways que padronizam erros de vários serviços.',
+  ]}
+  avoid={[
+    'Retornar 200 com um corpo de erro.',
+    'Expor mensagens de exceção do servidor no detail.',
+  ]}
+/>
+
+<Pitfall title="Cliente que faz parse do texto">
+Quando o tipo do erro só aparece na mensagem ("Saldo insuficiente para..."), clientes passam a comparar textos, e qualquer ajuste de redação ou tradução os quebra. Ofereça sempre um `type` estável e, se preciso, extensões com dados estruturados.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual o tipo de mídia do Problem Details?', a: 'application/problem+json, ou application/problem+xml na variante em XML.' },
+    { q: 'Qual a diferença entre title e detail?', a: 'title resume o tipo de problema e é igual em todas as ocorrências; detail explica esta ocorrência específica.' },
+    { q: 'Por que clientes devem decidir pelo campo type?', a: 'Porque é um identificador estável, enquanto títulos e mensagens podem mudar de redação ou idioma.' },
+    { q: 'Como ligar um erro retornado ao log do servidor sem expor detalhes internos?', a: 'Incluindo um identificador da ocorrência, como instance ou traceId, e mantendo os detalhes técnicos só no log.' },
+  ]}
+/>
+
+<Related slugs={['communication/sync-apis', 'open-specs/openapi-asyncapi', 'security/rate-limiting', 'open-specs/opentelemetry']} />
+
+## Para aprofundar
+
+- IETF, [*RFC 9457: Problem Details for HTTP APIs*](https://www.rfc-editor.org/rfc/rfc9457) (2023).
+- IANA, [*HTTP Problem Types registry*](https://www.iana.org/assignments/http-problem-types/http-problem-types.xhtml).

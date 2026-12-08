@@ -1,0 +1,107 @@
+---
+title: OpenTelemetry e W3C Trace Context
+description: O padrão aberto para gerar e transportar traces, métricas e logs, e o cabeçalho que liga chamadas entre serviços.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**OpenTelemetry** (OTel) é o padrão aberto da CNCF para **instrumentar** sistemas: APIs e SDKs para gerar traces, métricas e logs, um protocolo comum (**OTLP**) e um **Collector** que recebe, processa e envia a telemetria para qualquer ferramenta. A instrumentação deixa de depender do fornecedor. Para que um trace atravesse serviços, o contexto viaja no cabeçalho **`traceparent`**, definido pela especificação **W3C Trace Context**.
+</TLDR>
+
+## As peças
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: As peças
+    accDescr: Elementos: Serviços instrumentados, API + SDK OTel auto e manual, OTLP, OTel Collector receivers → processors → exporters, Backend de traces, Backend de métricas, Backend de logs.
+    subgraph S["Serviços instrumentados"]
+        A["API + SDK OTel<br/>auto e manual"]
+    end
+    A -->|"OTLP"| C["OTel Collector<br/>receivers → processors → exporters"]
+    C --> T["Backend de traces"]
+    C --> M["Backend de métricas"]
+    C --> L["Backend de logs"]
+```
+
+| Peça | Papel |
+|---|---|
+| **API** | Interface estável usada pelo código e pelas bibliotecas para criar spans e métricas |
+| **SDK** | Implementação configurável: amostragem, processamento, exportação |
+| **Instrumentação automática** | Agentes e bibliotecas que instrumentam HTTP, bancos e filas sem mudar código |
+| **OTLP** | Protocolo padrão para transportar telemetria (gRPC ou HTTP) |
+| **Collector** | Processo que recebe, filtra, enriquece, amostra e envia para um ou vários destinos |
+| **Semantic conventions** | Nomes padronizados de atributos (`http.request.method`, `db.system`) para que painéis funcionem em qualquer serviço |
+
+## W3C Trace Context
+
+```text
+traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+             │  │                                │                │
+             │  trace-id (16 bytes)              parent-id        flags
+             versão                              (span de origem) (01 = amostrado)
+```
+
+- **`traceparent`** carrega o identificador do trace e do span que fez a chamada. Cada serviço cria seus spans como filhos dele e repassa o cabeçalho adiante.
+- **`tracestate`** leva informações específicas de fornecedores sem quebrar a interoperabilidade.
+- **W3C Baggage** (`baggage`) propaga pares chave-valor de negócio, como o tenant, para todos os serviços do caminho.
+
+Em mensageria, o mesmo contexto vai nos cabeçalhos da mensagem, inclusive como extensão do CloudEvents.
+
+## Amostragem
+
+| Estratégia | Onde decide | Trade-off |
+|---|---|---|
+| **Head sampling** | No início do trace (por exemplo, 10%) | Barato e simples; pode descartar justamente os traces com erro |
+| **Tail sampling** | No Collector, depois de ver o trace completo | Guarda todos os erros e as requisições lentas; exige memória e um Collector com estado |
+
+<Tradeoffs
+  pros={[
+    'Instrumentação independente de fornecedor: trocar de ferramenta não exige mexer no código.',
+    'Um padrão para traces, métricas e logs com atributos consistentes.',
+    'Contexto propagado entre linguagens e serviços pelo padrão W3C.',
+  ]}
+  cons={[
+    'SDKs e convenções ainda evoluem em algumas linguagens e sinais.',
+    'O Collector vira uma peça a operar e dimensionar.',
+    'Telemetria em excesso gera custo alto de armazenamento.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Qualquer sistema distribuído novo, desde o primeiro serviço.',
+    'Migrar de agentes proprietários para evitar lock-in.',
+    'Correlacionar traces, métricas e logs pelo mesmo trace-id.',
+  ]}
+  avoid={[
+    'Instrumentar tudo sem amostragem nem limites de cardinalidade.',
+    'Criar nomes de atributos próprios quando já existe uma convenção semântica.',
+  ]}
+/>
+
+<Pitfall title="O trace que se quebra no meio">
+Basta um serviço, uma fila ou um proxy que não repasse o `traceparent` para o trace se dividir em pedaços sem relação. Verifique a propagação em todos os saltos, inclusive mensagens assíncronas e jobs agendados.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Para que serve o OTel Collector?', a: 'Para receber telemetria, processá-la (filtrar, enriquecer, amostrar) e enviá-la a um ou vários backends, desacoplando os serviços das ferramentas.' },
+    { q: 'O que o cabeçalho traceparent carrega?', a: 'A versão, o trace-id, o id do span pai e flags como a indicação de amostragem.' },
+    { q: 'Qual a diferença entre head e tail sampling?', a: 'Head decide no início do trace, de forma barata; tail decide depois de ver o trace completo, podendo guardar todos os erros e lentidões.' },
+    { q: 'Por que usar semantic conventions?', a: 'Para que atributos tenham os mesmos nomes em todos os serviços e linguagens, permitindo painéis e consultas reutilizáveis.' },
+  ]}
+/>
+
+<Related slugs={['reliability/observability', 'open-specs/cloudevents', 'architecture/service-mesh', 'reliability/hedged-requests']} />
+
+## Para aprofundar
+
+- [OpenTelemetry: documentação e conceitos](https://opentelemetry.io/docs/concepts/).
+- W3C, [*Trace Context*](https://www.w3.org/TR/trace-context/) e [*Baggage*](https://www.w3.org/TR/baggage/).
+- OpenTelemetry, [*Semantic Conventions*](https://opentelemetry.io/docs/specs/semconv/).

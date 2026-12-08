@@ -1,0 +1,107 @@
+---
+title: OpenTelemetry and W3C Trace Context
+description: The open standard for producing and shipping traces, metrics and logs, and the header that links calls across services.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**OpenTelemetry** (OTel) is the open CNCF standard for **instrumenting** systems: APIs and SDKs to produce traces, metrics and logs, a common protocol (**OTLP**) and a **Collector** that receives, processes and ships telemetry to any tool. Instrumentation stops depending on the vendor. For a trace to cross services, the context travels in the **`traceparent`** header, defined by the **W3C Trace Context** specification.
+</TLDR>
+
+## The pieces
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: The pieces
+    accDescr: Elements: Instrumented services, OTel API + SDK auto and manual, OTLP, OTel Collector receivers → processors → exporters, Trace backend, Metrics backend, Log backend.
+    subgraph S["Instrumented services"]
+        A["OTel API + SDK<br/>auto and manual"]
+    end
+    A -->|"OTLP"| C["OTel Collector<br/>receivers → processors → exporters"]
+    C --> T["Trace backend"]
+    C --> M["Metrics backend"]
+    C --> L["Log backend"]
+```
+
+| Piece | Role |
+|---|---|
+| **API** | Stable interface used by code and libraries to create spans and metrics |
+| **SDK** | Configurable implementation: sampling, processing, exporting |
+| **Auto-instrumentation** | Agents and libraries that instrument HTTP, databases and queues without code changes |
+| **OTLP** | Standard protocol to ship telemetry (gRPC or HTTP) |
+| **Collector** | A process that receives, filters, enriches, samples and ships to one or more destinations |
+| **Semantic conventions** | Standard attribute names (`http.request.method`, `db.system`) so dashboards work for any service |
+
+## W3C Trace Context
+
+```text
+traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+             │  │                                │                │
+             │  trace-id (16 bytes)              parent-id        flags
+             version                             (calling span)   (01 = sampled)
+```
+
+- **`traceparent`** carries the trace identifier and the span that made the call. Each service creates its spans as children and passes the header along.
+- **`tracestate`** carries vendor-specific data without breaking interoperability.
+- **W3C Baggage** (`baggage`) propagates business key-value pairs, such as the tenant, to every service on the path.
+
+In messaging, the same context travels in message headers, including as a CloudEvents extension.
+
+## Sampling
+
+| Strategy | Where it decides | Trade-off |
+|---|---|---|
+| **Head sampling** | At the start of the trace (for example, 10%) | Cheap and simple; may drop exactly the traces with errors |
+| **Tail sampling** | In the Collector, after seeing the whole trace | Keeps every error and slow request; needs memory and a stateful Collector |
+
+<Tradeoffs
+  pros={[
+    'Vendor-neutral instrumentation: switching tools does not require code changes.',
+    'One standard for traces, metrics and logs with consistent attributes.',
+    'Context propagated across languages and services through the W3C standard.',
+  ]}
+  cons={[
+    'SDKs and conventions are still evolving for some languages and signals.',
+    'The Collector becomes a component to run and size.',
+    'Too much telemetry drives up storage cost.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Any new distributed system, from the first service.',
+    'Migrating off proprietary agents to avoid lock-in.',
+    'Correlating traces, metrics and logs by the same trace-id.',
+  ]}
+  avoid={[
+    'Instrumenting everything with no sampling and no cardinality limits.',
+    'Inventing attribute names when a semantic convention already exists.',
+  ]}
+/>
+
+<Pitfall title="The trace that breaks in the middle">
+A single service, queue or proxy that does not forward `traceparent` splits the trace into unrelated pieces. Verify propagation on every hop, including asynchronous messages and scheduled jobs.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the OTel Collector for?', a: 'To receive telemetry, process it (filter, enrich, sample) and ship it to one or more backends, decoupling services from tools.' },
+    { q: 'What does the traceparent header carry?', a: 'The version, the trace-id, the parent span id and flags such as the sampled indicator.' },
+    { q: 'What is the difference between head and tail sampling?', a: 'Head decides at the start of the trace, cheaply; tail decides after seeing the whole trace and can keep every error and slow request.' },
+    { q: 'Why use semantic conventions?', a: 'So attributes have the same names across services and languages, enabling reusable dashboards and queries.' },
+  ]}
+/>
+
+<Related slugs={['reliability/observability', 'open-specs/cloudevents', 'architecture/service-mesh', 'reliability/hedged-requests']} />
+
+## Further reading
+
+- [OpenTelemetry: documentation and concepts](https://opentelemetry.io/docs/concepts/).
+- W3C, [*Trace Context*](https://www.w3.org/TR/trace-context/) and [*Baggage*](https://www.w3.org/TR/baggage/).
+- OpenTelemetry, [*Semantic Conventions*](https://opentelemetry.io/docs/specs/semconv/).

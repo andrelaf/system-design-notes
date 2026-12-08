@@ -1,0 +1,142 @@
+---
+title: OpenAPI e AsyncAPI
+description: Contratos legíveis por máquina para APIs HTTP e para APIs orientadas a eventos, e o que dá para automatizar a partir deles.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**OpenAPI** descreve APIs HTTP (rotas, parâmetros, corpos, respostas, autenticação) num arquivo YAML ou JSON. **AsyncAPI** faz o mesmo para APIs orientadas a eventos: canais, mensagens e operações sobre Kafka, AMQP, MQTT ou WebSocket. O valor não é a documentação em si, e sim o **contrato legível por máquina**: dele saem documentação, clientes, servidores simulados, validação, testes de contrato e detecção de mudanças incompatíveis.
+</TLDR>
+
+## OpenAPI em poucas linhas
+
+```yaml
+openapi: 3.1.0
+info: { title: API de Pedidos, version: 2.3.0 }
+paths:
+  /pedidos/{id}:
+    get:
+      summary: Busca um pedido
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Pedido encontrado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Pedido' }
+        '404':
+          description: Não encontrado
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problema' }
+components:
+  schemas:
+    Pedido:
+      type: object
+      required: [id, status, total]
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [criado, pago, enviado] }
+        total: { type: number }
+```
+
+A partir da versão 3.1, os esquemas seguem o **JSON Schema** completo, o que permite reaproveitá-los em validações fora da API.
+
+## AsyncAPI em poucas linhas
+
+```yaml
+asyncapi: 3.0.0
+info: { title: Eventos de Pedidos, version: 1.4.0 }
+channels:
+  pedidosCriados:
+    address: loja.pedidos.criados
+    messages:
+      PedidoCriado:
+        payload:
+          type: object
+          properties:
+            pedidoId: { type: string }
+            total: { type: number }
+operations:
+  publicarPedidoCriado:
+    action: send
+    channel: { $ref: '#/channels/pedidosCriados' }
+```
+
+Na versão 3, **canais**, **mensagens** e **operações** são separados: o mesmo canal pode ter várias operações, e cada serviço descreve se envia ou recebe.
+
+## O que se automatiza a partir do contrato
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: O que se automatiza a partir do contrato
+    accDescr: Elementos: Contrato OpenAPI / AsyncAPI, Documentação navegável, Clientes e stubs de servidor, Servidor simulado (mock), Validação de requisições no gateway, Lint de estilo, Detecção de breaking changes no pull request.
+    C["Contrato<br/>OpenAPI / AsyncAPI"] --> D["Documentação navegável"]
+    C --> G["Clientes e stubs de servidor"]
+    C --> M["Servidor simulado (mock)"]
+    C --> V["Validação de requisições<br/>no gateway"]
+    C --> L["Lint de estilo"]
+    C --> B["Detecção de breaking changes<br/>no pull request"]
+```
+
+## Design-first ou code-first
+
+| Abordagem | Como | Bom para |
+|---|---|---|
+| **Design-first** | Escreve-se o contrato antes do código, revisado com os consumidores | APIs públicas, contratos entre times, paralelizar front e back |
+| **Code-first** | O contrato é gerado a partir de anotações no código | APIs internas que evoluem rápido junto com o serviço |
+
+Em ambos os casos, o contrato deve ser versionado no repositório e verificado no pipeline.
+
+<Tradeoffs
+  pros={[
+    'Contrato único que alimenta documentação, código e testes.',
+    'Mudanças incompatíveis detectadas antes de chegar aos consumidores.',
+    'Consumidores começam a trabalhar com um mock antes da API existir.',
+  ]}
+  cons={[
+    'Contratos grandes ficam difíceis de manter sem modularização.',
+    'Código gerado pode ser verboso ou pouco idiomático.',
+    'Contrato e implementação podem divergir se nada verificar os dois.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Toda API consumida por outros times ou por parceiros.',
+    'Eventos publicados para vários consumidores, com AsyncAPI.',
+    'Pipelines que validam o contrato em cada mudança.',
+  ]}
+  avoid={[
+    'Contratos escritos uma vez e nunca verificados contra a implementação.',
+    'Documentar à mão o que poderia ser gerado do contrato.',
+  ]}
+/>
+
+<Pitfall title="Contrato que mente">
+Se o contrato não é testado, a implementação muda e o arquivo fica para trás. Consumidores geram clientes a partir dele e quebram em produção. Valide respostas reais contra o contrato nos testes e bloqueie o merge quando houver mudança incompatível não intencional.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre OpenAPI e AsyncAPI?', a: 'OpenAPI descreve APIs HTTP de requisição e resposta; AsyncAPI descreve APIs orientadas a eventos, com canais, mensagens e operações.' },
+    { q: 'O que muda no OpenAPI 3.1 em relação ao 3.0?', a: 'Os esquemas passam a seguir o JSON Schema completo, permitindo reaproveitá-los fora da API.' },
+    { q: 'O que significa design-first?', a: 'Escrever e revisar o contrato com os consumidores antes de implementar a API.' },
+    { q: 'Cite três coisas que podem ser geradas de um contrato.', a: 'Documentação, clientes e stubs de servidor, mocks, validação de requisições e detecção de mudanças incompatíveis.' },
+  ]}
+/>
+
+<Related slugs={['communication/sync-apis', 'architecture/api-gateway', 'open-specs/problem-details', 'open-specs/cloudevents']} />
+
+## Para aprofundar
+
+- OpenAPI Initiative, [*OpenAPI Specification*](https://spec.openapis.org/oas/latest.html).
+- AsyncAPI Initiative, [*AsyncAPI Specification*](https://www.asyncapi.com/docs/reference/specification/latest).
+- [JSON Schema](https://json-schema.org/), base dos esquemas das duas especificações.

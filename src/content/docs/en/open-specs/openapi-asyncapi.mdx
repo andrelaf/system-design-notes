@@ -1,0 +1,142 @@
+---
+title: OpenAPI and AsyncAPI
+description: Machine-readable contracts for HTTP APIs and event-driven APIs, and what can be automated from them.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**OpenAPI** describes HTTP APIs (routes, parameters, bodies, responses, authentication) in a YAML or JSON file. **AsyncAPI** does the same for event-driven APIs: channels, messages and operations over Kafka, AMQP, MQTT or WebSocket. The value is not the documentation itself but the **machine-readable contract**: from it come documentation, clients, mock servers, validation, contract tests and breaking-change detection.
+</TLDR>
+
+## OpenAPI in a few lines
+
+```yaml
+openapi: 3.1.0
+info: { title: Orders API, version: 2.3.0 }
+paths:
+  /orders/{id}:
+    get:
+      summary: Fetch an order
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Order found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+components:
+  schemas:
+    Order:
+      type: object
+      required: [id, status, total]
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [created, paid, shipped] }
+        total: { type: number }
+```
+
+From version 3.1 on, schemas follow full **JSON Schema**, so they can be reused for validation outside the API.
+
+## AsyncAPI in a few lines
+
+```yaml
+asyncapi: 3.0.0
+info: { title: Order Events, version: 1.4.0 }
+channels:
+  ordersCreated:
+    address: shop.orders.created
+    messages:
+      OrderCreated:
+        payload:
+          type: object
+          properties:
+            orderId: { type: string }
+            total: { type: number }
+operations:
+  publishOrderCreated:
+    action: send
+    channel: { $ref: '#/channels/ordersCreated' }
+```
+
+In version 3, **channels**, **messages** and **operations** are separate: the same channel can have several operations, and each service describes whether it sends or receives.
+
+## What the contract automates
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: What the contract automates
+    accDescr: Elements: Contract OpenAPI / AsyncAPI, Browsable documentation, Clients and server stubs, Mock server, Request validation at the gateway, Style linting, Breaking-change detection in the pull request.
+    C["Contract<br/>OpenAPI / AsyncAPI"] --> D["Browsable documentation"]
+    C --> G["Clients and server stubs"]
+    C --> M["Mock server"]
+    C --> V["Request validation<br/>at the gateway"]
+    C --> L["Style linting"]
+    C --> B["Breaking-change detection<br/>in the pull request"]
+```
+
+## Design-first or code-first
+
+| Approach | How | Good for |
+|---|---|---|
+| **Design-first** | Write the contract before the code, reviewed with consumers | Public APIs, contracts between teams, parallel front-end and back-end work |
+| **Code-first** | The contract is generated from code annotations | Internal APIs that evolve quickly with the service |
+
+Either way, the contract should be versioned in the repository and checked in the pipeline.
+
+<Tradeoffs
+  pros={[
+    'A single contract feeding documentation, code and tests.',
+    'Breaking changes caught before they reach consumers.',
+    'Consumers start working against a mock before the API exists.',
+  ]}
+  cons={[
+    'Large contracts get hard to maintain without modularization.',
+    'Generated code can be verbose or unidiomatic.',
+    'Contract and implementation can drift if nothing checks both.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Every API consumed by other teams or partners.',
+    'Events published to several consumers, with AsyncAPI.',
+    'Pipelines that validate the contract on every change.',
+  ]}
+  avoid={[
+    'Contracts written once and never checked against the implementation.',
+    'Hand-writing documentation that could be generated from the contract.',
+  ]}
+/>
+
+<Pitfall title="A contract that lies">
+If the contract is not tested, the implementation changes and the file falls behind. Consumers generate clients from it and break in production. Validate real responses against the contract in tests and block the merge on unintended breaking changes.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between OpenAPI and AsyncAPI?', a: 'OpenAPI describes request-response HTTP APIs; AsyncAPI describes event-driven APIs with channels, messages and operations.' },
+    { q: 'What changed in OpenAPI 3.1 compared to 3.0?', a: 'Schemas follow full JSON Schema, so they can be reused outside the API.' },
+    { q: 'What does design-first mean?', a: 'Writing and reviewing the contract with consumers before implementing the API.' },
+    { q: 'Name three things a contract can generate.', a: 'Documentation, clients and server stubs, mocks, request validation and breaking-change detection.' },
+  ]}
+/>
+
+<Related slugs={['communication/sync-apis', 'architecture/api-gateway', 'open-specs/problem-details', 'open-specs/cloudevents']} />
+
+## Further reading
+
+- OpenAPI Initiative, [*OpenAPI Specification*](https://spec.openapis.org/oas/latest.html).
+- AsyncAPI Initiative, [*AsyncAPI Specification*](https://www.asyncapi.com/docs/reference/specification/latest).
+- [JSON Schema](https://json-schema.org/), the basis for both specifications' schemas.

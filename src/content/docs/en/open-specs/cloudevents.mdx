@@ -1,0 +1,116 @@
+---
+title: CloudEvents
+description: The CNCF specification for describing events in a common way across services, platforms and protocols.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Every system invents its own event envelope: one calls it `eventType`, another `kind`, one puts the time in `ts`, another in `createdAt`. **CloudEvents** standardizes that envelope, meaning the **metadata** every event needs (who emitted it, what type it is, its identifier), without imposing anything on the content. Routers, queues, serverless functions and observability tools can then handle events from different sources the same way. It is a graduated CNCF project.
+</TLDR>
+
+## Envelope attributes
+
+| Attribute | Required | Meaning |
+|---|---|---|
+| `specversion` | Yes | Specification version (`1.0`) |
+| `id` | Yes | Event identifier; `source` + `id` is unique and serves for deduplication |
+| `source` | Yes | Who produced it, as a URI (`/orders/service`) |
+| `type` | Yes | What happened, in reverse-domain form (`com.shop.order.created`) |
+| `time` | No | When it happened |
+| `subject` | No | The specific resource within the source (`order/123`) |
+| `datacontenttype` | No | Content format (`application/json`) |
+| `dataschema` | No | Where the content schema lives |
+| `data` | No | The event content itself |
+
+Extra attributes go in as **extensions** (for example, `traceparent` for distributed tracing or `partitionkey` for partitioning in Kafka).
+
+## Example
+
+```json
+{
+  "specversion": "1.0",
+  "id": "8f2a1c7e-6b1d-4a9e-9b0f-2d4c5e6f7a8b",
+  "source": "/shop/orders",
+  "type": "com.shop.order.created",
+  "subject": "order/123",
+  "time": "2026-12-08T14:32:10Z",
+  "datacontenttype": "application/json",
+  "dataschema": "https://schemas.shop.com/order-created/v2.json",
+  "data": { "orderId": "123", "customerId": "42", "total": 199.90 }
+}
+```
+
+## Transport modes
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Transport modes
+    accDescr: Elements: CloudEvents event, Binary mode attributes in headers body = data, Structured mode whole envelope in the body application/cloudevents+json, HTTP: ce-id, ce-type, ce-source, Kafka: ce_id, ce_type, ce_source.
+    E["CloudEvents event"] --> B["Binary mode<br/>attributes in headers<br/>body = data"]
+    E --> S["Structured mode<br/>whole envelope in the body<br/>application/cloudevents+json"]
+    B --> H["HTTP: ce-id, ce-type, ce-source"]
+    B --> K["Kafka: ce_id, ce_type, ce_source"]
+```
+
+- **Binary**: attributes travel in protocol headers and the body carries only `data`. It is efficient and allows routing without opening the body.
+- **Structured**: the whole envelope goes in the body. It is simpler to log and forward across protocols.
+
+The specification defines these rules for HTTP, Kafka, AMQP, MQTT, NATS and others, plus SDKs in many languages.
+
+## Where it helps
+
+- **Generic routing**: a bus routes by `type` and `source` without knowing every format.
+- **Deduplication**: idempotent consumers use `source` + `id` as the key.
+- **Observability**: trace events end to end with a standard extension.
+- **Cross-cloud and partner integration**: Azure Event Grid, Knative, Google Eventarc and others accept CloudEvents natively.
+
+<Tradeoffs
+  pros={[
+    'One common envelope for all events, whatever the producer and protocol.',
+    'Generic routing, auditing and observability tooling.',
+    'Native support across cloud platforms and CNCF projects.',
+  ]}
+  cons={[
+    'Does not solve the content format: the data schema is still yours.',
+    'Adds a few fields to every message.',
+    'Migrating existing events requires a period where formats coexist.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Event-driven architectures with many producers and consumers.',
+    'Events crossing team, company or cloud boundaries.',
+    'Platforms that route events generically.',
+  ]}
+  avoid={[
+    'Internal messages of a single service with no other consumers.',
+    'Assuming CloudEvents removes the need to version the content schema.',
+  ]}
+/>
+
+<Pitfall title="An event type without a version">
+If `type` is just `order.created` and the content changes incompatibly, old consumers break without warning. Version the schema (via `dataschema` or in the `type` itself, such as `order.created.v2`) and keep old versions while consumers still rely on them.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does CloudEvents standardize?', a: 'The metadata envelope of events, such as id, source, type and time, not the event content.' },
+    { q: 'Which attributes are required?', a: 'specversion, id, source and type.' },
+    { q: 'What is the difference between binary and structured modes?', a: 'In binary mode, attributes go in protocol headers and the body carries only the data; in structured mode, the whole envelope goes in the body.' },
+    { q: 'How does CloudEvents help with deduplication?', a: 'The combination of source and id uniquely identifies each event and serves as the key for idempotent consumers.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'distributed-patterns/idempotent-consumer', 'open-specs/openapi-asyncapi', 'open-specs/schema-evolution']} />
+
+## Further reading
+
+- [CloudEvents](https://cloudevents.io/) and the [1.0 specification](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md).
+- CloudEvents, [*Primer*](https://github.com/cloudevents/spec/blob/main/cloudevents/primer.md), with the design decisions behind the specification.

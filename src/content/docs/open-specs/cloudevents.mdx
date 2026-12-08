@@ -1,0 +1,116 @@
+---
+title: CloudEvents
+description: Especificação da CNCF para descrever eventos de forma comum entre serviços, plataformas e protocolos.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Cada sistema inventa seu próprio envelope de evento: um chama de `eventType`, outro de `kind`, um põe o horário em `ts`, outro em `createdAt`. **CloudEvents** padroniza esse envelope, ou seja, os **metadados** que todo evento precisa (quem emitiu, de que tipo é, qual o identificador), sem impor nada sobre o conteúdo. Com isso, roteadores, filas, funções serverless e ferramentas de observabilidade tratam eventos de origens diferentes do mesmo jeito. É um projeto graduado da CNCF.
+</TLDR>
+
+## Atributos do envelope
+
+| Atributo | Obrigatório | Significado |
+|---|---|---|
+| `specversion` | Sim | Versão da especificação (`1.0`) |
+| `id` | Sim | Identificador do evento; `source` + `id` é único e serve para deduplicação |
+| `source` | Sim | Quem produziu, como URI (`/pedidos/servico`) |
+| `type` | Sim | O que aconteceu, em formato de nome reverso (`com.loja.pedido.criado`) |
+| `time` | Não | Quando aconteceu |
+| `subject` | Não | O recurso específico dentro da origem (`pedido/123`) |
+| `datacontenttype` | Não | Formato do conteúdo (`application/json`) |
+| `dataschema` | Não | Onde está o esquema do conteúdo |
+| `data` | Não | O conteúdo do evento em si |
+
+Atributos extras entram como **extensões** (por exemplo, `traceparent` para rastreamento distribuído ou `partitionkey` para particionar em Kafka).
+
+## Exemplo
+
+```json
+{
+  "specversion": "1.0",
+  "id": "8f2a1c7e-6b1d-4a9e-9b0f-2d4c5e6f7a8b",
+  "source": "/loja/pedidos",
+  "type": "com.loja.pedido.criado",
+  "subject": "pedido/123",
+  "time": "2026-12-08T14:32:10Z",
+  "datacontenttype": "application/json",
+  "dataschema": "https://schemas.loja.com/pedido-criado/v2.json",
+  "data": { "pedidoId": "123", "clienteId": "42", "total": 199.90 }
+}
+```
+
+## Modos de transporte
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Modos de transporte
+    accDescr: Elementos: Evento CloudEvents, Modo binário atributos em cabeçalhos corpo = data, Modo estruturado envelope inteiro no corpo application/cloudevents+json, HTTP: ce-id, ce-type, ce-source, Kafka: ce_id, ce_type, ce_source.
+    E["Evento CloudEvents"] --> B["Modo binário<br/>atributos em cabeçalhos<br/>corpo = data"]
+    E --> S["Modo estruturado<br/>envelope inteiro no corpo<br/>application/cloudevents+json"]
+    B --> H["HTTP: ce-id, ce-type, ce-source"]
+    B --> K["Kafka: ce_id, ce_type, ce_source"]
+```
+
+- **Binário**: os atributos viajam em cabeçalhos do protocolo e o corpo leva só o `data`. É eficiente e permite rotear sem abrir o corpo.
+- **Estruturado**: o envelope completo vai no corpo. É mais simples de registrar e repassar entre protocolos.
+
+A especificação define essas regras para HTTP, Kafka, AMQP, MQTT, NATS e outros, além de SDKs em várias linguagens.
+
+## Onde ajuda
+
+- **Roteamento genérico**: um barramento roteia por `type` e `source` sem conhecer cada formato.
+- **Deduplicação**: consumidores idempotentes usam `source` + `id` como chave.
+- **Observabilidade**: rastrear eventos de ponta a ponta com uma extensão padronizada.
+- **Integração entre nuvens e parceiros**: Azure Event Grid, Knative, Google Eventarc e outros aceitam CloudEvents nativamente.
+
+<Tradeoffs
+  pros={[
+    'Um envelope comum para todos os eventos, independente de produtor e protocolo.',
+    'Ferramentas genéricas de roteamento, auditoria e observabilidade.',
+    'Suporte nativo em plataformas de nuvem e projetos da CNCF.',
+  ]}
+  cons={[
+    'Não resolve o formato do conteúdo: o esquema de data continua sendo seu.',
+    'Adiciona alguns campos a cada mensagem.',
+    'Migrar eventos existentes exige um período de convivência entre formatos.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Arquiteturas orientadas a eventos com muitos produtores e consumidores.',
+    'Eventos que cruzam fronteiras de times, empresas ou nuvens.',
+    'Plataformas que roteiam eventos de forma genérica.',
+  ]}
+  avoid={[
+    'Mensagens internas de um único serviço, sem outros consumidores.',
+    'Achar que adotar CloudEvents dispensa versionar o esquema do conteúdo.',
+  ]}
+/>
+
+<Pitfall title="Tipo de evento sem versão">
+Se `type` for apenas `pedido.criado` e o conteúdo mudar de forma incompatível, consumidores antigos quebram sem aviso. Versione o esquema (via `dataschema` ou no próprio `type`, como `pedido.criado.v2`) e mantenha as versões antigas enquanto houver consumidores delas.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que o CloudEvents padroniza?', a: 'O envelope de metadados dos eventos, como id, source, type e time, e não o conteúdo do evento.' },
+    { q: 'Quais são os atributos obrigatórios?', a: 'specversion, id, source e type.' },
+    { q: 'Qual a diferença entre os modos binário e estruturado?', a: 'No binário, os atributos vão em cabeçalhos do protocolo e o corpo leva só os dados; no estruturado, o envelope inteiro vai no corpo.' },
+    { q: 'Como CloudEvents ajuda na deduplicação?', a: 'A combinação de source e id identifica cada evento de forma única e serve como chave para consumidores idempotentes.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'distributed-patterns/idempotent-consumer', 'open-specs/openapi-asyncapi', 'open-specs/schema-evolution']} />
+
+## Para aprofundar
+
+- [CloudEvents](https://cloudevents.io/) e a [especificação 1.0](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md).
+- CloudEvents, [*Primer*](https://github.com/cloudevents/spec/blob/main/cloudevents/primer.md), com as decisões de design da especificação.
