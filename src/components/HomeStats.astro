@@ -1,0 +1,31 @@
+---
+import { getCollection } from 'astro:content';
+import { t, localePrefix } from './i18n';
+
+const lang = Astro.locals.starlightRoute?.lang;
+const s = t(lang);
+const prefix = localePrefix(lang);
+
+// Notes live in a track folder: `<track>/<note>` (with `en/` in front for English).
+const notes = (await getCollection('docs')).filter((d) => {
+	const rest = prefix ? (d.id.startsWith(prefix) ? d.id.slice(prefix.length) : null) : d.id.startsWith('en/') ? null : d.id;
+	return rest !== null && rest.includes('/');
+});
+const tracks = new Set(notes.map((d) => d.id.slice(prefix.length).split('/')[0]));
+const cards = notes.reduce((sum, d) => sum + (d.body?.match(/\{\s*q:/g)?.length ?? 0), 0);
+
+const stats = [
+	{ n: notes.length, label: s.statNotes },
+	{ n: tracks.size, label: s.statTracks },
+	{ n: cards, label: s.statCards },
+];
+---
+<dl class="sdn-stats not-content">
+	{stats.map((st) => (
+		<div>
+			<dt>{st.label}</dt>
+			<dd>{st.n}</dd>
+		</div>
+	))}
+	<p class="sdn-stats-note">{s.statLangs}</p>
+</dl>

@@ -39,6 +39,8 @@ const hasNotes = (dir) => {
 const trackGroups = TRACKS.filter((t) => hasNotes(t.dir)).map((t) => ({
 	label: t.pt,
 	translations: { en: t.en },
+	// Collapsed by default; Starlight keeps the current page's track open.
+	collapsed: true,
 	items: [{ autogenerate: { directory: t.dir } }],
 }));
 

@@ -10,3 +10,5 @@ export { default as TrackGrid } from './TrackGrid.astro';
 export { default as CapacityCalculator } from './CapacityCalculator.astro';
 export { default as AvailabilityCalculator } from './AvailabilityCalculator.astro';
 export { default as Glossary } from './Glossary.astro';
+export { default as HomeStats } from './HomeStats.astro';
+export { default as StudyPaths } from './StudyPaths.astro';

@@ -72,10 +72,12 @@ h1#_top {
 	line-height: 1.7;
 }
 
-/* Tables get the same surface language as components */
+/* Tables: wide ones scroll sideways on small screens instead of being clipped */
 .sl-markdown-content table {
+	display: block;
+	max-width: 100%;
+	overflow-x: auto;
 	border-radius: var(--sdn-radius-sm);
-	overflow: hidden;
 }
 
 /* Splash hero: left aligned, calmer */

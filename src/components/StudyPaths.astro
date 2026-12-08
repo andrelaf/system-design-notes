@@ -1,0 +1,58 @@
+---
+import { getCollection } from 'astro:content';
+import { t, noteHref, localePrefix, readingMinutes } from './i18n';
+
+const lang = Astro.locals.starlightRoute?.lang;
+const s = t(lang);
+const en = lang?.startsWith('en');
+const prefix = localePrefix(lang);
+
+/** Curated reading orders. Slugs are note paths without the locale prefix. */
+const paths = [
+	{
+		pt: ['Entrevista de System Design', 'Para quem vai encarar uma entrevista: método, contas e os problemas clássicos.'],
+		en: ['System design interview', 'For anyone facing an interview: method, math and the classic problems.'],
+		steps: ['toolbox/design-interview', 'toolbox/estimation', 'data/cap-pacelc', 'data/caching', 'data/sharding', 'case-studies/rate-limiter', 'case-studies/chat-system'],
+	},
+	{
+		pt: ['Do dev ao arquiteto', 'Como decidir, documentar e alinhar arquitetura com o negócio e os times.'],
+		en: ['From developer to architect', 'How to decide, document and align architecture with the business and teams.'],
+		steps: ['architecture-practice/quality-attributes', 'architecture-practice/tradeoff-analysis', 'architecture-practice/adr-rfc', 'architecture-practice/c4-model', 'domains-teams/strategic-ddd', 'domains-teams/team-topologies'],
+	},
+	{
+		pt: ['Sistemas que não caem', 'Resiliência, isolamento de falhas e como medir se o sistema está saudável.'],
+		en: ['Systems that stay up', 'Resilience, failure isolation and how to measure whether the system is healthy.'],
+		steps: ['reliability/resilience-patterns', 'reliability/bulkhead', 'toolbox/availability', 'reliability/observability', 'reliability/spof-disaster-recovery', 'reliability/cell-based-architecture'],
+	},
+];
+
+const docs = new Map((await getCollection('docs')).map((d) => [d.id, d]));
+const items = paths.map((p) => {
+	const [title, blurb] = en ? p.en : p.pt;
+	const steps = p.steps
+		.map((slug) => docs.get(`${prefix}${slug}`))
+		.filter((d) => d !== undefined)
+		.map((d) => ({
+			title: d.data.title,
+			href: noteHref(d.id.slice(prefix.length), lang),
+			minutes: readingMinutes(d.body),
+		}));
+	const total = steps.reduce((sum, st) => sum + st.minutes, 0);
+	return { title, blurb, steps, total };
+});
+---
+<div class="sdn-paths not-content">
+	{items.map((path, i) => (
+		<section class="sdn-path" aria-labelledby={`sdn-path-${i}`}>
+			<p class="sdn-path-kicker">{s.pathsKicker} {String(i + 1).padStart(2, '0')}</p>
+			<h3 id={`sdn-path-${i}`} class="sdn-path-title">{path.title}</h3>
+			<p class="sdn-path-blurb">{path.blurb}</p>
+			<ol class="sdn-path-steps">
+				{path.steps.map((st) => (
+					<li><a href={st.href}>{st.title}</a></li>
+				))}
+			</ol>
+			<p class="sdn-path-meta">{s.pathSteps(path.steps.length, path.total)}</p>
+		</section>
+	))}
+</div>

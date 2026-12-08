@@ -15,6 +15,13 @@ const strings = {
 		level: { fundamental: 'Fundamental', intermediate: 'Intermediário', advanced: 'Avançado' },
 		soon: 'Em preparo',
 		notes: (n: number) => (n === 1 ? '1 nota' : `${n} notas`),
+		readTime: (m: number) => `${m} min de leitura`,
+		statNotes: 'notas',
+		statTracks: 'trilhas',
+		statCards: 'perguntas para treinar',
+		statLangs: 'em português e inglês',
+		pathsKicker: 'Caminho',
+		pathSteps: (n: number, m: number) => `${n} notas · ~${m} min`,
 	},
 	en: {
 		tldr: 'In short',
@@ -31,6 +38,13 @@ const strings = {
 		level: { fundamental: 'Fundamental', intermediate: 'Intermediate', advanced: 'Advanced' },
 		soon: 'In progress',
 		notes: (n: number) => (n === 1 ? '1 note' : `${n} notes`),
+		readTime: (m: number) => `${m} min read`,
+		statNotes: 'notes',
+		statTracks: 'tracks',
+		statCards: 'practice questions',
+		statLangs: 'in English and Portuguese',
+		pathsKicker: 'Path',
+		pathSteps: (n: number, m: number) => `${n} notes · ~${m} min`,
 	},
 };
 
@@ -49,4 +63,13 @@ export function localePrefix(lang: string | undefined) {
 export function noteHref(slug: string, lang: string | undefined) {
 	const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
 	return `${base}${localePrefix(lang)}${slug.replace(/^\/|\/$/g, '')}/`;
+}
+
+/** Minutes to read a note body: prose and component text, code skipped, ~200 words per minute, at least 1. */
+export function readingMinutes(body: string | undefined) {
+	const prose = (body ?? '')
+		.replace(/^import .*$/gm, '')
+		.replace(/```[\s\S]*?```/g, ' ');
+	const words = prose.split(/\s+/).filter(Boolean).length;
+	return Math.max(1, Math.round(words / 200));
 }

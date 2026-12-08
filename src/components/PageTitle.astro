@@ -1,9 +1,16 @@
 ---
 import Default from '@astrojs/starlight/components/PageTitle.astro';
-import { t } from './i18n';
+import { t, readingMinutes } from './i18n';
 const route = Astro.locals.starlightRoute;
 const level = (route.entry.data as { level?: 'fundamental' | 'intermediate' | 'advanced' }).level;
 const s = t(route.lang);
+// Reading time only on notes (pages with a level), not on home or utility pages.
+const minutes = level ? readingMinutes(route.entry.body) : undefined;
 ---
 <Default />
-{level && <p class={`sdn-level sdn-level--${level}`}>{s.level[level]}</p>}
+{level && (
+	<p class="sdn-meta">
+		<span class={`sdn-level sdn-level--${level}`}>{s.level[level]}</span>
+		<span class="sdn-readtime">{s.readTime(minutes!)}</span>
+	</p>
+)}
