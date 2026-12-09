@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import mermaid from 'astro-mermaid';
+import sitemap from '@astrojs/sitemap';
 
 const SITE = 'https://andrelaf.github.io';
 const BASE = '/system-design-notes';
@@ -64,6 +65,12 @@ export default defineConfig({
 				themeVariables: { fontFamily: 'Geist Variable, system-ui, sans-serif', fontSize: '15px' },
 				flowchart: { padding: 14, nodeSpacing: 36, rankSpacing: 44 },
 			},
+		}),
+		// Our own sitemap (Starlight skips its built-in one when this is present),
+		// so internal pages marked noindex stay out of it. i18n mirrors Starlight's.
+		sitemap({
+			i18n: { defaultLocale: 'root', locales: { root: 'pt-BR', en: 'en' } },
+			filter: (page) => !page.includes('/design-system/'),
 		}),
 		starlight({
 			title: 'System Design Notes',

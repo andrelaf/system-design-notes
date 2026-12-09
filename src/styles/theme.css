@@ -100,6 +100,14 @@ h1#_top {
 
 /* Diagram palette driven by tokens: works in both themes */
 .mermaid svg { max-width: 100%; height: auto; }
+/* Narrow screens: keep diagrams at natural size and scroll sideways,
+   instead of shrinking wide flowcharts until the labels are unreadable. */
+@media (max-width: 50rem) {
+	.sl-markdown-content .mermaid { overflow-x: auto; display: block; }
+	/* Mermaid caps each svg at its natural width (inline max-width), so this
+	   only widens diagrams that are larger than 40rem; small ones stay as they are. */
+	.sl-markdown-content .mermaid svg { display: block; width: 40rem; margin-inline: auto; }
+}
 .mermaid p { line-height: 1.4 !important; margin: 0 !important; }
 .mermaid :is(.node rect, .node polygon, .node circle, .node path, .node ellipse) {
 	fill: var(--sl-color-black) !important;

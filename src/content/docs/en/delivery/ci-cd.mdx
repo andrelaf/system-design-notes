@@ -21,7 +21,7 @@ The cost of merging grows faster than the size of the change. Two small changes 
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagram: How it works
     accDescr: Elements: Developer pushes, Build and unit tests, Artifact registry, Deploy to staging + integration tests, Pipeline green?, yes, Deploy to production (canary), no, Fix or revert on the main line.
     DEV(["Developer pushes"]) --> CI["Build and<br/>unit tests"]

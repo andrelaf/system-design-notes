@@ -23,21 +23,19 @@ What was missing was a process, not technical skill. Without roles and an order 
 ```mermaid
 stateDiagram-v2
     accTitle: Diagram: How it works
-    accDescr: Elements: Detected, Triage, Mitigation, Monitoring, Resolved, Postmortem, alert or report, on-call acknowledges, severity set, impact contained, got worse again, metrics normal.
+    accDescr: Elements: Detected, Triage, Mitigation, Monitoring, Resolved, Postmortem, on-call acknowledges, severity set, impact contained, got worse again, metrics normal.
     state "Detected" as DE
     state "Triage" as TR
     state "Mitigation" as MI
     state "Monitoring" as MO
     state "Resolved" as RE
     state "Postmortem" as PM
-    [*] --> DE: alert or report
     DE --> TR: on-call acknowledges
     TR --> MI: severity set
     MI --> MO: impact contained
     MO --> MI: got worse again
     MO --> RE: metrics normal
     RE --> PM
-    PM --> [*]
 ```
 
 1. **Detected**: an [SLO](../../reliability/observability/) alert fires or a customer complains. Sooner is better: time to detect (MTTD) is often the biggest part of the incident.

@@ -33,11 +33,10 @@ As quatro primeiras são as "quatro chaves" originais; a taxa de retrabalho entr
 ## Onde cada métrica nasce
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagrama: Onde cada métrica nasce
-    accDescr: Elementos: Commit, Revisão e merge, Pipeline, Deploy em produção, Precisou de intervenção?, não, Mudança estável, sim, Rollback ou hotfix, Serviço recuperado.
-    CM(["Commit"]) --> PR["Revisão e merge"]
-    PR --> PL["Pipeline"]
+    accDescr: Elementos: Commit, Revisão, merge e pipeline, Deploy em produção, Precisou de intervenção?, não, Mudança estável, sim, Rollback ou hotfix, Serviço recuperado.
+    CM(["Commit"]) --> PL["Revisão, merge<br/>e pipeline"]
     PL --> DP["Deploy em produção"]
     DP --> OK{"Precisou de<br/>intervenção?"}
     OK -->|"não"| FIM(["Mudança estável"])

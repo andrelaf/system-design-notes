@@ -33,11 +33,10 @@ The first four are the original "four keys"; rework rate was added later. Recove
 ## Where each metric comes from
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagram: Where each metric comes from
-    accDescr: Elements: Commit, Review and merge, Pipeline, Deploy to production, Needed intervention?, no, Stable change, yes, Rollback or hotfix, Service recovered.
-    CM(["Commit"]) --> PR["Review and merge"]
-    PR --> PL["Pipeline"]
+    accDescr: Elements: Commit, Review, merge and pipeline, Deploy to production, Needed intervention?, no, Stable change, yes, Rollback or hotfix, Service recovered.
+    CM(["Commit"]) --> PL["Review, merge<br/>and pipeline"]
     PL --> DP["Deploy to production"]
     DP --> OK{"Needed<br/>intervention?"}
     OK -->|"no"| FIM(["Stable change"])

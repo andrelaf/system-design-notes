@@ -23,21 +23,19 @@ Faltou um processo, não competência técnica. Sem papéis e sem uma ordem de p
 ```mermaid
 stateDiagram-v2
     accTitle: Diagrama: Como funciona
-    accDescr: Elementos: Detectado, Triagem, Mitigação, Monitorando, Resolvido, Postmortem, alerta ou relato, on-call reconhece, severidade definida, impacto contido, piorou de novo, métricas normais.
+    accDescr: Elementos: Detectado, Triagem, Mitigação, Monitorando, Resolvido, Postmortem, on-call reconhece, severidade definida, impacto contido, piorou de novo, métricas normais.
     state "Detectado" as DE
     state "Triagem" as TR
     state "Mitigação" as MI
     state "Monitorando" as MO
     state "Resolvido" as RE
     state "Postmortem" as PM
-    [*] --> DE: alerta ou relato
     DE --> TR: on-call reconhece
     TR --> MI: severidade definida
     MI --> MO: impacto contido
     MO --> MI: piorou de novo
     MO --> RE: métricas normais
     RE --> PM
-    PM --> [*]
 ```
 
 1. **Detectado**: um alerta de [SLO](../../reliability/observability/) dispara ou um cliente reclama. Quanto antes, melhor: o tempo até detectar (MTTD) costuma ser o maior pedaço do incidente.

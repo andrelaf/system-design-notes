@@ -21,7 +21,7 @@ O custo de integrar cresce mais rápido que o tamanho da mudança. Duas mudança
 ## Como funciona
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagrama: Como funciona
     accDescr: Elementos: Dev faz push, Build e testes de unidade, Registro de artefatos, Deploy em staging + testes de integração, Pipeline verde?, sim, Deploy em produção (canary), não, Corrige ou reverte na linha principal.
     DEV(["Dev faz push"]) --> CI["Build e testes<br/>de unidade"]
