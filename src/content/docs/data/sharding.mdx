@@ -76,7 +76,7 @@ Técnicas:
 ## O que fica mais difícil
 
 - **Consultas entre shards** (scatter-gather): a latência é a do shard mais lento.
-- **Transações entre shards**: exigem 2PC ou [Saga](../../distributed-patterns/saga/).
+- **Transações entre shards**: exigem [2PC](../../data-advanced/two-phase-commit/) ou [Saga](../../distributed-patterns/saga/).
 - **Unicidade global**: um e-mail único precisa de um índice global ou de uma tabela de reserva.
 - **IDs**: autoincremento por shard colide; use UUIDv7, Snowflake ou faixas pré-alocadas.
 - **Rebalanceamento**: mover dados com o sistema no ar exige cópia, dupla escrita ou CDC e uma troca coordenada.

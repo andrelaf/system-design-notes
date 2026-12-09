@@ -55,7 +55,7 @@ Partições são raras. O custo de consistência, por outro lado, é pago em **t
 Por que existe troca sem falha? Porque para garantir que uma escrita é visível em todas as réplicas antes de confirmar, o líder precisa esperar a confirmação delas. Cada viagem de rede entre regiões custa dezenas de milissegundos. Confirmar só localmente e replicar depois é rápido, mas abre uma janela em que leitores podem ver o valor antigo.
 
 ```mermaid
-flowchart TD
+flowchart TB
     accTitle: Diagrama: PACELC: o que acontece no dia a dia
     accDescr: Elementos: Existe partição de rede agora?, Responder com o que tenho (prioriza A), Recusar ou esperar (prioriza C), Confirmar logo e replicar depois (prioriza L), Esperar as réplicas (prioriza C).
     Q{"Existe partição<br/>de rede agora?"}

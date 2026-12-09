@@ -1,0 +1,115 @@
+---
+title: OLTP and OLAP
+description: Why the database that records orders is not the one that answers analytical questions, and how data flows from one to the other.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The database that records orders one by one (**OLTP**) and the one that answers "how much did we sell per region last quarter" (**OLAP**) have opposite workloads. OLTP runs many small operations that touch few rows; OLAP runs few queries that scan millions of rows but only a handful of columns. That is why analytics uses **columnar storage** and lives in a separate system, fed by **ETL, ELT** or [CDC](../cdc/).
+</TLDR>
+
+## Two opposite workloads
+
+| Criterion | OLTP | OLAP |
+|---|---|---|
+| **Who uses it** | The application and its users | Analysts, BI, data science |
+| **Typical operation** | Read or write one order by key | Aggregate millions of rows |
+| **Rows per query** | One to hundreds | Millions to billions |
+| **Expected latency** | Milliseconds | Seconds to minutes |
+| **Data** | Current state, GB to a few TB | Full history, TB to PB |
+| **Model** | Normalized | Denormalized, star schema |
+| **Examples** | PostgreSQL, MySQL, SQL Server | BigQuery, Snowflake, Redshift, ClickHouse |
+
+## Rows or columns
+
+Picture a `sales` table with 30 columns and 1 billion rows, and this query:
+
+```sql
+SELECT region, SUM(amount) FROM sales GROUP BY region;
+```
+
+- **Row-oriented** (OLTP): each row sits together on disk, so the database reads all 30 columns to use 2.
+- **Column-oriented** (OLAP): each column lives in its own files, so the database reads only `region` and `amount`, about 15 times less data. Values in the same column look alike, which also gives much better **compression**.
+
+The price is that writing or updating a single row touches many files. That is why columnar databases write in batches, not row by row.
+
+## From transactional to analytical
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: From transactional to analytical
+    accDescr: Elements: Order service, Orders database, Customer service, Customers database, CDC or extract, Data lake raw files, SQL transforms, Columnar warehouse, Dashboards and BI, Data science.
+    S1["Order service"] --> O1[("Orders database")]
+    S2["Customer service"] --> O2[("Customers database")]
+    O1 -->|"CDC or extract"| L[("Data lake<br/>raw files")]
+    O2 -->|"CDC or extract"| L
+    L -->|"SQL transforms"| W[("Columnar<br/>warehouse")]
+    W --> BI(["Dashboards and BI"])
+    W --> ML(["Data science"])
+```
+
+- **ETL** (extract, transform, load): transforms before loading. It was the default when storage and compute were expensive.
+- **ELT** (extract, load, transform): loads raw data and transforms it inside the warehouse with SQL, using tools like dbt. It is today's default: compute is elastic and the original data stays around for reprocessing.
+- **Lakehouse**: open files (Parquet) in object storage, with a table format (Apache Iceberg, Delta Lake, Apache Hudi) that adds transactions and schema evolution. The same data serves BI and machine learning.
+
+## Star schema
+
+In the warehouse, data is shaped for reading: a **fact** table holds the measurable events (each sale, with amount and quantity), and **dimension** tables describe the context (date, product, store, customer). Queries filter by dimensions and aggregate facts, with few and predictable joins.
+
+Some databases try to serve both workloads in one system (**HTAP**, such as TiDB and SingleStore), keeping row and column copies. They help when analysis needs data from seconds ago, but they still separate resources internally.
+
+<Pitfall title="Heavy report on the production database">
+An analytical query scans whole tables, eats CPU and disk, and checkout slows down right at peak time. Even on a read replica it can delay replication. Move analytics to a warehouse or, at the very least, to a replica dedicated to it.
+</Pitfall>
+
+<Pitfall title="Warehouse as the operational source of truth">
+Data reaches the warehouse minutes or hours late. Using it for decisions that need the current state, such as balance or stock, causes errors that are hard to trace. Online decisions query the transactional system.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Fast analytical queries over huge volumes.',
+    'The production database is shielded from analytical load.',
+    'History and data from many services in one place.',
+  ]}
+  cons={[
+    'Analytical data arrives late.',
+    'Another pipeline to maintain, with its own data quality problems.',
+    'Storage and query costs grow quickly without governance.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Reports and dashboards that aggregate lots of data.',
+    'Joining data from several services with separate databases.',
+    'Long history for trends, forecasting and machine learning.',
+  ]}
+  avoid={[
+    'Online decisions that depend on the current state.',
+    'Small volumes, where a read replica is enough.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the core difference between OLTP and OLAP?', a: 'OLTP runs many small key-based operations on the current state, in milliseconds. OLAP runs few queries that aggregate millions of rows of history.' },
+    { q: 'Why does columnar storage speed up analytics?', a: 'It reads only the columns a query uses and compresses much better, because values in the same column repeat.' },
+    { q: 'ETL or ELT?', a: 'ETL transforms before loading. ELT loads raw data and transforms it inside the warehouse, using elastic compute and allowing reprocessing from the original.' },
+    { q: 'Checkout slows down every afternoon when the BI team refreshes a dashboard on the main database. What do you do?', a: 'Take the analytical query off the primary: move it to a warehouse fed by CDC or, at the very least, to a dedicated replica.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'data-advanced/cdc', 'data-advanced/choosing-database', 'distributed-patterns/cqrs']} />
+
+## Further reading
+
+- [Apache Parquet](https://parquet.apache.org/docs/), the most widely used open columnar format.
+- [Apache Iceberg](https://iceberg.apache.org/), a table format for lakehouses.
+- Michael Armbrust et al., *Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics* (CIDR, 2021).

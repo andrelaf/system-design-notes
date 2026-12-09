@@ -1,0 +1,127 @@
+---
+title: Two-phase commit (2PC)
+description: O protocolo clássico de transação distribuída, por que ele bloqueia e onde ainda é a escolha certa.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quando uma operação altera dados em dois lugares e **todos devem confirmar ou nenhum**, o **two-phase commit (2PC)** usa um **coordenador**. Primeiro ele pergunta a cada participante se pode confirmar (preparar); só se todos disserem sim, manda confirmar. Garante atomicidade, mas é **bloqueante**: se o coordenador cair depois do "preparar", os participantes ficam com recursos travados até ele voltar. Por isso é comum dentro de bancos distribuídos e raro entre microsserviços.
+</TLDR>
+
+## O problema
+
+Uma transferência de R$ 100 entre duas contas que estão em [shards](../../data/sharding/) diferentes: debitar no shard A e creditar no shard B. Se só uma das operações acontecer, dinheiro some ou surge do nada. Cada shard tem sua própria transação local, e nenhuma delas enxerga a outra.
+
+## Como funciona
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagrama: Como funciona
+    accDescr: Participantes: Coordenador, Shard A, Shard B. Passos: Coordenador → Shard A: PREPARE (debitar 100), Coordenador → Shard B: PREPARE (creditar 100), Shard A → Coordenador: SIM (gravou e travou), Shard B → Coordenador: SIM (gravou e travou), grava COMMIT no próprio log, Coordenador → Shard A: COMMIT, Coordenador → Shard B: COMMIT, Shard A → Coordenador: ok, Shard B → Coordenador: ok.
+    participant C as Coordenador
+    participant A as Shard A
+    participant B as Shard B
+    C->>A: PREPARE (debitar 100)
+    C->>B: PREPARE (creditar 100)
+    A-->>C: SIM (gravou e travou)
+    B-->>C: SIM (gravou e travou)
+    Note over C: grava COMMIT no próprio log
+    C->>A: COMMIT
+    C->>B: COMMIT
+    A-->>C: ok
+    B-->>C: ok
+```
+
+1. **Preparar**: cada participante grava as alterações em log durável, trava as linhas e responde **sim** ou **não**. Um sim é uma promessa: "consigo confirmar, mesmo se reiniciar agora".
+2. **Decidir**: se todos responderam sim, o coordenador grava COMMIT no próprio log. Se algum disse não ou não respondeu a tempo, a decisão é ABORT.
+3. **Confirmar**: o coordenador envia a decisão, os participantes aplicam e liberam as travas.
+
+## Por que ele bloqueia
+
+```mermaid
+stateDiagram-v2
+    accTitle: Diagrama: Por que ele bloqueia
+    accDescr: Elementos: Ativo, Preparado, votou SIM, Abortado, votou NÃO, Confirmado, recebeu COMMIT, recebeu ABORT.
+    [*] --> Ativo
+    Ativo --> Preparado: votou SIM
+    Ativo --> Abortado: votou NÃO
+    Preparado --> Confirmado: recebeu COMMIT
+    Preparado --> Abortado: recebeu ABORT
+    Confirmado --> [*]
+    Abortado --> [*]
+```
+
+O estado perigoso é **Preparado**. Depois de votar sim, o participante não pode decidir sozinho: se abortar, outro pode já ter confirmado; se confirmar, outro pode já ter abortado. Se o coordenador cair nesse momento, a transação fica **em dúvida** e as linhas continuam travadas até ele voltar e ler o próprio log.
+
+Bancos distribuídos modernos contornam isso **replicando o coordenador e os participantes com consenso**: o Spanner, por exemplo, faz 2PC entre grupos Paxos, então a queda de uma máquina não deixa a transação em dúvida. O three-phase commit (3PC) tenta evitar o bloqueio, mas depende de limites de atraso de rede que não existem na prática e quase não é usado.
+
+## Onde o 2PC aparece
+
+- **Dentro de bancos distribuídos**: Spanner, CockroachDB e YugabyteDB coordenam transações entre partições com variações de 2PC.
+- **XA**: padrão para transações que envolvem bancos e filas diferentes, como o JTA no Java. Comum em sistemas legados, com suporte irregular entre fornecedores.
+- **Transações do Kafka**: a gravação atômica em vários tópicos usa um coordenador de transações com um protocolo em duas fases.
+
+## 2PC ou saga
+
+| Critério | 2PC | [Saga](../../distributed-patterns/saga/) |
+|---|---|---|
+| **Atomicidade** | Todos ou nenhum, sem estado intermediário visível | Eventual; estados intermediários ficam visíveis |
+| **Travas** | Recursos travados até a decisão | Sem travas longas |
+| **Disponibilidade** | Todos os participantes precisam estar no ar | Cada passo pode ser retomado depois |
+| **Desfazer** | Rollback automático | Compensações escritas à mão |
+| **Melhor lugar** | Dentro de um sistema que controla todos os participantes | Entre serviços independentes |
+
+<Pitfall title="XA entre microsserviços">
+Uma transação distribuída que envolve serviços de times diferentes acopla a disponibilidade de todos: um serviço lento mantém travadas as linhas dos outros. Muitos drivers e brokers também não suportam XA direito. Entre serviços, use saga com outbox.
+</Pitfall>
+
+<Pitfall title="Transação preparada esquecida">
+No PostgreSQL, uma transação deixada em `PREPARE TRANSACTION` por um coordenador que nunca voltou segura travas e impede a limpeza de versões antigas (VACUUM), e a tabela incha. Monitore `pg_prepared_xacts` e tenha um procedimento para resolver transações órfãs.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Atomicidade real entre vários participantes.',
+    'Ninguém vê estados intermediários: o isolamento é preservado.',
+    'Simples de usar quando o próprio banco oferece.',
+  ]}
+  cons={[
+    'Bloqueia se o coordenador falhar depois do preparar.',
+    'Latência maior: duas idas e voltas e gravações forçadas em disco.',
+    'A disponibilidade é a combinação da disponibilidade de todos os participantes.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Dentro de bancos distribuídos com coordenador replicado por consenso.',
+    'Poucos participantes, na mesma região, com operações curtas.',
+  ]}
+  avoid={[
+    'Entre serviços de times diferentes.',
+    'Operações longas, ou que dependem de pessoas ou de APIs externas.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que acontece em cada fase do 2PC?', a: 'No preparar, cada participante grava, trava e promete que consegue confirmar. No confirmar, o coordenador comunica a decisão e todos aplicam.' },
+    { q: 'Por que o 2PC é bloqueante?', a: 'Um participante que votou sim não pode decidir sozinho. Se o coordenador desaparece, ele mantém as travas até a decisão chegar.' },
+    { q: '2PC ou saga entre microsserviços?', a: 'Saga, porque não trava recursos nem exige que todos estejam no ar. O 2PC acopla a disponibilidade e as travas de todos os serviços.' },
+    { q: 'Como bancos como o Spanner tornam o 2PC aceitável?', a: 'Coordenador e participantes são grupos replicados por consenso, então a queda de uma máquina não deixa a transação em dúvida.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/saga', 'data/acid-base', 'data/sharding', 'distributed-patterns/leader-election']} />
+
+## Para aprofundar
+
+- Jim Gray e Leslie Lamport, *Consensus on Transaction Commit* (ACM TODS, 2006).
+- Documentação do PostgreSQL, [`PREPARE TRANSACTION`](https://www.postgresql.org/docs/current/sql-prepare-transaction.html).
+- James C. Corbett et al., *Spanner: Google's Globally-Distributed Database* (OSDI, 2012).

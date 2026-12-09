@@ -1,0 +1,118 @@
+---
+title: Qual banco escolher
+description: Um guia para escolher o modelo de banco pelo padrão de acesso, das famílias de bancos à persistência poliglota.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Não existe o melhor banco, existe o que combina com o **padrão de acesso**. Comece pelo **relacional**, que cobre a maioria dos casos, e só adote outro modelo quando uma necessidade concreta pedir: escala de escrita além de um nó, latência de microssegundos, busca textual, relações profundas ou séries temporais. Cada banco a mais é mais um sistema para operar, proteger e manter consistente.
+</TLDR>
+
+## As perguntas que decidem
+
+1. **Como o dado é lido?** Por chave, por filtros variados, por texto, por relações, por intervalo de tempo ou em agregações.
+2. **Quais regras precisam de transação?** Saldo que não pode ficar negativo, estoque, unicidade de e-mail.
+3. **Qual o volume e a taxa de escrita**, hoje e em dois anos?
+4. **Qual a latência aceitável** para cada consulta importante?
+5. **Quem vai operar?** Serviço gerenciado ou auto-hospedado, e o que o time já domina.
+
+## Famílias de bancos
+
+| Família | Modelo | Bom para | Cuidado | Exemplos |
+|---|---|---|---|---|
+| **Relacional** | Tabelas, SQL, ACID | A maioria dos sistemas de negócio | Escalar escrita além de um nó exige [sharding](../../data/sharding/) | PostgreSQL, MySQL |
+| **Relacional distribuído** | SQL e ACID particionados automaticamente | Escala global com transações | Escrita mais lenta e custo maior | Spanner, CockroachDB, YugabyteDB |
+| **Chave-valor** | Ler e gravar por chave | Cache, sessão, contadores | Sem consulta por outros campos | Redis, DynamoDB |
+| **Documento** | JSON aninhado | Agregados lidos inteiros, esquema variável | Junções e transações entre documentos limitadas | MongoDB, Firestore |
+| **Colunar larga** | Partições com linhas ordenadas | Escrita massiva, histórico por chave | Modelar pela consulta, sem junções | Cassandra, ScyllaDB, Bigtable |
+| **Busca** | Índice invertido | Texto livre, filtros, relevância | Não é fonte da verdade | Elasticsearch, OpenSearch |
+| **Grafo** | Nós e arestas | Relações de muitos saltos, como fraude | Difícil de particionar | Neo4j, Amazon Neptune |
+| **Séries temporais** | Pontos indexados por tempo | Métricas, IoT | Ruim para atualizar registros | TimescaleDB, InfluxDB |
+| **Analítico** | Colunas comprimidas | Agregar bilhões de linhas | Não serve para OLTP; veja [OLTP e OLAP](../oltp-olap/) | ClickHouse, BigQuery |
+| **Vetorial** | Embeddings | Busca por similaridade, [RAG](../../ai/rag/) | Resultados aproximados | pgvector, Qdrant |
+
+## Árvore de decisão
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Árvore de decisão
+    accDescr: Elementos: Transações entre vários registros?, sim, Cabe em um nó com folga?, Relacional, não, Relacional distribuído ou sharding, Acesso principal?, por chave, Chave-valor, agregado inteiro, Documento, texto e filtros, Busca, derivada da fonte da verdade, relações profundas, Grafo, tempo ou agregações, Séries temporais ou colunar.
+    Q1{"Transações entre<br/>vários registros?"} -->|"sim"| Q2{"Cabe em um nó<br/>com folga?"}
+    Q2 -->|"sim"| R1["Relacional"]
+    Q2 -->|"não"| R2["Relacional distribuído<br/>ou sharding"]
+    Q1 -->|"não"| Q3{"Acesso principal?"}
+    Q3 -->|"por chave"| R3["Chave-valor"]
+    Q3 -->|"agregado inteiro"| R4["Documento"]
+    Q3 -->|"texto e filtros"| R5["Busca, derivada<br/>da fonte da verdade"]
+    Q3 -->|"relações profundas"| R6["Grafo"]
+    Q3 -->|"tempo ou agregações"| R7["Séries temporais<br/>ou colunar"]
+```
+
+A árvore é um ponto de partida, não uma regra. O PostgreSQL, por exemplo, guarda JSON, faz busca textual simples e tem extensões para séries temporais e vetores. Muitas vezes isso basta e evita um banco novo.
+
+## Persistência poliglota
+
+Sistemas maiores combinam bancos, cada um para uma carga. Em um e-commerce:
+
+- **PostgreSQL** para pedidos e pagamentos: a fonte da verdade, com transações.
+- **Redis** para carrinho e sessão: latência baixa, dado que pode expirar.
+- **Elasticsearch** para a busca de produtos, alimentado por [CDC](../cdc/).
+- **Warehouse** para relatórios e análises.
+
+A regra que mantém isso saudável: **cada dado tem uma única fonte da verdade**, e as demais cópias são derivadas e podem ser reconstruídas a partir dela.
+
+<Pitfall title="Escolher pelo hype ou por uma escala imaginada">
+Adotar um banco NoSQL distribuído para 20 GB de dados custa transações, junções e anos de ferramentas maduras, em troca de uma escala que não chegou. Um PostgreSQL bem indexado, com réplicas de leitura, atende terabytes. Troque de modelo quando uma medição mostrar o limite.
+</Pitfall>
+
+<Pitfall title="Busca como fonte da verdade">
+Índices de busca não são transacionais e podem perder escritas em falhas ou reindexações. Se o produto só existe no Elasticsearch, uma reindexação malfeita o apaga. Grave na fonte da verdade e derive o índice dela.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cada carga roda no motor mais adequado a ela.',
+    'Cada banco escala de forma independente.',
+    'Consultas difíceis em um modelo ficam simples em outro.',
+  ]}
+  cons={[
+    'Mais sistemas para operar, monitorar, fazer backup e proteger.',
+    'Sincronizar cópias derivadas introduz atraso e pontos de falha.',
+    'O time precisa dominar mais tecnologias.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Relacional como escolha padrão para dados de negócio.',
+    'Outro modelo quando um padrão de acesso medido não cabe bem no relacional.',
+    'Cópias derivadas, como busca e cache, alimentadas pela fonte da verdade.',
+  ]}
+  avoid={[
+    'Trocar de banco para resolver um problema de índice ou de consulta.',
+    'Adicionar bancos antes de ter quem os opere.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a primeira pergunta ao escolher um banco?', a: 'Como o dado é lido e escrito, ou seja, o padrão de acesso, e quais regras de negócio exigem transação.' },
+    { q: 'Por que o relacional é a escolha padrão?', a: 'Porque atende consultas variadas, transações e integridade, escala longe com hardware maior e réplicas, e tem ferramentas maduras.' },
+    { q: 'Documento ou relacional?', a: 'Documento quando o agregado é lido e gravado inteiro e o esquema varia. Relacional quando há muitas relações e consultas que cruzam entidades.' },
+    { q: 'A busca de produtos no PostgreSQL precisa tolerar erros de digitação e filtros por faceta, e está lenta. O que fazer?', a: 'Adicionar um índice de busca alimentado por CDC, mantendo o PostgreSQL como fonte da verdade.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'data/acid-base', 'data-advanced/oltp-olap', 'data/sharding']} />
+
+## Para aprofundar
+
+- Martin Fowler, [*Polyglot Persistence*](https://martinfowler.com/bliki/PolyglotPersistence.html).
+- AWS, [*Best practices for designing and architecting with DynamoDB*](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/best-practices.html), sobre modelar pela consulta.
+- James C. Corbett et al., *Spanner: Google's Globally-Distributed Database* (OSDI, 2012).

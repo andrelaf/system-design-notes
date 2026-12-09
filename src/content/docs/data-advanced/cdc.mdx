@@ -1,0 +1,122 @@
+---
+title: Change Data Capture (CDC)
+description: Ler o log de transações do banco para publicar cada alteração como evento, sem dupla escrita e sem consultas periódicas.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Busca, cache, data warehouse e outros serviços precisam saber quando um dado muda no banco principal. **Change Data Capture (CDC)** lê o **log de transações** do banco e transforma cada inserção, atualização e remoção em um evento, **na ordem em que foram confirmadas**. A aplicação não muda, nenhuma alteração confirmada se perde e o banco quase não sente a carga extra.
+</TLDR>
+
+## O problema
+
+Uma loja grava pedidos no PostgreSQL. O índice de busca, o cache e o data warehouse precisam do mesmo dado, e as saídas ingênuas falham:
+
+- **Dupla escrita**: a aplicação grava no banco e depois no índice de busca. Se a segunda gravação falhar, os dois divergem para sempre. Com escritas concorrentes, a ordem também pode se inverter entre os destinos.
+- **Consulta periódica** por `atualizado_em`: não enxerga remoções, pesa no banco e atrasa tanto quanto o intervalo escolhido.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Serviço de pedidos, PostgreSQL, WAL, Conector CDC ex.: Debezium, Tópico pedidos.changes, Índice de busca, Invalidação de cache, Data warehouse.
+    APP["Serviço de pedidos"] --> DB[("PostgreSQL")]
+    DB -->|"WAL"| CON["Conector CDC<br/>ex.: Debezium"]
+    CON --> T[["Tópico pedidos.changes"]]
+    T --> ES["Índice de busca"]
+    T --> CA["Invalidação de cache"]
+    T --> DW[("Data warehouse")]
+```
+
+1. Todo banco grava as alterações em um log antes de aplicá-las: **WAL** no PostgreSQL, **binlog** no MySQL, **change streams** no MongoDB.
+2. O conector se apresenta ao banco como uma réplica e lê esse log.
+3. Cada alteração vira um evento com a operação, o estado anterior, o novo estado e a posição no log.
+4. Os consumidores leem no próprio ritmo. A posição permite retomar exatamente de onde pararam.
+
+Um evento típico, no formato usado pelo Debezium:
+
+```json
+{
+  "op": "u",
+  "before": { "id": 123, "status": "PENDENTE" },
+  "after":  { "id": 123, "status": "PAGO" },
+  "source": { "table": "pedidos", "lsn": 2457913 },
+  "ts_ms": 1765204330000
+}
+```
+
+`op` vale `c` (criação), `u` (atualização), `d` (remoção) ou `r` (leitura do snapshot inicial).
+
+## Snapshot inicial
+
+O log não guarda a história inteira da tabela. Ao ligar o CDC em uma tabela que já tem dados, o conector primeiro faz um **snapshot**, emitindo as linhas atuais, e depois segue o log a partir da posição anotada no início. Snapshots incrementais fazem isso em blocos, sem travar tabelas grandes.
+
+## Ordem e entrega
+
+- **Ordem por chave**: publicar no tópico particionado pela chave primária garante que as mudanças de um mesmo pedido chegam em ordem.
+- **Pelo menos uma vez**: depois de uma falha, o conector pode reenviar eventos já publicados. Os consumidores precisam ser [idempotentes](../../distributed-patterns/idempotent-consumer/).
+
+## CDC das tabelas ou outbox
+
+| Abordagem | O que vira evento | Vantagem | Cuidado |
+|---|---|---|---|
+| **CDC das tabelas de negócio** | Toda alteração de linha | Nenhuma mudança na aplicação | Expõe o esquema interno: consumidores ficam presos ao formato da tabela |
+| **Outbox + CDC** | Só os eventos gravados na tabela [outbox](../../distributed-patterns/saga/) | Eventos de domínio com contrato estável | A aplicação grava a outbox na mesma transação do negócio |
+
+Regra prática: CDC direto para alimentar **seus próprios** índices, caches e análises; outbox para eventos que **outros times** consomem.
+
+<Pitfall title="Esquema interno virando contrato público">
+Se outro time consome o CDC da sua tabela, renomear uma coluna quebra o sistema dele. Para integração entre serviços, publique eventos de domínio pela outbox ou traduza o evento bruto em um formato estável, com o esquema versionado em um [registry](../../open-specs/schema-evolution/).
+</Pitfall>
+
+<Pitfall title="Slot de replicação esquecido">
+No PostgreSQL, o banco guarda o WAL até que o slot de replicação do conector o consuma. Um conector parado por dias enche o disco do primário e pode derrubar o banco. Monitore o atraso do slot, alerte cedo e limite a retenção com `max_slot_wal_keep_size`.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Nenhuma mudança no código da aplicação.',
+    'Captura todas as alterações, inclusive remoções, na ordem de confirmação.',
+    'Carga baixa no banco, bem menor que consultas periódicas.',
+  ]}
+  cons={[
+    'Acopla consumidores ao esquema interno, se usado sem outbox.',
+    'Mais peças para operar: conector, broker e slots de replicação.',
+    'Entrega pelo menos uma vez: consumidores precisam ser idempotentes.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Alimentar busca, cache e data warehouse a partir do banco transacional.',
+    'Migrar dados entre bancos com o sistema no ar.',
+    'Publicar eventos da outbox de forma confiável.',
+  ]}
+  avoid={[
+    'Usar tabelas brutas como contrato entre times.',
+    'Quando um evento de domínio explícito comunica melhor a intenção: PedidoPago diz mais que "status mudou".',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é CDC?', a: 'Capturar as alterações de um banco lendo o seu log de transações e publicá-las como eventos, na ordem em que foram confirmadas.' },
+    { q: 'Por que CDC é mais seguro que dupla escrita?', a: 'Na dupla escrita, uma falha entre as duas gravações deixa os sistemas divergentes. Com CDC só o banco é escrito, e o log garante que toda alteração confirmada será publicada.' },
+    { q: 'CDC direto das tabelas ou outbox?', a: 'Tabelas para alimentar seus próprios índices e análises; outbox para eventos consumidos por outros times, porque separa o contrato do esquema interno.' },
+    { q: 'O que acontece se o conector ficar parado por dias no PostgreSQL?', a: 'O slot de replicação segura o WAL, o disco do primário enche e o banco pode parar. É preciso monitorar o atraso do slot e limitar a retenção.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/saga', 'communication/event-streaming', 'data/replication', 'distributed-patterns/cqrs']} />
+
+## Para aprofundar
+
+- [Documentação do Debezium](https://debezium.io/documentation/reference/stable/index.html), o conector de CDC de código aberto mais usado.
+- Documentação do PostgreSQL, [*Logical Decoding*](https://www.postgresql.org/docs/current/logicaldecoding.html).

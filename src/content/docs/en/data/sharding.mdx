@@ -76,7 +76,7 @@ Techniques:
 ## What gets harder
 
 - **Cross-shard queries** (scatter-gather): latency is that of the slowest shard.
-- **Cross-shard transactions**: need 2PC or a [Saga](../../distributed-patterns/saga/).
+- **Cross-shard transactions**: need [2PC](../../data-advanced/two-phase-commit/) or a [Saga](../../distributed-patterns/saga/).
 - **Global uniqueness**: a unique email needs a global index or a reservation table.
 - **IDs**: per-shard auto-increment collides; use UUIDv7, Snowflake or pre-allocated ranges.
 - **Rebalancing**: moving data while live needs copying, dual writes or CDC, and a coordinated cutover.

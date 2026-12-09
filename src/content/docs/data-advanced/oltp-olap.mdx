@@ -1,0 +1,115 @@
+---
+title: OLTP e OLAP
+description: Por que o banco que registra pedidos não é o mesmo que responde perguntas analíticas, e como o dado flui de um para o outro.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O banco que registra pedidos um a um (**OLTP**) e o que responde "quanto vendemos por região no último trimestre" (**OLAP**) têm cargas opostas. OLTP faz muitas operações pequenas que tocam poucas linhas; OLAP faz poucas consultas que varrem milhões de linhas, mas só algumas colunas. Por isso o analítico usa **armazenamento colunar** e vive em outro sistema, alimentado por **ETL, ELT** ou [CDC](../cdc/).
+</TLDR>
+
+## Duas cargas opostas
+
+| Critério | OLTP | OLAP |
+|---|---|---|
+| **Quem usa** | A aplicação e seus usuários | Analistas, BI, ciência de dados |
+| **Operação típica** | Ler ou gravar um pedido pela chave | Agregar milhões de linhas |
+| **Linhas por consulta** | De uma a centenas | De milhões a bilhões |
+| **Latência esperada** | Milissegundos | Segundos a minutos |
+| **Dados** | Estado atual, de GB a poucos TB | Histórico completo, de TB a PB |
+| **Modelo** | Normalizado | Desnormalizado, em estrela |
+| **Exemplos** | PostgreSQL, MySQL, SQL Server | BigQuery, Snowflake, Redshift, ClickHouse |
+
+## Linha ou coluna
+
+Imagine uma tabela `vendas` com 30 colunas e 1 bilhão de linhas, e a consulta:
+
+```sql
+SELECT regiao, SUM(valor) FROM vendas GROUP BY regiao;
+```
+
+- **Por linha** (OLTP): cada linha fica junta no disco, então o banco lê as 30 colunas para usar 2.
+- **Por coluna** (OLAP): cada coluna fica em arquivos próprios, então o banco lê só `regiao` e `valor`, cerca de 15 vezes menos dados. Valores da mesma coluna se parecem, o que também rende **compressão** muito maior.
+
+O preço é que gravar ou atualizar uma linha toca vários arquivos. Por isso bancos colunares gravam em lotes, não linha a linha.
+
+## Do transacional ao analítico
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Do transacional ao analítico
+    accDescr: Elementos: Serviço de pedidos, Banco de pedidos, Serviço de clientes, Banco de clientes, CDC ou extração, Data lake arquivos brutos, transformação SQL, Warehouse colunar, Dashboards e BI, Ciência de dados.
+    S1["Serviço de pedidos"] --> O1[("Banco de pedidos")]
+    S2["Serviço de clientes"] --> O2[("Banco de clientes")]
+    O1 -->|"CDC ou extração"| L[("Data lake<br/>arquivos brutos")]
+    O2 -->|"CDC ou extração"| L
+    L -->|"transformação SQL"| W[("Warehouse<br/>colunar")]
+    W --> BI(["Dashboards e BI"])
+    W --> ML(["Ciência de dados"])
+```
+
+- **ETL** (extrair, transformar, carregar): transforma antes de carregar. Era o padrão quando armazenamento e processamento eram caros.
+- **ELT** (extrair, carregar, transformar): carrega o dado bruto e transforma dentro do warehouse com SQL, com ferramentas como o dbt. É o padrão atual: o processamento é elástico e o dado original fica guardado para reprocessar.
+- **Lakehouse**: arquivos abertos (Parquet) em object storage, com um formato de tabela (Apache Iceberg, Delta Lake, Apache Hudi) que acrescenta transações e evolução de esquema. O mesmo dado atende BI e machine learning.
+
+## Modelo em estrela
+
+No warehouse, o dado é organizado para leitura: uma tabela de **fatos** com os eventos mensuráveis (cada venda, com valor e quantidade) e tabelas de **dimensões** que descrevem o contexto (data, produto, loja, cliente). As consultas filtram pelas dimensões e agregam os fatos, com poucas junções e previsíveis.
+
+Alguns bancos tentam atender as duas cargas no mesmo sistema (**HTAP**, como TiDB e SingleStore), mantendo cópias por linha e por coluna. Ajudam quando a análise precisa de dados de segundos atrás, mas ainda separam os recursos internamente.
+
+<Pitfall title="Relatório pesado no banco de produção">
+Uma consulta analítica varre tabelas inteiras, ocupa CPU e disco, e o checkout fica lento justo no horário de pico. Mesmo em uma réplica de leitura ela pode atrasar a replicação. Leve a análise para um warehouse ou, no mínimo, para uma réplica dedicada a isso.
+</Pitfall>
+
+<Pitfall title="Warehouse como fonte da verdade operacional">
+O dado chega ao warehouse com minutos ou horas de atraso. Usar esse dado para decisões que exigem o estado atual, como saldo ou estoque, gera erros difíceis de rastrear. Decisões online consultam o sistema transacional.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Consultas analíticas rápidas sobre volumes enormes.',
+    'O banco de produção fica protegido da carga analítica.',
+    'Histórico e dados de vários serviços reunidos em um lugar.',
+  ]}
+  cons={[
+    'O dado analítico chega com atraso.',
+    'Mais um pipeline para manter, com problemas próprios de qualidade de dados.',
+    'O custo de armazenamento e de consultas cresce rápido sem governança.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Relatórios e dashboards que agregam muito dado.',
+    'Cruzar dados de vários serviços que têm bancos separados.',
+    'Histórico longo para tendências, previsões e machine learning.',
+  ]}
+  avoid={[
+    'Decisões online que dependem do estado atual.',
+    'Volumes pequenos, em que uma réplica de leitura resolve.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença central entre OLTP e OLAP?', a: 'OLTP faz muitas operações pequenas por chave sobre o estado atual, em milissegundos. OLAP faz poucas consultas que agregam milhões de linhas de histórico.' },
+    { q: 'Por que o armazenamento colunar acelera análises?', a: 'Porque lê apenas as colunas usadas na consulta e comprime muito melhor, já que valores da mesma coluna se repetem.' },
+    { q: 'ETL ou ELT?', a: 'ETL transforma antes de carregar. ELT carrega o dado bruto e transforma dentro do warehouse, aproveitando processamento elástico e permitindo reprocessar a partir do original.' },
+    { q: 'O checkout fica lento toda tarde, quando o time de BI atualiza um dashboard no banco principal. O que fazer?', a: 'Tirar a consulta analítica do primário: levá-la para um warehouse alimentado por CDC ou, no mínimo, para uma réplica dedicada.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'data-advanced/cdc', 'data-advanced/choosing-database', 'distributed-patterns/cqrs']} />
+
+## Para aprofundar
+
+- [Apache Parquet](https://parquet.apache.org/docs/), o formato colunar aberto mais usado.
+- [Apache Iceberg](https://iceberg.apache.org/), formato de tabela para lakehouses.
+- Michael Armbrust et al., *Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics* (CIDR, 2021).

@@ -105,5 +105,14 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'traceparent', def: 'Cabeçalho do W3C Trace Context que propaga o trace-id e o span de origem entre serviços.', see: 'open-specs/opentelemetry' },
     { term: 'Schema registry', def: 'Serviço que guarda versões de esquemas de mensagens e recusa mudanças incompatíveis.', see: 'open-specs/schema-evolution' },
     { term: 'Problem Details', def: 'Formato padrão de respostas de erro HTTP (RFC 9457), com type, title, status, detail e instance.', see: 'open-specs/problem-details' },
+    { term: 'CDC (Change Data Capture)', def: 'Captura das alterações de um banco pela leitura do seu log de transações, publicadas como eventos.', see: 'data-advanced/cdc' },
+    { term: 'Armazenamento colunar', def: 'Formato que guarda cada coluna separadamente, lendo só o necessário em consultas analíticas.', see: 'data-advanced/oltp-olap' },
+    { term: 'ELT', def: 'Carregar o dado bruto no warehouse e transformá-lo lá dentro, em vez de transformar antes (ETL).', see: 'data-advanced/oltp-olap' },
+    { term: 'Persistência poliglota', def: 'Usar bancos diferentes para cargas diferentes, cada dado com uma única fonte da verdade.', see: 'data-advanced/choosing-database' },
+    { term: 'Two-phase commit (2PC)', def: 'Protocolo em que um coordenador prepara e depois confirma uma transação em vários participantes; bloqueia se ele falhar.', see: 'data-advanced/two-phase-commit' },
+    { term: 'Relógio de Lamport', def: 'Contador lógico que garante que, se a aconteceu antes de b, o carimbo de a é menor.', see: 'data-advanced/logical-clocks' },
+    { term: 'Relógio vetorial', def: 'Vetor com um contador por processo, capaz de detectar eventos concorrentes.', see: 'data-advanced/logical-clocks' },
+    { term: 'HLC (Hybrid Logical Clock)', def: 'Relógio que combina horário físico e contador lógico, perto do horário real e coerente com a causalidade.', see: 'data-advanced/logical-clocks' },
+    { term: 'CRDT', def: 'Estrutura de dados replicada que aceita escritas concorrentes sem coordenação e sempre converge.', see: 'data-advanced/crdts' },
   ]}
 />

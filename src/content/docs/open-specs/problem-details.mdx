@@ -47,7 +47,7 @@ Para erros de validação com vários campos, uma extensão como `errors` lista 
 ## Boas práticas
 
 ```mermaid
-flowchart TD
+flowchart TB
     accTitle: Diagrama: Boas práticas
     accDescr: Elementos: Erro na API, O cliente pode corrigir?, sim, 4xx + type específico e detalhes acionáveis, não, 5xx + type genérico sem detalhes internos, Registrar com instance e traceId.
     E["Erro na API"] --> Q{"O cliente pode corrigir?"}

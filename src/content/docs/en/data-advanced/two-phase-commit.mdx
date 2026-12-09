@@ -1,0 +1,127 @@
+---
+title: Two-phase commit (2PC)
+description: The classic distributed transaction protocol, why it blocks, and where it is still the right choice.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+When an operation changes data in two places and **either all of them commit or none does**, **two-phase commit (2PC)** uses a **coordinator**. It first asks each participant whether it can commit (prepare); only if all say yes does it tell them to commit. It guarantees atomicity, but it **blocks**: if the coordinator crashes after "prepare", participants keep resources locked until it comes back. That is why it is common inside distributed databases and rare between microservices.
+</TLDR>
+
+## The problem
+
+A $100 transfer between two accounts that live on different [shards](../../data/sharding/): debit on shard A, credit on shard B. If only one of the two happens, money vanishes or appears out of thin air. Each shard has its own local transaction, and neither can see the other.
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagram: How it works
+    accDescr: Participants: Coordinator, Shard A, Shard B. Steps: Coordinator → Shard A: PREPARE (debit 100), Coordinator → Shard B: PREPARE (credit 100), Shard A → Coordinator: YES (written and locked), Shard B → Coordinator: YES (written and locked), writes COMMIT to its own log, Coordinator → Shard A: COMMIT, Coordinator → Shard B: COMMIT, Shard A → Coordinator: ok, Shard B → Coordinator: ok.
+    participant C as Coordinator
+    participant A as Shard A
+    participant B as Shard B
+    C->>A: PREPARE (debit 100)
+    C->>B: PREPARE (credit 100)
+    A-->>C: YES (written and locked)
+    B-->>C: YES (written and locked)
+    Note over C: writes COMMIT to its own log
+    C->>A: COMMIT
+    C->>B: COMMIT
+    A-->>C: ok
+    B-->>C: ok
+```
+
+1. **Prepare**: each participant writes its changes to a durable log, locks the rows and answers **yes** or **no**. A yes is a promise: "I can commit, even if I restart right now".
+2. **Decide**: if everyone said yes, the coordinator writes COMMIT to its own log. If anyone said no or didn't answer in time, the decision is ABORT.
+3. **Commit**: the coordinator sends the decision, and participants apply it and release their locks.
+
+## Why it blocks
+
+```mermaid
+stateDiagram-v2
+    accTitle: Diagram: Why it blocks
+    accDescr: Elements: Active, Prepared, voted YES, Aborted, voted NO, Committed, got COMMIT, got ABORT.
+    [*] --> Active
+    Active --> Prepared: voted YES
+    Active --> Aborted: voted NO
+    Prepared --> Committed: got COMMIT
+    Prepared --> Aborted: got ABORT
+    Committed --> [*]
+    Aborted --> [*]
+```
+
+The dangerous state is **Prepared**. After voting yes, a participant cannot decide alone: if it aborts, another one may already have committed; if it commits, another one may already have aborted. If the coordinator crashes at that moment, the transaction is **in doubt** and the rows stay locked until the coordinator returns and reads its log.
+
+Modern distributed databases work around this by **replicating the coordinator and the participants with consensus**: Spanner, for example, runs 2PC across Paxos groups, so losing one machine doesn't leave a transaction in doubt. Three-phase commit (3PC) tries to avoid blocking, but it relies on network delay bounds that don't hold in practice and is hardly used.
+
+## Where 2PC shows up
+
+- **Inside distributed databases**: Spanner, CockroachDB and YugabyteDB coordinate transactions across partitions with variants of 2PC.
+- **XA**: the standard for transactions spanning different databases and queues, such as JTA in Java. Common in legacy systems, with uneven support across vendors.
+- **Kafka transactions**: atomic writes to several topics use a transaction coordinator with a two-phase protocol.
+
+## 2PC or saga
+
+| Criterion | 2PC | [Saga](../../distributed-patterns/saga/) |
+|---|---|---|
+| **Atomicity** | All or nothing, no visible intermediate state | Eventual; intermediate states are visible |
+| **Locks** | Resources locked until the decision | No long-held locks |
+| **Availability** | Every participant must be up | Each step can resume later |
+| **Undo** | Automatic rollback | Hand-written compensations |
+| **Best place** | Inside one system that controls every participant | Between independent services |
+
+<Pitfall title="XA across microservices">
+A distributed transaction spanning services owned by different teams couples everyone's availability: one slow service keeps the others' rows locked. Many drivers and brokers don't support XA well either. Between services, use a saga with an outbox.
+</Pitfall>
+
+<Pitfall title="Forgotten prepared transaction">
+In PostgreSQL, a transaction left in `PREPARE TRANSACTION` by a coordinator that never returned holds locks and blocks cleanup of old row versions (VACUUM), so the table bloats. Monitor `pg_prepared_xacts` and have a runbook for resolving orphaned transactions.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Real atomicity across several participants.',
+    'Nobody sees intermediate states: isolation is preserved.',
+    'Simple to use when the database itself provides it.',
+  ]}
+  cons={[
+    'Blocks if the coordinator fails after prepare.',
+    'Higher latency: two round trips and forced disk writes.',
+    'Availability is the combination of every participant\'s availability.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Inside distributed databases whose coordinator is replicated by consensus.',
+    'A few participants, in the same region, with short operations.',
+  ]}
+  avoid={[
+    'Between services owned by different teams.',
+    'Long operations, or ones that depend on people or external APIs.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What happens in each phase of 2PC?', a: 'In prepare, each participant writes, locks and promises it can commit. In commit, the coordinator announces the decision and everyone applies it.' },
+    { q: 'Why does 2PC block?', a: 'A participant that voted yes cannot decide alone. If the coordinator disappears, it keeps its locks until the decision arrives.' },
+    { q: '2PC or saga between microservices?', a: 'Saga, because it neither locks resources nor needs everyone up. 2PC couples the availability and the locks of every service.' },
+    { q: 'How do databases like Spanner make 2PC acceptable?', a: 'The coordinator and the participants are groups replicated by consensus, so losing one machine doesn\'t leave a transaction in doubt.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/saga', 'data/acid-base', 'data/sharding', 'distributed-patterns/leader-election']} />
+
+## Further reading
+
+- Jim Gray and Leslie Lamport, *Consensus on Transaction Commit* (ACM TODS, 2006).
+- PostgreSQL documentation, [`PREPARE TRANSACTION`](https://www.postgresql.org/docs/current/sql-prepare-transaction.html).
+- James C. Corbett et al., *Spanner: Google's Globally-Distributed Database* (OSDI, 2012).

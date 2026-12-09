@@ -1,0 +1,107 @@
+---
+title: CRDTs
+description: Estruturas de dados que várias réplicas alteram ao mesmo tempo, sem coordenação, e que sempre convergem para o mesmo valor.
+level: advanced
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **CRDT** (sigla em inglês para tipo de dado replicado livre de conflitos) é uma estrutura que várias réplicas podem alterar ao mesmo tempo, sem coordenação, e que **sempre converge para o mesmo valor** quando elas trocam o que sabem. Isso funciona porque a junção é **comutativa, associativa e idempotente**: a ordem de chegada não importa, e receber a mesma atualização duas vezes não muda nada. CRDTs servem para contadores, conjuntos, apps que funcionam offline e edição colaborativa.
+</TLDR>
+
+## O problema
+
+Um contador de curtidas é replicado em três regiões, e cada região aceita incrementos localmente. Se as réplicas trocam apenas o valor ("agora são 10") e a mais recente vence, os incrementos feitos em paralelo nas outras regiões se perdem. Travar o contador entre regiões resolve, mas põe uma ida e volta intercontinental em cada curtida.
+
+## Como convergem
+
+- **Por estado**: cada réplica envia seu estado inteiro, e quem recebe aplica uma função de junção. Tolera mensagens perdidas, duplicadas e fora de ordem.
+- **Por operação**: cada réplica envia só as operações ("+1"). É mais leve, mas exige que cada operação chegue uma única vez a cada réplica.
+- **Delta**: envia só a parte do estado que mudou, combinando as vantagens dos dois.
+
+O exemplo mais simples é o **G-Counter**, um contador que só cresce. Cada réplica tem uma posição só sua e incrementa apenas ela. O valor é a soma das posições, e a junção pega o máximo de cada uma:
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como convergem
+    accDescr: Elementos: Réplica A A=3, B=0, Junção máximo por posição, Réplica B A=0, B=2, Estado A=3, B=2, Valor = 3 + 2 = 5.
+    A["Réplica A<br/>A=3, B=0"] --> M["Junção<br/>máximo por posição"]
+    B["Réplica B<br/>A=0, B=2"] --> M
+    M --> R["Estado<br/>A=3, B=2"]
+    R --> V(["Valor = 3 + 2 = 5"])
+```
+
+Nenhum incremento se perde, e juntar de novo o mesmo estado não altera o resultado.
+
+## Tipos comuns
+
+| Tipo | Ideia | Exemplo de uso |
+|---|---|---|
+| **G-Counter** | Uma posição por réplica, valor é a soma | Visualizações, curtidas |
+| **PN-Counter** | Dois G-Counters: incrementos e decrementos | Votos, contagens que sobem e descem |
+| **LWW-Register** | Valor com carimbo de tempo, o maior vence | Campos de perfil, em que perder uma edição concorrente é aceitável |
+| **MV-Register** | Guarda todos os valores concorrentes | Mostrar as versões ao usuário e deixá-lo escolher |
+| **OR-Set** | Cada adição ganha uma marca única; a remoção apaga as marcas que viu | Carrinho, lista de participantes |
+| **Sequência** | Cada caractere tem identificador único e posição relativa | Editores de texto colaborativos |
+
+No **OR-Set**, se uma réplica adiciona um item enquanto outra o remove, a **adição vence**: a remoção só apaga as marcas que já conhecia. É uma escolha de semântica, e precisa combinar com o que o usuário espera.
+
+## Onde aparecem
+
+- **Bancos ativos em várias regiões**: Redis Enterprise Active-Active e Riak oferecem contadores, conjuntos e mapas como CRDTs.
+- **Edição colaborativa e offline**: bibliotecas como **Yjs** e **Automerge** sincronizam documentos entre navegadores e dispositivos, mesmo depois de horas sem conexão.
+
+<Pitfall title="Invariante global com CRDT">
+Duas regiões vendem o último item do estoque ao mesmo tempo. O PN-Counter converge, para -1. Um CRDT garante que todos concordam com o resultado, não que o resultado respeita as regras de negócio. Para invariantes como "estoque nunca negativo", divida o estoque em cotas por região ou coordene a operação.
+</Pitfall>
+
+<Pitfall title="Marcadores de remoção sem limite">
+Conjuntos e sequências guardam marcadores de remoção (tombstones) para saber o que já foi apagado. Em documentos muito editados, eles passam a ocupar mais que o conteúdo. Planeje a compactação, que normalmente exige que todas as réplicas já tenham visto as remoções.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Escrita local sem coordenação: latência mínima e disponível durante partições de rede.',
+    'Convergência garantida, sem código de resolução de conflitos para cada caso.',
+    'Base natural para apps offline e edição colaborativa.',
+  ]}
+  cons={[
+    'Não protege invariantes globais, como saldo ou unicidade.',
+    'Metadados extras: posições por réplica, marcas e marcadores de remoção.',
+    'A semântica de junção nem sempre é a que o usuário espera.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Contadores e conjuntos replicados em várias regiões.',
+    'Apps que funcionam offline e sincronizam depois.',
+    'Edição colaborativa em tempo real.',
+  ]}
+  avoid={[
+    'Saldo, estoque exato ou unicidade, como nome de usuário.',
+    'Quando um líder único atende com latência aceitável.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que garante a convergência de um CRDT?', a: 'Uma junção comutativa, associativa e idempotente: qualquer ordem de entrega, com ou sem repetições, leva ao mesmo estado.' },
+    { q: 'Por que o G-Counter tem uma posição por réplica?', a: 'Porque cada réplica só incrementa a própria posição. A junção pega o máximo de cada uma e não perde os incrementos de ninguém.' },
+    { q: 'CRDT ou consenso?', a: 'CRDT quando as operações comutam e a convergência eventual basta. Consenso quando uma regra exige uma decisão única, como saldo ou unicidade.' },
+    { q: 'Duas regiões vendem o último item ao mesmo tempo usando um PN-Counter. O que acontece?', a: 'O contador converge para -1. O CRDT não impede a venda dupla; é preciso reservar cotas por região ou coordenar a venda.' },
+  ]}
+/>
+
+<Related slugs={['data-advanced/logical-clocks', 'data/replication', 'data/cap-pacelc', 'data/consistency-models']} />
+
+## Para aprofundar
+
+- Marc Shapiro et al., [*Conflict-free Replicated Data Types*](https://inria.hal.science/inria-00609399) (SSS, 2011).
+- [crdt.tech](https://crdt.tech/), com artigos, implementações e palestras.
+- [Automerge](https://automerge.org/) e [Yjs](https://docs.yjs.dev/), bibliotecas de CRDT para aplicações colaborativas.

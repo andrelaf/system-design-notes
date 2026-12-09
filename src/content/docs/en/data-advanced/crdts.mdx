@@ -1,0 +1,107 @@
+---
+title: CRDTs
+description: Data structures that many replicas can change at once, without coordination, and that always converge to the same value.
+level: advanced
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**CRDTs** (Conflict-free Replicated Data Types) are data structures that many replicas can change at the same time, without coordination, and that **always converge to the same value** once they exchange what they know. It works because the merge is **commutative, associative and idempotent**: arrival order doesn't matter, and receiving the same update twice changes nothing. They power counters, sets, offline-first apps and collaborative editing.
+</TLDR>
+
+## The problem
+
+A like counter is replicated in three regions, and each region accepts increments locally. If replicas only exchange the value ("it's 10 now") and the latest one wins, increments made in parallel in other regions are lost. Locking the counter across regions solves it, but puts an intercontinental round trip on every like.
+
+## How they converge
+
+- **State-based**: each replica sends its whole state, and the receiver applies a merge function. It tolerates lost, duplicated and out-of-order messages.
+- **Operation-based**: each replica sends only operations ("+1"). It is lighter, but each operation must reach each replica exactly once.
+- **Delta-based**: sends only the part of the state that changed, combining the advantages of both.
+
+The simplest example is the **G-Counter**, a grow-only counter. Each replica has its own slot and increments only that one. The value is the sum of the slots, and the merge takes the maximum of each:
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How they converge
+    accDescr: Elements: Replica A A=3, B=0, Merge max per slot, Replica B A=0, B=2, State A=3, B=2, Value = 3 + 2 = 5.
+    A["Replica A<br/>A=3, B=0"] --> M["Merge<br/>max per slot"]
+    B["Replica B<br/>A=0, B=2"] --> M
+    M --> R["State<br/>A=3, B=2"]
+    R --> V(["Value = 3 + 2 = 5"])
+```
+
+No increment is lost, and merging the same state again doesn't change the result.
+
+## Common types
+
+| Type | Idea | Example use |
+|---|---|---|
+| **G-Counter** | One slot per replica, value is the sum | Views, likes |
+| **PN-Counter** | Two G-Counters: increments and decrements | Votes, counts that go up and down |
+| **LWW-Register** | Value with a timestamp, the largest wins | Profile fields, where losing a concurrent edit is acceptable |
+| **MV-Register** | Keeps every concurrent value | Show the versions to the user and let them choose |
+| **OR-Set** | Each add gets a unique tag; a remove deletes the tags it has seen | Cart, member lists |
+| **Sequence** | Each character has a unique id and a relative position | Collaborative text editors |
+
+In an **OR-Set**, if one replica adds an item while another removes it, the **add wins**: the remove only deletes the tags it already knew. That is a semantic choice, and it has to match what users expect.
+
+## Where they show up
+
+- **Multi-region active databases**: Redis Enterprise Active-Active and Riak offer counters, sets and maps as CRDTs.
+- **Collaborative and offline editing**: libraries such as **Yjs** and **Automerge** sync documents across browsers and devices, even after hours without a connection.
+
+<Pitfall title="Global invariant with a CRDT">
+Two regions sell the last item in stock at the same time. The PN-Counter converges, to -1. A CRDT guarantees everyone agrees on the result, not that the result respects business rules. For invariants like "stock never negative", split stock into per-region quotas or coordinate the operation.
+</Pitfall>
+
+<Pitfall title="Unbounded tombstones">
+Sets and sequences keep removal markers (tombstones) to know what was deleted. In heavily edited documents they end up taking more space than the content. Plan for compaction, which usually requires every replica to have seen the removals.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Local writes without coordination: minimal latency and available during network partitions.',
+    'Guaranteed convergence, with no case-by-case conflict resolution code.',
+    'A natural foundation for offline apps and collaborative editing.',
+  ]}
+  cons={[
+    'No protection for global invariants such as balance or uniqueness.',
+    'Extra metadata: per-replica slots, tags and tombstones.',
+    'Merge semantics are not always what users expect.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Counters and sets replicated across regions.',
+    'Apps that work offline and sync later.',
+    'Real-time collaborative editing.',
+  ]}
+  avoid={[
+    'Balances, exact stock or uniqueness, such as usernames.',
+    'When a single leader serves with acceptable latency.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What guarantees that a CRDT converges?', a: 'A commutative, associative and idempotent merge: any delivery order, with or without repeats, leads to the same state.' },
+    { q: 'Why does a G-Counter have one slot per replica?', a: 'Because each replica only increments its own slot. The merge takes the maximum of each one and loses nobody\'s increments.' },
+    { q: 'CRDT or consensus?', a: 'CRDT when operations commute and eventual convergence is enough. Consensus when a rule requires a single decision, such as balance or uniqueness.' },
+    { q: 'Two regions sell the last item at the same time using a PN-Counter. What happens?', a: 'The counter converges to -1. The CRDT does not prevent the double sale; you need per-region quotas or coordination.' },
+  ]}
+/>
+
+<Related slugs={['data-advanced/logical-clocks', 'data/replication', 'data/cap-pacelc', 'data/consistency-models']} />
+
+## Further reading
+
+- Marc Shapiro et al., [*Conflict-free Replicated Data Types*](https://inria.hal.science/inria-00609399) (SSS, 2011).
+- [crdt.tech](https://crdt.tech/), with papers, implementations and talks.
+- [Automerge](https://automerge.org/) and [Yjs](https://docs.yjs.dev/), CRDT libraries for collaborative applications.

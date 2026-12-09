@@ -47,7 +47,7 @@ For validation errors across several fields, an extension such as `errors` lists
 ## Good practices
 
 ```mermaid
-flowchart TD
+flowchart TB
     accTitle: Diagram: Good practices
     accDescr: Elements: API error, Can the client fix it?, yes, 4xx + specific type and actionable details, no, 5xx + generic type no internal details, Log with instance and traceId.
     E["API error"] --> Q{"Can the client fix it?"}

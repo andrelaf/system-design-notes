@@ -1,0 +1,118 @@
+---
+title: Choosing a database
+description: A guide to picking a database model by access pattern, from database families to polyglot persistence.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+There is no best database, only the one that fits the **access pattern**. Start with **relational**, which covers most cases, and adopt another model only when a concrete need calls for it: write scale beyond one node, microsecond latency, full-text search, deep relationships or time series. Every extra database is one more system to run, secure and keep consistent.
+</TLDR>
+
+## The questions that decide
+
+1. **How is the data read?** By key, by varied filters, by text, by relationships, by time range or in aggregates.
+2. **Which rules need a transaction?** A balance that can't go negative, stock, unique e-mail addresses.
+3. **What are the volume and write rate**, today and in two years?
+4. **What latency is acceptable** for each important query?
+5. **Who will run it?** Managed service or self-hosted, and what the team already knows.
+
+## Database families
+
+| Family | Model | Good for | Watch out | Examples |
+|---|---|---|---|---|
+| **Relational** | Tables, SQL, ACID | Most business systems | Scaling writes beyond one node needs [sharding](../../data/sharding/) | PostgreSQL, MySQL |
+| **Distributed relational** | SQL and ACID, partitioned automatically | Global scale with transactions | Slower writes and higher cost | Spanner, CockroachDB, YugabyteDB |
+| **Key-value** | Get and put by key | Cache, sessions, counters | No queries on other fields | Redis, DynamoDB |
+| **Document** | Nested JSON | Aggregates read whole, varying schema | Limited joins and cross-document transactions | MongoDB, Firestore |
+| **Wide-column** | Partitions with sorted rows | Massive writes, history per key | Model by query, no joins | Cassandra, ScyllaDB, Bigtable |
+| **Search** | Inverted index | Free text, filters, relevance | Not a source of truth | Elasticsearch, OpenSearch |
+| **Graph** | Nodes and edges | Many-hop relationships, such as fraud | Hard to partition | Neo4j, Amazon Neptune |
+| **Time series** | Points indexed by time | Metrics, IoT | Poor at updating records | TimescaleDB, InfluxDB |
+| **Analytical** | Compressed columns | Aggregating billions of rows | Not for OLTP; see [OLTP and OLAP](../oltp-olap/) | ClickHouse, BigQuery |
+| **Vector** | Embeddings | Similarity search, [RAG](../../ai/rag/) | Approximate results | pgvector, Qdrant |
+
+## Decision tree
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Decision tree
+    accDescr: Elements: Transactions across several records?, yes, Fits on one node with headroom?, Relational, no, Distributed relational or sharding, Main access?, by key, Key-value, whole aggregate, Document, text and filters, Search, derived from the source of truth, deep relationships, Graph, time or aggregates, Time series or columnar.
+    Q1{"Transactions across<br/>several records?"} -->|"yes"| Q2{"Fits on one node<br/>with headroom?"}
+    Q2 -->|"yes"| R1["Relational"]
+    Q2 -->|"no"| R2["Distributed relational<br/>or sharding"]
+    Q1 -->|"no"| Q3{"Main access?"}
+    Q3 -->|"by key"| R3["Key-value"]
+    Q3 -->|"whole aggregate"| R4["Document"]
+    Q3 -->|"text and filters"| R5["Search, derived<br/>from the source of truth"]
+    Q3 -->|"deep relationships"| R6["Graph"]
+    Q3 -->|"time or aggregates"| R7["Time series<br/>or columnar"]
+```
+
+The tree is a starting point, not a rule. PostgreSQL, for example, stores JSON, does basic full-text search and has extensions for time series and vectors. Often that is enough and saves adding a new database.
+
+## Polyglot persistence
+
+Larger systems combine databases, each for one workload. In an online shop:
+
+- **PostgreSQL** for orders and payments: the source of truth, with transactions.
+- **Redis** for cart and sessions: low latency, data that can expire.
+- **Elasticsearch** for product search, fed by [CDC](../cdc/).
+- **A warehouse** for reports and analytics.
+
+The rule that keeps this healthy: **each piece of data has a single source of truth**, and every other copy is derived from it and can be rebuilt from it.
+
+<Pitfall title="Choosing by hype or imagined scale">
+Adopting a distributed NoSQL database for 20 GB of data costs transactions, joins and years of mature tooling, in exchange for scale that never arrived. A well-indexed PostgreSQL with read replicas handles terabytes. Change models when a measurement shows the limit.
+</Pitfall>
+
+<Pitfall title="Search as the source of truth">
+Search indexes aren't transactional and can lose writes during failures or reindexing. If a product only exists in Elasticsearch, a botched reindex deletes it. Write to the source of truth and derive the index from it.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Each workload runs on the engine best suited to it.',
+    'Each database scales independently.',
+    'Queries that are hard in one model become simple in another.',
+  ]}
+  cons={[
+    'More systems to run, monitor, back up and secure.',
+    'Syncing derived copies adds lag and failure points.',
+    'The team has to master more technologies.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Relational as the default for business data.',
+    'Another model when a measured access pattern doesn\'t fit relational well.',
+    'Derived copies, such as search and cache, fed from the source of truth.',
+  ]}
+  avoid={[
+    'Switching databases to fix an index or query problem.',
+    'Adding databases before anyone can run them.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the first question when choosing a database?', a: 'How the data is read and written, that is, the access pattern, and which business rules need a transaction.' },
+    { q: 'Why is relational the default choice?', a: 'It handles varied queries, transactions and integrity, scales far with bigger hardware and replicas, and has mature tooling.' },
+    { q: 'Document or relational?', a: 'Document when the aggregate is read and written whole and the schema varies. Relational when there are many relationships and queries that cut across entities.' },
+    { q: 'Product search in PostgreSQL must tolerate typos and faceted filters, and it is slow. What do you do?', a: 'Add a search index fed by CDC, keeping PostgreSQL as the source of truth.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'data/acid-base', 'data-advanced/oltp-olap', 'data/sharding']} />
+
+## Further reading
+
+- Martin Fowler, [*Polyglot Persistence*](https://martinfowler.com/bliki/PolyglotPersistence.html).
+- AWS, [*Best practices for designing and architecting with DynamoDB*](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/best-practices.html), on modeling by query.
+- James C. Corbett et al., *Spanner: Google's Globally-Distributed Database* (OSDI, 2012).

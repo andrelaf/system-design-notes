@@ -60,7 +60,7 @@ flowchart TB
 
 - **Comandos (statement-based)**: envia o SQL. Simples, mas funções como `NOW()` ou `RANDOM()` geram resultados diferentes em cada nó.
 - **Log físico (WAL shipping)**: envia as alterações de bytes nas páginas. Exato, mas amarrado à versão do motor.
-- **Log lógico (row-based / CDC)**: envia "linha X mudou de A para B". Independe de versão e alimenta outros sistemas, como buscas, caches e data lakes.
+- **Log lógico (row-based / [CDC](../../data-advanced/cdc/))**: envia "linha X mudou de A para B". Independe de versão e alimenta outros sistemas, como buscas, caches e data lakes.
 
 ## Lag de replicação
 

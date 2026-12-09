@@ -105,5 +105,14 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'traceparent', def: 'The W3C Trace Context header that propagates the trace-id and calling span between services.', see: 'open-specs/opentelemetry' },
     { term: 'Schema registry', def: 'A service that stores message schema versions and rejects incompatible changes.', see: 'open-specs/schema-evolution' },
     { term: 'Problem Details', def: 'The standard format for HTTP error responses (RFC 9457), with type, title, status, detail and instance.', see: 'open-specs/problem-details' },
+    { term: 'CDC (Change Data Capture)', def: 'Capturing the changes of a database by reading its transaction log and publishing them as events.', see: 'data-advanced/cdc' },
+    { term: 'Columnar storage', def: 'A format that stores each column separately, reading only what analytical queries need.', see: 'data-advanced/oltp-olap' },
+    { term: 'ELT', def: 'Loading raw data into the warehouse and transforming it there, instead of transforming first (ETL).', see: 'data-advanced/oltp-olap' },
+    { term: 'Polyglot persistence', def: 'Using different databases for different workloads, with a single source of truth for each piece of data.', see: 'data-advanced/choosing-database' },
+    { term: 'Two-phase commit (2PC)', def: 'A protocol where a coordinator prepares and then commits a transaction across participants; it blocks if the coordinator fails.', see: 'data-advanced/two-phase-commit' },
+    { term: 'Lamport clock', def: 'A logical counter guaranteeing that if a happened before b, the timestamp of a is smaller.', see: 'data-advanced/logical-clocks' },
+    { term: 'Vector clock', def: 'A vector with one counter per process, able to detect concurrent events.', see: 'data-advanced/logical-clocks' },
+    { term: 'HLC (Hybrid Logical Clock)', def: 'A clock combining physical time and a logical counter, close to real time and consistent with causality.', see: 'data-advanced/logical-clocks' },
+    { term: 'CRDT', def: 'A replicated data structure that accepts concurrent writes without coordination and always converges.', see: 'data-advanced/crdts' },
   ]}
 />

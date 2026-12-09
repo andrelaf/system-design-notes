@@ -55,7 +55,7 @@ Partitions are rare. The cost of consistency, however, is paid on **every** requ
 Why is there a trade-off without failures? To guarantee that a write is visible on every replica before acknowledging it, the leader has to wait for them. Each network round trip between regions costs tens of milliseconds. Acknowledging locally and replicating later is fast, but opens a window in which readers may see the old value.
 
 ```mermaid
-flowchart TD
+flowchart TB
     accTitle: Diagram: PACELC: what happens on a normal day
     accDescr: Elements: Is there a network partition right now?, Answer with what I have (favors A), Refuse or wait (favors C), Acknowledge now, replicate later (favors L), Wait for replicas (favors C).
     Q{"Is there a network<br/>partition right now?"}

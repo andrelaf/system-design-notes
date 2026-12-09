@@ -60,7 +60,7 @@ flowchart TB
 
 - **Statements**: ships the SQL. Simple, but functions like `NOW()` or `RANDOM()` produce different results on each node.
 - **Physical log (WAL shipping)**: ships byte changes to pages. Exact, but tied to the engine version.
-- **Logical log (row-based / CDC)**: ships "row X changed from A to B". Version-independent and feeds other systems, such as search, caches and data lakes.
+- **Logical log (row-based / [CDC](../../data-advanced/cdc/))**: ships "row X changed from A to B". Version-independent and feeds other systems, such as search, caches and data lakes.
 
 ## Replication lag
 
