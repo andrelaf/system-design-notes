@@ -1,0 +1,125 @@
+---
+title: Testes de contrato
+description: Como verificar que consumidor e provedor de uma API continuam compatíveis sem subir o sistema inteiro, com contratos orientados ao consumidor.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Com dezenas de serviços, o teste ponta a ponta fica lento, frágil e caro. **Teste de contrato** verifica cada integração isoladamente: o consumidor registra **o que espera** da API, e o provedor prova, no próprio pipeline, que entrega isso. No modelo **orientado ao consumidor**, o provedor sabe exatamente quais campos estão em uso e pode mudar o resto sem medo. Antes de implantar, o pipeline pergunta se a versão nova é compatível com as versões que estão em produção.
+</TLDR>
+
+## O problema
+
+O app de pedidos lê `GET /clientes/{id}` do serviço de clientes e usa o campo `email`. O time de clientes renomeia o campo para `emailPrincipal`, todos os testes deles passam e o deploy sai. Dez minutos depois, a confirmação de pedido para de enviar e-mails.
+
+Um teste ponta a ponta pegaria o erro, mas exigiria subir os dois serviços, seus bancos e suas dependências em um ambiente compartilhado. Com 30 serviços, esse ambiente vive quebrado e cada execução leva dezenas de minutos. Testes de contrato pegam o mesmo erro em segundos, no pipeline de quem fez a mudança.
+
+## Como funciona
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagrama: Como funciona
+    accDescr: Participantes: Consumidor (pedidos), Broker de contratos, Provedor (clientes), Pipeline de deploy. Passos: Consumidor (pedidos) → Consumidor (pedidos): Teste contra um mock gera o contrato, Consumidor (pedidos) → Broker de contratos: Publica contrato v42, Provedor (clientes) → Broker de contratos: Busca contratos dos consumidores, Provedor (clientes) → Provedor (clientes): Reproduz as requisições na API real, Provedor (clientes) → Broker de contratos: Publica resultado da verificação, Pipeline de deploy → Broker de contratos: can-i-deploy clientes v7 em produção?, Broker de contratos → Pipelin
+    participant C as Consumidor (pedidos)
+    participant B as Broker de contratos
+    participant P as Provedor (clientes)
+    participant D as Pipeline de deploy
+    C->>C: Teste contra um mock gera o contrato
+    C->>B: Publica contrato v42
+    P->>B: Busca contratos dos consumidores
+    P->>P: Reproduz as requisições na API real
+    P->>B: Publica resultado da verificação
+    D->>B: can-i-deploy clientes v7 em produção?
+    B-->>D: Sim, compatível com pedidos v42
+    Note over D,B: Sem verificação verde, o deploy para
+```
+
+1. **No consumidor**, o teste descreve as interações que importam: "dado um cliente 123, `GET /clientes/123` responde 200 com `email` do tipo texto". O teste roda contra um mock gerado a partir dessa descrição, e o resultado é um arquivo de contrato.
+2. **O contrato vai para um broker**, um serviço que guarda contratos e resultados por versão e por ambiente.
+3. **No provedor**, o pipeline baixa os contratos dos consumidores e reproduz cada requisição contra a API real, com o estado preparado (o "cliente 123" existe). Se a resposta não bate, o build do provedor falha.
+4. **Antes de cada deploy**, os dois lados consultam o broker: esta versão é compatível com tudo que está no ambiente de destino?
+
+Um contrato do consumidor de pedidos, simplificado:
+
+```json
+{
+  "consumidor": "pedidos",
+  "provedor": "clientes",
+  "interacoes": [{
+    "estado": "cliente 123 existe",
+    "requisicao": { "metodo": "GET", "caminho": "/clientes/123" },
+    "resposta": {
+      "status": 200,
+      "corpo": { "id": 123, "email": "ana@exemplo.com" },
+      "regras": { "$.email": "tipo texto" }
+    }
+  }]
+}
+```
+
+O provedor pode adicionar campos à vontade. Só quebra o build se remover ou mudar o tipo de algo que um consumidor declarou usar.
+
+## Onde cada teste entra
+
+| Abordagem | O que pega | Velocidade | Limitação |
+|---|---|---|---|
+| **Ponta a ponta** | Fluxos completos com tudo integrado | Minutos, ambiente compartilhado | Frágil, lento, difícil de saber quem quebrou |
+| **Contrato orientado ao consumidor** | Quebras de compatibilidade entre pares que se conhecem | Segundos, no pipeline de cada serviço | Exige que os consumidores escrevam e publiquem contratos |
+| **Diff de esquema** (OpenAPI, Protobuf) | Mudanças incompatíveis no formato publicado | Segundos | Não sabe quais campos alguém usa de verdade |
+
+O diff de esquema é o caminho para APIs públicas, em que os consumidores são desconhecidos. Entre times da mesma empresa, contratos orientados ao consumidor dão mais liberdade ao provedor. Veja também [OpenAPI e AsyncAPI](../../open-specs/openapi-asyncapi/) e [evolução de esquemas](../../open-specs/schema-evolution/).
+
+<Pitfall title="Contrato que testa regra de negócio">
+O contrato passa a verificar que um pedido acima de R$ 500 recebe frete grátis. Agora qualquer ajuste de regra no provedor quebra o build do consumidor. O contrato cobre formato e semântica da integração; regra de negócio fica nos testes do próprio provedor.
+</Pitfall>
+
+<Pitfall title="Contrato que exige valores exatos">
+O consumidor grava `"email": "ana@exemplo.com"` como valor obrigatório em vez de "um texto". Basta o provedor mudar o dado de teste para tudo quebrar. Use regras por tipo e formato, e valores exatos só quando o valor é o próprio significado (um status, um enum).
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Pega quebras de integração em segundos, no pipeline de quem causou a mudança.',
+    'O provedor sabe quais campos estão em uso e pode remover os demais com segurança.',
+    'Reduz a dependência de ambientes compartilhados e de testes ponta a ponta frágeis.',
+  ]}
+  cons={[
+    'Os consumidores precisam escrever e manter os contratos: é trabalho e disciplina entre times.',
+    'Exige um broker e integração com o pipeline de deploy para valer a pena.',
+    'Não substitui um pequeno conjunto de testes ponta a ponta nos fluxos mais críticos.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Microsserviços de times diferentes que mudam e implantam de forma independente.',
+    'Integrações por HTTP ou por mensagens em que os consumidores são conhecidos.',
+    'Para substituir boa parte de uma suíte ponta a ponta lenta.',
+  ]}
+  avoid={[
+    'APIs públicas com consumidores desconhecidos: prefira diff de esquema e versionamento.',
+    'Um único time que implanta consumidor e provedor juntos: um teste de integração comum resolve.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um contrato orientado ao consumidor?', a: 'Um registro, gerado pelos testes do consumidor, das requisições que ele faz e das partes da resposta que usa. O provedor verifica esse registro no próprio pipeline.' },
+    { q: 'Por que contratos em vez de mais testes ponta a ponta?', a: 'Porque verificam cada integração isoladamente, em segundos e sem ambiente compartilhado, e apontam exatamente qual par de serviços ficou incompatível.' },
+    { q: 'Contrato orientado ao consumidor ou diff de esquema?', a: 'Contrato quando os consumidores são conhecidos e podem publicar o que usam; diff de esquema para APIs públicas, em que não se sabe quem usa o quê.' },
+    { q: 'O que acontece se o provedor remove um campo que um consumidor declarou usar?', a: 'A verificação do contrato falha no build do provedor e o can-i-deploy bloqueia o deploy antes de qualquer usuário ser afetado.' },
+  ]}
+/>
+
+<Related slugs={['delivery/ci-cd', 'open-specs/openapi-asyncapi', 'open-specs/schema-evolution', 'communication/sync-apis']} />
+
+## Para aprofundar
+
+- Ian Robinson, [*Consumer-Driven Contracts: A Service Evolution Pattern*](https://martinfowler.com/articles/consumerDrivenContracts.html) (martinfowler.com, 2006).
+- [Documentação do Pact](https://docs.pact.io/), a ferramenta de contratos orientados ao consumidor mais usada.

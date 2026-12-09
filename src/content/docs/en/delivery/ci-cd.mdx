@@ -1,0 +1,105 @@
+---
+title: CI/CD
+description: Continuous integration, continuous delivery and continuous deployment, and how to build a pipeline that gives fast feedback and promotes one artifact to production.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Merging the work of several developers goes wrong when it happens rarely and in big batches. **Continuous integration (CI)** means merging into the main line several times a day, with an automatic build and tests on every change. **Continuous delivery (CD)** keeps the main line always ready for production, and **continuous deployment** goes one step further: every change the pipeline approves reaches production with no human click. The pipeline produces **a single artifact** and promotes it from one environment to the next.
+</TLDR>
+
+## The problem
+
+A payments team works on branches that live for three weeks. The day before the release, five branches get merged at once: conflicts in files nobody remembers touching, failing tests with no owner, and an overnight deploy that needs four people awake.
+
+The cost of merging grows faster than the size of the change. Two small changes rarely conflict; twenty large ones conflict in ways nobody can predict. The answer is to integrate so often that every merge is small and boring.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Developer pushes, Build and unit tests, Artifact registry, Deploy to staging + integration tests, Pipeline green?, yes, Deploy to production (canary), no, Fix or revert on the main line.
+    DEV(["Developer pushes"]) --> CI["Build and<br/>unit tests"]
+    CI --> ART[("Artifact<br/>registry")]
+    ART --> STG["Deploy to staging<br/>+ integration tests"]
+    STG --> GATE{"Pipeline green?"}
+    GATE -->|"yes"| PRD["Deploy to production<br/>(canary)"]
+    GATE -. "no" .-> FIX["Fix or revert<br/>on the main line"]
+```
+
+1. **Every push triggers the pipeline**: compile, lint, unit tests and security scanning. This stage should finish in under ~10 minutes, or developers stop waiting for the result.
+2. **The build produces an immutable artifact** (for example a container image tagged with the commit hash) and stores it in a registry.
+3. **The same artifact goes to staging**, where slower tests run: integration, contract and an end-to-end smoke test.
+4. **Promotion to production** uses a gradual [deployment strategy](../deployment-strategies/). With continuous delivery a person approves this step; with continuous deployment it is automatic.
+
+## CI, continuous delivery and continuous deployment
+
+| Practice | What is automatic | Human decision | Main prerequisite |
+|---|---|---|---|
+| **Continuous integration** | Build and tests on every change to the main line | When and what to deploy | Fast, reliable tests |
+| **Continuous delivery** | Everything up to an artifact ready in staging | The click that releases to production | A main line that is always deployable |
+| **Continuous deployment** | Everything, production included | None per change | Gradual deploys with automatic rollback |
+
+## Practices that hold the pipeline up
+
+- **Trunk-based development**: branches live for hours, not weeks. Unfinished features ship switched off behind a [feature flag](../deployment-strategies/).
+- **Build once, deploy many**: the production artifact is the one that passed the tests. Only configuration changes between environments.
+- **Test pyramid**: many unit tests (milliseconds), some integration and [contract](../contract-testing/) tests (seconds), few end-to-end tests (minutes).
+- **A red main line is the team's priority**: whoever broke it fixes or reverts within minutes. Nobody merges on top of a broken build.
+- **Pipeline as code**: the pipeline definition lives in the repository and is reviewed like any other code.
+
+<Pitfall title="A different build for every environment">
+The pipeline compiles the code for staging and again for production. A dependency changes version between the two builds and production runs something that was never tested. Build the artifact once, identify it by commit hash and promote that same binary.
+</Pitfall>
+
+<Pitfall title="Ignored flaky tests">
+A test fails once every ten runs and the team gets used to re-running the pipeline. Within weeks nobody trusts red, and real failures slip through. Quarantine the test with an owner and a deadline, or delete it.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Small changes are easy to review, test and revert.',
+    'Integration problems show up within minutes, while the context is still fresh.',
+    'Deploys become routine rather than events, with no special windows or on-call shifts.',
+  ]}
+  cons={[
+    'Requires ongoing investment in fast, reliable automated tests.',
+    'Unfinished features on the main line need feature flags and the discipline to remove them.',
+    'Continuous deployment depends on mature observability and automatic rollback.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Continuous integration on any project with more than one person.',
+    'Continuous delivery when the business wants to release at any moment, but with approval.',
+    'Continuous deployment for web services with canaries, metrics and automatic rollback.',
+  ]}
+  avoid={[
+    'Continuous deployment for software customers install or embed, where every version costs something to distribute.',
+    'A 1-hour pipeline on the path of every push: split it into fast and slow stages.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is continuous integration?', a: 'Merging work into the main line several times a day, with an automatic build and tests on every change, so that each merge stays small.' },
+    { q: 'Why build the artifact only once?', a: 'So that production runs exactly the binary that passed the tests. Rebuilding per environment can pull in different dependencies and untested code.' },
+    { q: 'Continuous delivery or continuous deployment?', a: 'With continuous delivery the artifact is ready and a person decides to release it; with continuous deployment every change the pipeline approves goes to production automatically.' },
+    { q: 'What happens if the team lives with a broken main line?', a: 'New changes land on top of the failure, it gets hard to tell who broke what, and the artifact stops being always ready for production.' },
+  ]}
+/>
+
+<Related slugs={['delivery/deployment-strategies', 'delivery/contract-testing', 'delivery/dora-metrics', 'security/secrets-encryption']} />
+
+## Further reading
+
+- Martin Fowler, [*Continuous Integration*](https://martinfowler.com/articles/continuousIntegration.html) (2024).
+- Jez Humble, [continuousdelivery.com](https://continuousdelivery.com/), and the book *Continuous Delivery* (2010), with David Farley.

@@ -1,0 +1,107 @@
+---
+title: Chaos engineering
+description: Controlled experiments that inject real failures to prove the system holds up, before the failure happens on its own at 3 a.m.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Timeouts, retries and replicas exist on the diagram, but you only learn whether they work when something breaks. **Chaos engineering** means causing that break on purpose, under control: you define the system's **steady state** with a business metric, state the **hypothesis** that it holds during a failure, and inject the failure with a **small blast radius** and a stop condition. If the hypothesis fails, you found a weakness before your users did.
+</TLDR>
+
+## The problem
+
+The inventory service has three replicas and checkout has a [circuit breaker](../../reliability/resilience-patterns/) in front of it. On paper, losing a replica affects nobody. The first time it really happens, the load balancer takes 90 seconds to notice, checkout's connection pool runs dry and sales stop for 4 minutes.
+
+No unit test would catch this: the defect lies in the **interaction** between timeouts, health checks and pools, under real traffic. Only an experiment that kills the replica shows the true behaviour.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Define steady state (business metric), Hypothesis, Inject failure with a small radius, Did steady state hold?, yes, Widen the radius or automate, no, Abort and fix the weakness.
+    EE["Define steady state<br/>(business metric)"] --> HI["Hypothesis"]
+    HI --> IN["Inject failure<br/>with a small radius"]
+    IN --> CO{"Did steady state<br/>hold?"}
+    CO -->|"yes"| AM["Widen the radius<br/>or automate"]
+    CO -. "no" .-> AB["Abort and<br/>fix the weakness"]
+    AB -.-> HI
+```
+
+1. **Steady state**: a metric that represents a healthy system from the user's point of view, such as completed checkouts per minute. CPU and memory won't do: they say little about what users experience.
+2. **Hypothesis**: "if one of the 3 inventory replicas dies, completed checkouts stay above 99% of normal".
+3. **Injection**: kill the replica, but only for a fraction of traffic or a single cell, with a **control group** that gets no failure for comparison. Decide the **stop condition** beforehand: if checkouts drop 2%, the experiment undoes itself.
+4. **Result**: if the hypothesis held, widen the radius or run the experiment continuously. If it failed, abort, fix and repeat.
+
+## Which failures to inject
+
+| Category | Example | What it often reveals |
+|---|---|---|
+| **Instance** | Kill a process or a node | Slow health checks, state held in local memory |
+| **Network** | +300 ms latency, 5% packet loss | Missing timeouts, retries that multiply load |
+| **Dependency** | A database or external API returning errors | No fallback, a badly tuned circuit breaker |
+| **Resource** | Full disk, saturated CPU | Logs that take the service down, missing limits |
+| **Zone or region** | Take out a whole zone | Not enough capacity elsewhere, hidden dependencies |
+
+Start with the failures that are most likely and cheapest to test (instance, latency), and only then move on to zones and regions.
+
+## From game day to automation
+
+- **Game day**: the team schedules a session, injects the failure in staging or production with everyone watching, and practises [incident](../incident-management/) response at the same time.
+- **Continuous experiments**: once an experiment passes consistently, it becomes routine and runs automatically, guarding against regressions.
+- **Production is the destination**: staging doesn't have the same traffic, data or configuration. The goal is to reach production with a small radius, not to stay in staging forever.
+
+<Pitfall title="An experiment with no stop condition">
+The team injects database latency and goes for coffee. The impact grows, nobody notices in time and the experiment becomes a real incident. Every experiment needs an automatic limit, tied to the steady-state metric, that undoes the failure without relying on someone watching.
+</Pitfall>
+
+<Pitfall title="Chaos before the basics">
+A system with no timeouts, no replicas and no [observability](../../reliability/observability/) doesn't need an experiment to know it will fall over. Chaos only teaches something when the team believes the system holds up and wants to prove it. Resilience patterns and metrics first, chaos afterwards.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Reveals interaction defects between components that no other test catches.',
+    'Proves that resilience mechanisms work under real traffic.',
+    'Trains the team for incidents at a chosen moment, not at 3 a.m.',
+  ]}
+  cons={[
+    'Even with a small radius, there is a real risk of affecting users.',
+    'Needs mature observability and automation to stop the experiment.',
+    'Needs leadership support: breaking things on purpose scares people unfamiliar with the practice.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Distributed systems with resilience patterns that have never really been exercised.',
+    'Before peak events such as Black Friday, to validate capacity and failover.',
+    'To validate disaster recovery plans, such as a region failover.',
+  ]}
+  avoid={[
+    'Systems without observability, where you can\'t measure the experiment\'s effect.',
+    'During an open incident or a change freeze.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the steady state in chaos engineering?', a: 'A metric that represents healthy behaviour as users see it, such as orders completed per minute, used to tell whether the injected failure had an impact.' },
+    { q: 'Why experiment in production?', a: 'Staging doesn\'t reproduce real traffic, data and configuration, and many weaknesses only show up under those conditions. A small radius and a stop condition keep the risk under control.' },
+    { q: 'Game day or continuous experiment?', a: 'A game day is a scheduled session with the team watching, good for discovery and practice. A continuous experiment runs automatically and guards against regressions once the weakness is fixed.' },
+    { q: 'What happens if the experiment has no stop condition?', a: 'If the impact grows without anyone noticing, the experiment becomes a real incident that affects users.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'reliability/spof-disaster-recovery', 'operations/incident-management', 'performance/load-testing']} />
+
+## Further reading
+
+- [*Principles of Chaos Engineering*](https://principlesofchaos.org/), the manifesto that defines the practice.
+- Ali Basiri et al., *Chaos Engineering* (IEEE Software, 2016), the Netflix team's paper that formalized the discipline.

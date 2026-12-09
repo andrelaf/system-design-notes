@@ -1,0 +1,117 @@
+---
+title: Gestão de incidentes
+description: Como detectar, coordenar e mitigar um incidente em produção, com severidades, papéis claros e a regra de mitigar antes de diagnosticar.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Todo sistema vai falhar; o que se controla é **quanto tempo e quantos usuários** a falha atinge. Gestão de incidentes é o processo para responder de forma coordenada: **severidade** define a urgência, **papéis** fixos evitam que todos debuguem e ninguém coordene, e a regra de ouro é **mitigar primeiro, entender depois**. O incidente termina quando o usuário para de sofrer; a investigação completa vai para o postmortem.
+</TLDR>
+
+## O problema
+
+Sexta, 19h: a taxa de pagamentos aprovados de um e-commerce cai de 95% para 60%. Oito pessoas entram na mesma chamada, cada uma olha um painel diferente, duas reiniciam serviços ao mesmo tempo sem avisar e ninguém atualiza o suporte, que recebe centenas de reclamações. Quarenta minutos depois, alguém pergunta: "o que mudou hoje?". Houve um deploy às 18h50.
+
+Faltou um processo, não competência técnica. Sem papéis e sem uma ordem de prioridades, a resposta fica mais lenta que a própria falha.
+
+## Como funciona
+
+```mermaid
+stateDiagram-v2
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Detectado, Triagem, Mitigação, Monitorando, Resolvido, Postmortem, alerta ou relato, on-call reconhece, severidade definida, impacto contido, piorou de novo, métricas normais.
+    state "Detectado" as DE
+    state "Triagem" as TR
+    state "Mitigação" as MI
+    state "Monitorando" as MO
+    state "Resolvido" as RE
+    state "Postmortem" as PM
+    [*] --> DE: alerta ou relato
+    DE --> TR: on-call reconhece
+    TR --> MI: severidade definida
+    MI --> MO: impacto contido
+    MO --> MI: piorou de novo
+    MO --> RE: métricas normais
+    RE --> PM
+    PM --> [*]
+```
+
+1. **Detectado**: um alerta de [SLO](../../reliability/observability/) dispara ou um cliente reclama. Quanto antes, melhor: o tempo até detectar (MTTD) costuma ser o maior pedaço do incidente.
+2. **Triagem**: a pessoa de plantão (*on-call*) reconhece o alerta, avalia o impacto e define a severidade. Se for grave, abre um canal dedicado e convoca os papéis.
+3. **Mitigação**: o objetivo é parar o sofrimento do usuário, não achar a causa. Reverter o último deploy, desligar uma [feature flag](../../delivery/deployment-strategies/), tirar uma zona do balanceador ou escalar réplicas.
+4. **Monitorando**: o impacto foi contido; o time observa as métricas antes de declarar o fim.
+5. **Resolvido**: métricas de volta ao normal. A causa raiz pode ainda ser desconhecida, e tudo bem.
+
+## Severidade
+
+| Nível | Exemplo | Resposta |
+|---|---|---|
+| **SEV1** | Checkout fora do ar para todos; vazamento de dados | Todos os papéis, atualização pública a cada ~30 min, liderança avisada |
+| **SEV2** | Pagamentos lentos para 10% dos usuários; uma região degradada | On-call mais o time dono, comunicação interna |
+| **SEV3** | Relatório interno atrasado; erro raro com contorno | Ticket no horário comercial |
+
+Na dúvida, escolha a severidade **mais alta**: rebaixar depois custa pouco; subestimar um SEV1 custa caro.
+
+## Papéis
+
+- **Comandante do incidente**: coordena, decide e delega. Não mexe em teclado. Mantém a lista do que está sendo tentado e por quem.
+- **Líder técnico (ou de operações)**: conduz a investigação e as ações de mitigação no sistema.
+- **Comunicação**: atualiza a página de status, o suporte e a liderança em intervalos fixos, mesmo quando não há novidade.
+- **Escriba**: registra a linha do tempo com horários. Esse registro é a matéria-prima do [postmortem](../postmortems/).
+
+Em um SEV3 a mesma pessoa acumula os papéis. Em um SEV1, separá-los é o que mantém a chamada organizada.
+
+<Pitfall title="Procurar a causa antes de mitigar">
+O time passa 50 minutos lendo logs para entender o bug enquanto o checkout segue fora. Se houve deploy recente, reverta primeiro e investigue com calma depois. A pergunta da mitigação é "o que devolve o serviço mais rápido?", não "por que quebrou?".
+</Pitfall>
+
+<Pitfall title="Silêncio para quem está fora">
+Os engenheiros estão ocupados e ninguém atualiza o suporte nem a página de status. Os clientes abrem chamados, a liderança entra na chamada pedindo notícias e atrapalha a investigação. Uma atualização curta a cada 30 minutos, mesmo que seja "ainda investigando", evita isso.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Reduz o tempo de recuperação ao evitar esforço duplicado e decisões conflitantes.',
+    'Clientes, suporte e liderança recebem informação previsível.',
+    'A linha do tempo registrada alimenta postmortems e melhorias reais.',
+  ]}
+  cons={[
+    'Plantão tem custo humano: exige rodízio justo, compensação e alertas que valham a pena.',
+    'Processo pesado demais para incidentes pequenos vira burocracia.',
+    'Exige treino: papéis só funcionam se o time praticou antes do incidente real.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Qualquer serviço com usuários que dependem dele fora do horário comercial.',
+    'Papéis separados em incidentes SEV1 e SEV2 com várias pessoas envolvidas.',
+    'Simulações (game days) para o time treinar o processo sem pressão real.',
+  ]}
+  avoid={[
+    'Abrir chamada com cinco papéis para um SEV3 que cabe num ticket.',
+    'Acionar o plantão por alertas sem ação possível: eles só geram fadiga.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que faz o comandante do incidente?', a: 'Coordena a resposta: define prioridades, delega tarefas, decide e garante a comunicação. Não executa as ações técnicas.' },
+    { q: 'Por que mitigar antes de diagnosticar?', a: 'Porque cada minuto de investigação com o serviço fora é impacto para o usuário. Reverter ou desligar algo devolve o serviço, e a causa pode ser estudada depois com calma.' },
+    { q: 'SEV1 ou SEV2 na dúvida?', a: 'SEV1. Rebaixar a severidade depois custa pouco; tratar um incidente grave como menor atrasa a resposta.' },
+    { q: 'O que acontece se ninguém registra a linha do tempo?', a: 'O postmortem depende da memória das pessoas, perde detalhes e horários, e as lições do incidente ficam incompletas.' },
+  ]}
+/>
+
+<Related slugs={['operations/postmortems', 'reliability/observability', 'delivery/deployment-strategies', 'toolbox/availability']} />
+
+## Para aprofundar
+
+- Google SRE Book, [*Managing Incidents*](https://sre.google/sre-book/managing-incidents/).
+- PagerDuty, [*Incident Response Documentation*](https://response.pagerduty.com/), um processo completo publicado como guia aberto.

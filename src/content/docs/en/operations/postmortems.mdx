@@ -1,0 +1,112 @@
+---
+title: Blameless postmortems
+description: How to turn an incident into learning, with a timeline, contributing factors instead of a culprit, and actions that actually get done.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+An incident is expensive; failing to learn from it costs twice. The **postmortem** is the document and meeting where the team reconstructs what happened and decides what to change. It is **blameless**: it assumes people acted reasonably given what they knew, and looks for **contributing factors** in the system, not a culprit. It is only worth anything if it ends in **actions with an owner and a deadline**.
+</TLDR>
+
+## The problem
+
+An engineer runs a cleanup script against the production database, believing it is staging, and 2,000 orders disappear. The instinctive response is "human error, be more careful next time". Three months later, someone else makes the same mistake.
+
+Blaming the person ends the investigation too early. The useful questions are different: why do the two environments look identical in the terminal? Why does a destructive script run without confirmation? Why did the backup take 4 hours to restore? And whoever gets punished learns to hide the next mistake, which robs the team of the information it needs most.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Incident resolved, Draft with timeline, Group review, Actions with owner and deadline, Tracked in the backlog, Shared with the company.
+    INC(["Incident resolved"]) --> RAS["Draft with<br/>timeline"]
+    RAS --> REV["Group review"]
+    REV --> ACO["Actions with owner<br/>and deadline"]
+    ACO --> ACP["Tracked<br/>in the backlog"]
+    REV -.-> COM["Shared with<br/>the company"]
+```
+
+1. **A draft within ~5 working days**, while memories are fresh. People who took part in the incident write it, using the timeline the scribe recorded.
+2. **Group review**: the people involved and the teams that own the systems read and discuss it. The facilitator cuts any sentence that looks for someone to blame.
+3. **Actions**: each one becomes an item in the owning team's backlog, with an owner and a date.
+4. **Follow-up**: open actions are reviewed regularly, like any other work.
+5. **Sharing**: other teams read it and discover they carry the same risk.
+
+## What the document contains
+
+| Section | What to write |
+|---|---|
+| **Summary** | Two or three sentences: what happened, who was affected, for how long |
+| **Impact** | Numbers: users affected, orders lost, SLO minutes consumed |
+| **Timeline** | Timestamped events from cause to recovery, including decisions and discarded hypotheses |
+| **Contributing factors** | The conditions that together allowed the incident |
+| **What helped and what got in the way** | Detection, tooling, communication, runbooks |
+| **Actions** | Concrete items, each with a type, an owner and a deadline |
+
+## Contributing factors, not a single root cause
+
+Incidents in complex systems rarely have just one cause. In the script example, the factors were: indistinguishable environments, a script with no confirmation, production credentials available on a laptop, and a backup restore that had never been tested. Removing any one of them would have limited the damage.
+
+That's why techniques like the "5 whys" help to dig deeper but are risky when used as a single chain: they stop at the first "why" that feels satisfying, often a person.
+
+Good actions cover three fronts:
+
+- **Prevent**: require confirmation with the environment name before destructive commands.
+- **Detect**: alert when the number of orders drops sharply.
+- **Mitigate**: test the backup restore every month, so it takes minutes, not hours.
+
+<Pitfall title="'Human error' as the conclusion">
+If the document concludes that someone "should have paid more attention", it changed nothing in the system. Human error is where the investigation starts: ask what made the mistake easy to make and hard to notice.
+</Pitfall>
+
+<Pitfall title="Actions that never leave the page">
+The postmortem lists 15 vague actions ("improve monitoring") with no owner. Six months later none are done and the incident repeats. Prefer 3 to 5 concrete actions, each with an owner and a date, tracked as real work.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Turns expensive failures into concrete improvements to the system and the process.',
+    'People report mistakes and near misses because they don\'t fear punishment.',
+    'Shared documents spread the learning to teams that weren\'t even affected.',
+  ]}
+  cons={[
+    'Writing and reviewing one properly takes hours from several people.',
+    'A blameless culture can\'t be declared; it has to be built, and a single punishment destroys it.',
+    'Without follow-up on the actions, it becomes a ritual with no effect.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'After every SEV1 and SEV2, and incidents that consumed a meaningful share of the error budget.',
+    'For near misses that could have been serious, such as a backup found to be broken.',
+    'When the same kind of incident keeps happening.',
+  ]}
+  avoid={[
+    'A full document for every SEV3: a short note on the ticket is enough.',
+    'Using the postmortem as input for individual performance reviews.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does a blameless postmortem mean?', a: 'A postmortem that assumes people acted reasonably given what they knew and looks for the system conditions that allowed the mistake, rather than a culprit.' },
+    { q: 'Why avoid a single root cause?', a: 'Incidents in complex systems come from a combination of factors. Stopping at one cause, often a person, leaves the others in place.' },
+    { q: 'Prevent, detect or mitigate action?', a: 'Prevent stops the failure, detect shortens the time until someone notices, and mitigate reduces the damage. A good postmortem usually has actions of all three kinds.' },
+    { q: 'What happens if the company punishes whoever caused the incident?', a: 'People start hiding mistakes and near misses, and the organization loses exactly the information it needs to improve.' },
+  ]}
+/>
+
+<Related slugs={['operations/incident-management', 'operations/chaos-engineering', 'architecture-practice/adr-rfc', 'craft/broken-windows']} />
+
+## Further reading
+
+- Google SRE Book, [*Postmortem Culture: Learning from Failure*](https://sre.google/sre-book/postmortem-culture/).
+- John Allspaw, *Blameless PostMortems and a Just Culture* (Etsy, 2012).

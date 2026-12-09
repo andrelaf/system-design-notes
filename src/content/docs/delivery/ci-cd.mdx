@@ -1,0 +1,105 @@
+---
+title: CI/CD
+description: Integração contínua, entrega contínua e deploy contínuo, e como montar um pipeline que dá retorno rápido e promove um único artefato até produção.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Juntar o trabalho de vários devs dá errado quando acontece raramente e em blocos grandes. **Integração contínua (CI)** é integrar na linha principal várias vezes ao dia, com build e testes automáticos a cada mudança. **Entrega contínua (CD)** mantém a linha principal sempre pronta para produção, e **deploy contínuo** vai além: toda mudança aprovada no pipeline vai para produção sem clique humano. O pipeline gera **um único artefato** e o promove de ambiente em ambiente.
+</TLDR>
+
+## O problema
+
+Um time de pagamentos trabalha em branches que vivem três semanas. Na véspera da entrega, cinco branches são mescladas de uma vez: conflitos em arquivos que ninguém lembra de ter mexido, testes quebrando sem dono e um deploy noturno que precisa de quatro pessoas acordadas.
+
+O custo de integrar cresce mais rápido que o tamanho da mudança. Duas mudanças pequenas conflitam pouco; vinte mudanças grandes conflitam de formas que ninguém consegue prever. A resposta é integrar com tanta frequência que cada integração fique pequena e sem graça.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Dev faz push, Build e testes de unidade, Registro de artefatos, Deploy em staging + testes de integração, Pipeline verde?, sim, Deploy em produção (canary), não, Corrige ou reverte na linha principal.
+    DEV(["Dev faz push"]) --> CI["Build e testes<br/>de unidade"]
+    CI --> ART[("Registro de<br/>artefatos")]
+    ART --> STG["Deploy em staging<br/>+ testes de integração"]
+    STG --> GATE{"Pipeline verde?"}
+    GATE -->|"sim"| PRD["Deploy em produção<br/>(canary)"]
+    GATE -. "não" .-> FIX["Corrige ou reverte<br/>na linha principal"]
+```
+
+1. **Cada push dispara o pipeline**: compilação, lint, testes de unidade e análise de segurança. Esta etapa deve terminar em menos de ~10 minutos, senão os devs deixam de esperar o resultado.
+2. **O build gera um artefato imutável** (uma imagem de contêiner com tag igual ao hash do commit, por exemplo) e o grava em um registro.
+3. **O mesmo artefato sobe para staging**, onde rodam testes mais lentos: integração, contrato e uma fumaça (*smoke test*) ponta a ponta.
+4. **A promoção para produção** usa uma [estratégia de deploy](../deployment-strategies/) gradual. Na entrega contínua, alguém aprova esse passo; no deploy contínuo, ele é automático.
+
+## CI, entrega contínua e deploy contínuo
+
+| Prática | O que é automático | Decisão humana | Pré-requisito principal |
+|---|---|---|---|
+| **Integração contínua** | Build e testes a cada mudança na linha principal | Quando e o que implantar | Testes rápidos e confiáveis |
+| **Entrega contínua** | Tudo até o artefato pronto em staging | O clique de liberar para produção | Linha principal sempre implantável |
+| **Deploy contínuo** | Tudo, inclusive produção | Nenhuma por mudança | Deploy gradual com rollback automático |
+
+## Práticas que sustentam o pipeline
+
+- **Trunk-based development**: branches que vivem horas, não semanas. Funcionalidade incompleta entra desligada por [feature flag](../deployment-strategies/).
+- **Construir uma vez, implantar muitas**: o artefato de produção é o mesmo que passou nos testes. O que muda entre ambientes é só a configuração.
+- **Pirâmide de testes**: muitos testes de unidade (milissegundos), alguns de integração e de [contrato](../contract-testing/) (segundos), poucos ponta a ponta (minutos).
+- **Linha principal vermelha é prioridade do time**: quem quebrou corrige ou reverte em minutos. Ninguém faz merge sobre um build quebrado.
+- **Pipeline como código**: a definição do pipeline fica versionada no repositório, revisada como qualquer outro código.
+
+<Pitfall title="Build diferente para cada ambiente">
+O pipeline recompila o código para staging e de novo para produção. Uma dependência muda de versão entre os dois builds e produção roda algo que nunca foi testado. Gere o artefato uma vez, identifique-o pelo hash do commit e promova esse mesmo binário.
+</Pitfall>
+
+<Pitfall title="Testes intermitentes ignorados">
+Um teste falha uma vez a cada dez execuções e o time se acostuma a rodar o pipeline de novo. Em poucas semanas ninguém confia em vermelho, e falhas reais passam. Coloque o teste em quarentena com dono e prazo, ou apague-o.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Mudanças pequenas são fáceis de revisar, testar e reverter.',
+    'Problemas de integração aparecem em minutos, quando o contexto ainda está fresco.',
+    'Deploy vira rotina, não evento, e para de exigir janelas e plantões especiais.',
+  ]}
+  cons={[
+    'Exige investimento contínuo em testes automáticos rápidos e confiáveis.',
+    'Funcionalidades incompletas na linha principal pedem feature flags e disciplina para removê-las.',
+    'Deploy contínuo depende de observabilidade e rollback automático maduros.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Integração contínua em qualquer projeto com mais de uma pessoa.',
+    'Entrega contínua quando o negócio quer liberar a qualquer momento, mas com aprovação.',
+    'Deploy contínuo em serviços web com canary, métricas e rollback automático.',
+  ]}
+  avoid={[
+    'Deploy contínuo em software instalado pelo cliente ou embarcado, onde cada versão tem custo de distribuição.',
+    'Pipelines de 1 hora no caminho de cada push: divida em etapas rápidas e lentas.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é integração contínua?', a: 'Integrar o trabalho na linha principal várias vezes ao dia, com build e testes automáticos a cada mudança, para que cada integração seja pequena.' },
+    { q: 'Por que construir o artefato uma vez só?', a: 'Para que produção rode exatamente o binário que passou nos testes. Recompilar por ambiente pode trazer dependências diferentes e código nunca testado.' },
+    { q: 'Entrega contínua ou deploy contínuo?', a: 'Na entrega contínua o artefato fica pronto e uma pessoa decide liberar; no deploy contínuo toda mudança aprovada pelo pipeline vai para produção automaticamente.' },
+    { q: 'O que acontece se o time convive com a linha principal quebrada?', a: 'Novas mudanças entram sobre o erro, fica difícil saber quem quebrou o quê e o artefato deixa de estar sempre pronto para produção.' },
+  ]}
+/>
+
+<Related slugs={['delivery/deployment-strategies', 'delivery/contract-testing', 'delivery/dora-metrics', 'security/secrets-encryption']} />
+
+## Para aprofundar
+
+- Martin Fowler, [*Continuous Integration*](https://martinfowler.com/articles/continuousIntegration.html) (2024).
+- Jez Humble, [continuousdelivery.com](https://continuousdelivery.com/), e o livro *Continuous Delivery* (2010), com David Farley.

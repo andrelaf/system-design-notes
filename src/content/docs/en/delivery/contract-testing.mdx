@@ -1,0 +1,125 @@
+---
+title: Contract testing
+description: How to check that an API's consumer and provider stay compatible without spinning up the whole system, using consumer-driven contracts.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+With dozens of services, end-to-end tests become slow, brittle and expensive. **Contract testing** checks each integration on its own: the consumer records **what it expects** from the API, and the provider proves, in its own pipeline, that it delivers it. In the **consumer-driven** model, the provider knows exactly which fields are in use and can change the rest without fear. Before deploying, the pipeline asks whether the new version is compatible with the versions running in production.
+</TLDR>
+
+## The problem
+
+The orders app reads `GET /customers/{id}` from the customer service and uses the `email` field. The customer team renames the field to `primaryEmail`, all their tests pass and the deploy goes out. Ten minutes later, order confirmations stop sending emails.
+
+An end-to-end test would catch the bug, but it needs both services, their databases and their dependencies running in a shared environment. With 30 services, that environment is always broken and each run takes tens of minutes. Contract tests catch the same bug in seconds, in the pipeline of whoever made the change.
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagram: How it works
+    accDescr: Participants: Consumer (orders), Contract broker, Provider (customers), Deploy pipeline. Steps: Consumer (orders) → Consumer (orders): Test against a mock produces the contract, Consumer (orders) → Contract broker: Publish contract v42, Provider (customers) → Contract broker: Fetch consumer contracts, Provider (customers) → Provider (customers): Replay requests against the real API, Provider (customers) → Contract broker: Publish verification result, Deploy pipeline → Contract broker: can-i-deploy customers v7 to production?, Contract broker → Deploy pipeline: Yes, compatible with orders v42, 
+    participant C as Consumer (orders)
+    participant B as Contract broker
+    participant P as Provider (customers)
+    participant D as Deploy pipeline
+    C->>C: Test against a mock produces the contract
+    C->>B: Publish contract v42
+    P->>B: Fetch consumer contracts
+    P->>P: Replay requests against the real API
+    P->>B: Publish verification result
+    D->>B: can-i-deploy customers v7 to production?
+    B-->>D: Yes, compatible with orders v42
+    Note over D,B: No green verification, no deploy
+```
+
+1. **On the consumer side**, the test describes the interactions that matter: "given customer 123, `GET /customers/123` returns 200 with `email` as a string". The test runs against a mock generated from that description, and the output is a contract file.
+2. **The contract goes to a broker**, a service that stores contracts and results by version and environment.
+3. **On the provider side**, the pipeline downloads the consumer contracts and replays each request against the real API, with the state set up ("customer 123" exists). If the response doesn't match, the provider build fails.
+4. **Before every deploy**, both sides ask the broker: is this version compatible with everything in the target environment?
+
+A contract from the orders consumer, simplified:
+
+```json
+{
+  "consumer": "orders",
+  "provider": "customers",
+  "interactions": [{
+    "state": "customer 123 exists",
+    "request": { "method": "GET", "path": "/customers/123" },
+    "response": {
+      "status": 200,
+      "body": { "id": 123, "email": "ana@example.com" },
+      "rules": { "$.email": "type string" }
+    }
+  }]
+}
+```
+
+The provider can add fields freely. The build only breaks if it removes, or changes the type of, something a consumer said it uses.
+
+## Where each test fits
+
+| Approach | What it catches | Speed | Limitation |
+|---|---|---|---|
+| **End-to-end** | Whole flows with everything integrated | Minutes, shared environment | Brittle, slow, hard to tell who broke it |
+| **Consumer-driven contract** | Compatibility breaks between pairs that know each other | Seconds, in each service's pipeline | Consumers must write and publish contracts |
+| **Schema diff** (OpenAPI, Protobuf) | Incompatible changes to the published format | Seconds | Doesn't know which fields anyone actually uses |
+
+Schema diffs are the way to go for public APIs, where consumers are unknown. Between teams in the same company, consumer-driven contracts give the provider more freedom. See also [OpenAPI and AsyncAPI](../../open-specs/openapi-asyncapi/) and [schema evolution](../../open-specs/schema-evolution/).
+
+<Pitfall title="A contract that tests business rules">
+The contract starts checking that an order over $100 gets free shipping. Now any rule tweak in the provider breaks the consumer's build. The contract covers the format and meaning of the integration; business rules belong in the provider's own tests.
+</Pitfall>
+
+<Pitfall title="A contract that demands exact values">
+The consumer records `"email": "ana@example.com"` as a required value instead of "a string". The provider only has to change its test data for everything to break. Use rules by type and format, and exact values only when the value is the meaning itself (a status, an enum).
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Catches integration breaks in seconds, in the pipeline of whoever caused the change.',
+    'The provider knows which fields are in use and can safely remove the rest.',
+    'Reduces reliance on shared environments and brittle end-to-end tests.',
+  ]}
+  cons={[
+    'Consumers have to write and maintain contracts: it takes work and discipline across teams.',
+    'Needs a broker and a hook into the deploy pipeline to pay off.',
+    'Doesn\'t replace a small set of end-to-end tests on the most critical flows.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Microservices owned by different teams that change and deploy independently.',
+    'HTTP or messaging integrations where the consumers are known.',
+    'To replace a large part of a slow end-to-end suite.',
+  ]}
+  avoid={[
+    'Public APIs with unknown consumers: prefer schema diffs and versioning.',
+    'A single team that deploys consumer and provider together: a plain integration test is enough.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a consumer-driven contract?', a: 'A record, produced by the consumer\'s tests, of the requests it makes and the parts of the response it uses. The provider verifies that record in its own pipeline.' },
+    { q: 'Why contracts instead of more end-to-end tests?', a: 'They check each integration on its own, in seconds and without a shared environment, and point to exactly which pair of services became incompatible.' },
+    { q: 'Consumer-driven contract or schema diff?', a: 'Contracts when consumers are known and can publish what they use; schema diffs for public APIs, where nobody knows who uses what.' },
+    { q: 'What happens if the provider removes a field a consumer said it uses?', a: 'Contract verification fails in the provider\'s build and can-i-deploy blocks the deploy before any user is affected.' },
+  ]}
+/>
+
+<Related slugs={['delivery/ci-cd', 'open-specs/openapi-asyncapi', 'open-specs/schema-evolution', 'communication/sync-apis']} />
+
+## Further reading
+
+- Ian Robinson, [*Consumer-Driven Contracts: A Service Evolution Pattern*](https://martinfowler.com/articles/consumerDrivenContracts.html) (martinfowler.com, 2006).
+- [Pact documentation](https://docs.pact.io/), the most widely used consumer-driven contract tool.

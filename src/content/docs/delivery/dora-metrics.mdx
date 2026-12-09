@@ -1,0 +1,114 @@
+---
+title: Métricas DORA
+description: As cinco métricas de entrega de software do DORA, como medi-las a partir do pipeline e por que velocidade e estabilidade andam juntas.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+"Estamos entregando bem?" costuma ser respondido com opinião. O programa de pesquisa **DORA** propõe cinco métricas objetivas, em dois grupos: **vazão** (lead time de mudança, frequência de deploy, tempo de recuperação de deploy com falha) e **instabilidade** (taxa de falha de mudança e taxa de retrabalho de deploy). A descoberta central da pesquisa é que os times com melhor desempenho são bons nos dois grupos ao mesmo tempo: **mudanças pequenas e frequentes são mais rápidas e mais seguras**.
+</TLDR>
+
+## O problema
+
+A diretoria de um banco digital quer saber se a nova plataforma de deploy valeu o investimento. Um time diz que está "muito mais ágil", outro diz que "agora tudo quebra". Sem dados, a discussão vira briga de percepções.
+
+Métricas de atividade, como linhas de código ou pontos de história, não ajudam: medem esforço, não resultado. As métricas DORA olham para o que acontece com cada mudança entre o commit e a produção, e depois dela.
+
+## As cinco métricas
+
+| Métrica | Grupo | Pergunta que responde | Como medir |
+|---|---|---|---|
+| **Lead time de mudança** | Vazão | Quanto tempo do commit até produção? | Mediana de (horário do deploy − horário do commit) |
+| **Frequência de deploy** | Vazão | Com que frequência implantamos? | Deploys em produção por dia ou semana |
+| **Tempo de recuperação de deploy com falha** | Vazão | Quando um deploy dá errado, quanto tempo até voltar ao normal? | Mediana do início da falha até a recuperação |
+| **Taxa de falha de mudança** | Instabilidade | Que fração dos deploys exige intervenção imediata? | Deploys com rollback ou correção urgente ÷ total de deploys |
+| **Taxa de retrabalho de deploy** | Instabilidade | Que fração dos deploys não foi planejada e só existiu por causa de um incidente? | Deploys não planejados por incidente ÷ total de deploys |
+
+As quatro primeiras são as "quatro chaves" originais; a taxa de retrabalho entrou depois. O tempo de recuperação também foi redefinido: antes media a recuperação de qualquer falha (o antigo MTTR), agora mede só a de falhas causadas por deploys.
+
+## Onde cada métrica nasce
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Onde cada métrica nasce
+    accDescr: Elementos: Commit, Revisão e merge, Pipeline, Deploy em produção, Precisou de intervenção?, não, Mudança estável, sim, Rollback ou hotfix, Serviço recuperado.
+    CM(["Commit"]) --> PR["Revisão e merge"]
+    PR --> PL["Pipeline"]
+    PL --> DP["Deploy em produção"]
+    DP --> OK{"Precisou de<br/>intervenção?"}
+    OK -->|"não"| FIM(["Mudança estável"])
+    OK -->|"sim"| RB["Rollback ou hotfix"]
+    RB --> REC(["Serviço recuperado"])
+```
+
+- **Lead time** é o trecho do commit ao deploy. Quase sempre o maior pedaço está em espera: revisão parada, fila do pipeline, aprovação manual.
+- **Taxa de falha** é a fração de deploys que segue pelo ramo "sim".
+- **Tempo de recuperação** vai do deploy com problema até o serviço recuperado.
+- **Retrabalho** conta os deploys de hotfix que esse ramo gera.
+
+Os dados já existem: o controle de versão tem os commits, o pipeline tem os deploys e a ferramenta de incidentes liga um incidente ao deploy que o causou.
+
+## Um mês de exemplo
+
+Um time fez **40 deploys** em um mês:
+
+- 3 exigiram rollback ou correção urgente: taxa de falha de mudança = 3 ÷ 40 = **7,5%**.
+- 2 deploys foram hotfixes não planejados por causa de incidentes: taxa de retrabalho = 2 ÷ 40 = **5%**.
+- Mediana do commit ao deploy: **1,5 dia**. Mediana de recuperação: **45 minutos**.
+
+O número isolado diz pouco. O que importa é a **tendência** do próprio time ao longo dos meses e qual métrica está segurando as outras.
+
+<Pitfall title="Métrica virando meta">
+A gerência cobra "pelo menos 10 deploys por dia". O time quebra cada mudança em deploys sem valor e a frequência sobe sem nada melhorar. Quando uma medida vira alvo, ela deixa de medir. Use as métricas para o time encontrar gargalos, não como placar.
+</Pitfall>
+
+<Pitfall title="Ranking entre times">
+Comparar o lead time do time de app móvel com o do time de API ignora contextos diferentes: loja de aplicativos, regulação, legado. O ranking incentiva maquiar dados. Compare cada time consigo mesmo ao longo do tempo.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Métricas de resultado, não de esforço, e baseadas em anos de pesquisa com milhares de times.',
+    'Mostram que velocidade e estabilidade não são opostas, o que ajuda a justificar investimento em automação.',
+    'Podem ser coletadas automaticamente do controle de versão, do pipeline e dos incidentes.',
+  ]}
+  cons={[
+    'Viram alvo de manipulação quando usadas para avaliar pessoas ou times.',
+    'Não medem se a mudança entregou valor ao usuário: um deploy rápido de algo inútil conta igual.',
+    'Exigem definir com cuidado o que é "falha" e "recuperação", senão cada time mede de um jeito.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Para um time entender onde está o gargalo do seu fluxo de entrega.',
+    'Para avaliar o efeito de uma mudança de processo ou de plataforma ao longo dos meses.',
+    'Junto com métricas de produto e de confiabilidade (SLOs) para ter a imagem completa.',
+  ]}
+  avoid={[
+    'Como critério de avaliação individual ou bônus.',
+    'Para comparar times com contextos muito diferentes.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Quais são as cinco métricas DORA?', a: 'Lead time de mudança, frequência de deploy e tempo de recuperação de deploy com falha (vazão); taxa de falha de mudança e taxa de retrabalho de deploy (instabilidade).' },
+    { q: 'Por que velocidade e estabilidade não são opostas?', a: 'Porque mudanças pequenas e frequentes têm menos risco, são mais fáceis de diagnosticar e de reverter. Os times mais rápidos da pesquisa também são os mais estáveis.' },
+    { q: 'Taxa de falha de mudança ou taxa de retrabalho?', a: 'A taxa de falha conta deploys que precisaram de intervenção imediata; a de retrabalho conta deploys não planejados que só aconteceram por causa de um incidente.' },
+    { q: 'O que acontece se a empresa transforma frequência de deploy em meta?', a: 'Os times inflam o número com deploys sem valor e a métrica deixa de indicar melhoria real.' },
+  ]}
+/>
+
+<Related slugs={['delivery/ci-cd', 'delivery/deployment-strategies', 'operations/incident-management', 'domains-teams/team-topologies']} />
+
+## Para aprofundar
+
+- DORA, [*DORA's software delivery performance metrics*](https://dora.dev/guides/dora-metrics/), definições atuais das cinco métricas.
+- Nicole Forsgren, Jez Humble e Gene Kim, *Accelerate* (2018).

@@ -1,0 +1,107 @@
+---
+title: Chaos engineering
+description: Experimentos controlados que injetam falhas reais para provar que o sistema resiste, antes que a falha aconteça sozinha às 3 da manhã.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Timeouts, retries e réplicas existem no diagrama, mas só se sabe se funcionam quando algo quebra. **Chaos engineering** é provocar essa quebra de propósito, de forma controlada: define-se o **estado estável** do sistema por uma métrica de negócio, formula-se a **hipótese** de que ele se mantém durante uma falha e injeta-se a falha com **raio de impacto pequeno** e condição de parada. Se a hipótese cai, você achou uma fraqueza antes dos usuários.
+</TLDR>
+
+## O problema
+
+O serviço de estoque tem três réplicas e o checkout tem [circuit breaker](../../reliability/resilience-patterns/) para ele. No papel, perder uma réplica não afeta ninguém. Na primeira vez que isso acontece de verdade, o balanceador leva 90 segundos para perceber, o pool de conexões do checkout esgota e as vendas param por 4 minutos.
+
+Nenhum teste de unidade pegaria isso: o defeito está na **interação** entre timeouts, health checks e pools, sob tráfego real. Só um experimento que derruba a réplica mostra o comportamento verdadeiro.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Definir estado estável (métrica de negócio), Hipótese, Injetar falha com raio pequeno, Estado estável se manteve?, sim, Ampliar o raio ou automatizar, não, Abortar e corrigir a fraqueza.
+    EE["Definir estado estável<br/>(métrica de negócio)"] --> HI["Hipótese"]
+    HI --> IN["Injetar falha<br/>com raio pequeno"]
+    IN --> CO{"Estado estável<br/>se manteve?"}
+    CO -->|"sim"| AM["Ampliar o raio<br/>ou automatizar"]
+    CO -. "não" .-> AB["Abortar e<br/>corrigir a fraqueza"]
+    AB -.-> HI
+```
+
+1. **Estado estável**: uma métrica que representa o sistema saudável do ponto de vista do usuário, como checkouts concluídos por minuto. CPU e memória não servem: dizem pouco sobre o que o usuário sente.
+2. **Hipótese**: "se uma das 3 réplicas do estoque cair, os checkouts concluídos ficam acima de 99% do normal".
+3. **Injeção**: derrube a réplica, mas só para uma fração do tráfego ou uma célula, com um **grupo de controle** sem falha para comparar. Defina antes a **condição de parada**: se os checkouts caírem 2%, o experimento se desfaz sozinho.
+4. **Resultado**: se a hipótese se manteve, amplie o raio ou rode o experimento continuamente. Se caiu, aborte, corrija e repita.
+
+## Que falhas injetar
+
+| Categoria | Exemplo | O que costuma revelar |
+|---|---|---|
+| **Instância** | Matar um processo ou um nó | Health checks lentos, estado guardado em memória local |
+| **Rede** | +300 ms de latência, 5% de perda de pacotes | Timeouts ausentes, retries que multiplicam carga |
+| **Dependência** | Banco ou API externa respondendo erro | Falta de fallback, circuit breaker mal calibrado |
+| **Recurso** | Disco cheio, CPU saturada | Logs que derrubam o serviço, falta de limites |
+| **Zona ou região** | Tirar uma zona inteira | Capacidade insuficiente nas outras, dependências escondidas |
+
+Comece pelas falhas mais prováveis e baratas de testar (instância, latência) e só depois vá para zona e região.
+
+## Do game day à automação
+
+- **Game day**: o time agenda uma sessão, injeta a falha em staging ou em produção com todos atentos, e treina ao mesmo tempo a resposta a [incidentes](../incident-management/).
+- **Experimentos contínuos**: quando um experimento passa de forma consistente, ele vira parte da rotina e roda automaticamente, protegendo contra regressões.
+- **Produção é o destino**: staging não tem o mesmo tráfego, os mesmos dados nem as mesmas configurações. O objetivo é chegar à produção com raio pequeno, não ficar em staging para sempre.
+
+<Pitfall title="Experimento sem condição de parada">
+O time injeta latência no banco e vai buscar café. O impacto cresce, ninguém percebe a tempo e o experimento vira um incidente real. Todo experimento precisa de um limite automático, ligado à métrica de estado estável, que desfaz a falha sem depender de alguém olhando.
+</Pitfall>
+
+<Pitfall title="Caos antes do básico">
+Um sistema sem timeouts, sem réplicas e sem [observabilidade](../../reliability/observability/) não precisa de experimento para saber que vai cair. O caos só ensina algo quando o time acredita que o sistema resiste e quer provar isso. Primeiro os padrões de resiliência e as métricas, depois o caos.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Revela defeitos de interação entre componentes que nenhum outro teste pega.',
+    'Prova que os mecanismos de resiliência funcionam sob tráfego real.',
+    'Treina o time para incidentes em um momento escolhido, não às 3 da manhã.',
+  ]}
+  cons={[
+    'Mesmo com raio pequeno, há risco real de afetar usuários.',
+    'Exige observabilidade madura e automação para parar o experimento.',
+    'Precisa de apoio da liderança: provocar falhas de propósito assusta quem não conhece a prática.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Sistemas distribuídos com padrões de resiliência que nunca foram exercitados de verdade.',
+    'Antes de eventos de pico, como Black Friday, para validar capacidade e failover.',
+    'Para validar planos de recuperação de desastre, como a troca de região.',
+  ]}
+  avoid={[
+    'Sistemas sem observabilidade, em que não se mede o efeito do experimento.',
+    'Durante um incidente aberto ou um período de congelamento de mudanças.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é o estado estável em chaos engineering?', a: 'Uma métrica que representa o comportamento saudável visto pelo usuário, como pedidos concluídos por minuto, usada para medir se a falha injetada causou impacto.' },
+    { q: 'Por que experimentar em produção?', a: 'Porque staging não reproduz o tráfego, os dados e as configurações reais, e muitas fraquezas só aparecem nessas condições. O raio pequeno e a condição de parada controlam o risco.' },
+    { q: 'Game day ou experimento contínuo?', a: 'Game day é uma sessão agendada, com o time atento, boa para descobrir e treinar. Experimento contínuo roda automaticamente e protege contra regressões depois que a fraqueza foi corrigida.' },
+    { q: 'O que acontece se o experimento não tem condição de parada?', a: 'Se o impacto crescer sem ninguém perceber, o experimento vira um incidente real que afeta os usuários.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'reliability/spof-disaster-recovery', 'operations/incident-management', 'performance/load-testing']} />
+
+## Para aprofundar
+
+- [*Principles of Chaos Engineering*](https://principlesofchaos.org/), o manifesto que define a prática.
+- Ali Basiri et al., *Chaos Engineering* (IEEE Software, 2016), artigo do time da Netflix que formalizou a disciplina.

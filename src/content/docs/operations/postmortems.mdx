@@ -1,0 +1,112 @@
+---
+title: Postmortems sem culpa
+description: Como transformar um incidente em aprendizado, com linha do tempo, fatores contribuintes em vez de um culpado e ações que realmente são feitas.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um incidente custa caro; não aprender com ele custa duas vezes. O **postmortem** é o documento e a reunião em que o time reconstrói o que aconteceu e decide o que mudar. Ele é **sem culpa** (*blameless*): parte do princípio de que as pessoas agiram de forma razoável com o que sabiam, e procura **fatores contribuintes** no sistema, não um culpado. Só vale se terminar em **ações com dono e prazo**.
+</TLDR>
+
+## O problema
+
+Uma engenheira roda um script de limpeza no banco de produção achando que estava em staging, e 2 mil pedidos somem. A resposta instintiva é "erro humano, mais atenção da próxima vez". Três meses depois, outra pessoa comete o mesmo erro.
+
+Culpar a pessoa encerra a investigação cedo demais. As perguntas úteis são outras: por que os dois ambientes parecem idênticos no terminal? Por que um script destrutivo roda sem confirmação? Por que o backup levou 4 horas para ser restaurado? E quem é punido aprende a esconder o próximo erro, o que tira do time a informação de que ele mais precisa.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Incidente resolvido, Rascunho com linha do tempo, Revisão em grupo, Ações com dono e prazo, Acompanhamento no backlog, Compartilhado com a empresa.
+    INC(["Incidente resolvido"]) --> RAS["Rascunho com<br/>linha do tempo"]
+    RAS --> REV["Revisão em grupo"]
+    REV --> ACO["Ações com dono<br/>e prazo"]
+    ACO --> ACP["Acompanhamento<br/>no backlog"]
+    REV -.-> COM["Compartilhado<br/>com a empresa"]
+```
+
+1. **Rascunho em até ~5 dias úteis**, enquanto a memória está fresca. Quem participou do incidente escreve, com a linha do tempo registrada pelo escriba.
+2. **Revisão em grupo**: as pessoas envolvidas e os times donos dos sistemas leem e discutem. O moderador corta qualquer frase que procure culpado.
+3. **Ações**: cada uma vira um item no backlog do time dono, com responsável e data.
+4. **Acompanhamento**: as ações abertas são revistas periodicamente, como qualquer outro trabalho.
+5. **Compartilhamento**: outros times leem e descobrem que têm o mesmo risco.
+
+## O que o documento contém
+
+| Seção | O que escrever |
+|---|---|
+| **Resumo** | Duas ou três frases: o que aconteceu, quem foi afetado, por quanto tempo |
+| **Impacto** | Números: usuários afetados, pedidos perdidos, minutos de SLO consumidos |
+| **Linha do tempo** | Eventos com horário, da causa até a recuperação, incluindo decisões e hipóteses descartadas |
+| **Fatores contribuintes** | As condições que juntas permitiram o incidente |
+| **O que funcionou e o que atrapalhou** | Detecção, ferramentas, comunicação, runbooks |
+| **Ações** | Itens concretos, cada um com tipo, dono e prazo |
+
+## Fatores contribuintes, não causa raiz única
+
+Incidentes em sistemas complexos raramente têm uma causa só. No caso do script, os fatores foram: ambientes indistinguíveis, script sem confirmação, credencial de produção disponível no notebook e restauração de backup nunca testada. Remover qualquer um deles teria reduzido o estrago.
+
+Por isso, técnicas como os "5 porquês" ajudam a aprofundar, mas são perigosas se usadas como uma corrente única: elas param no primeiro porquê que parece satisfatório, muitas vezes uma pessoa.
+
+Boas ações cobrem três frentes:
+
+- **Prevenir**: exigir confirmação com o nome do ambiente antes de comandos destrutivos.
+- **Detectar**: alertar quando o número de pedidos cai abruptamente.
+- **Mitigar**: testar a restauração do backup todo mês, para que ela leve minutos e não horas.
+
+<Pitfall title="'Erro humano' como conclusão">
+Se o documento conclui que alguém "deveria ter prestado mais atenção", ele não mudou nada no sistema. Erro humano é o ponto de partida da investigação: pergunte o que tornou o erro fácil de cometer e difícil de perceber.
+</Pitfall>
+
+<Pitfall title="Ações que nunca saem do papel">
+O postmortem lista 15 ações vagas ("melhorar monitoramento") sem dono. Seis meses depois, nenhuma foi feita e o incidente se repete. Prefira 3 a 5 ações concretas, com responsável e data, acompanhadas como trabalho real.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Transforma falhas caras em melhorias concretas no sistema e no processo.',
+    'Pessoas relatam erros e quase-acidentes porque não temem punição.',
+    'Documentos compartilhados espalham o aprendizado para times que nem foram afetados.',
+  ]}
+  cons={[
+    'Escrever e revisar bem toma horas de várias pessoas.',
+    'Cultura sem culpa não se declara; ela se constrói, e uma única punição a destrói.',
+    'Sem acompanhamento das ações, vira ritual sem efeito.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Depois de todo SEV1 e SEV2, e de incidentes que consumiram parte relevante do error budget.',
+    'Em quase-acidentes que poderiam ter sido graves, como um backup que se descobriu quebrado.',
+    'Quando o mesmo tipo de incidente se repete.',
+  ]}
+  avoid={[
+    'Um documento completo para cada SEV3: um registro curto no ticket basta.',
+    'Usar o postmortem como insumo de avaliação de desempenho individual.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que significa um postmortem sem culpa?', a: 'Um postmortem que assume que as pessoas agiram razoavelmente com o que sabiam e busca as condições do sistema que permitiram o erro, em vez de um culpado.' },
+    { q: 'Por que evitar uma causa raiz única?', a: 'Porque incidentes em sistemas complexos surgem da combinação de vários fatores. Parar em uma causa, muitas vezes uma pessoa, deixa os outros fatores intactos.' },
+    { q: 'Ação de prevenir, detectar ou mitigar?', a: 'Prevenir impede a falha, detectar encurta o tempo até alguém perceber e mitigar reduz o estrago. Um bom postmortem costuma ter ações dos três tipos.' },
+    { q: 'O que acontece se a empresa pune quem causou o incidente?', a: 'As pessoas passam a esconder erros e quase-acidentes, e a organização perde justamente a informação de que precisa para melhorar.' },
+  ]}
+/>
+
+<Related slugs={['operations/incident-management', 'operations/chaos-engineering', 'architecture-practice/adr-rfc', 'craft/broken-windows']} />
+
+## Para aprofundar
+
+- Google SRE Book, [*Postmortem Culture: Learning from Failure*](https://sre.google/sre-book/postmortem-culture/).
+- John Allspaw, *Blameless PostMortems and a Just Culture* (Etsy, 2012).

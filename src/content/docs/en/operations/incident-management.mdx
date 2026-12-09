@@ -1,0 +1,117 @@
+---
+title: Incident management
+description: How to detect, coordinate and mitigate a production incident, with severities, clear roles and the rule of mitigating before diagnosing.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Every system will fail; what you control is **how long and how many users** the failure hits. Incident management is the process for responding in a coordinated way: **severity** sets the urgency, fixed **roles** keep everyone from debugging while nobody coordinates, and the golden rule is **mitigate first, understand later**. The incident ends when users stop suffering; the full investigation goes into the postmortem.
+</TLDR>
+
+## The problem
+
+Friday, 7 p.m.: an online shop's payment approval rate drops from 95% to 60%. Eight people join the same call, each one looks at a different dashboard, two of them restart services at the same time without telling anyone, and nobody updates support, which gets hundreds of complaints. Forty minutes in, someone asks: "what changed today?". There was a deploy at 6:50 p.m.
+
+What was missing was a process, not technical skill. Without roles and an order of priorities, the response is slower than the failure itself.
+
+## How it works
+
+```mermaid
+stateDiagram-v2
+    accTitle: Diagram: How it works
+    accDescr: Elements: Detected, Triage, Mitigation, Monitoring, Resolved, Postmortem, alert or report, on-call acknowledges, severity set, impact contained, got worse again, metrics normal.
+    state "Detected" as DE
+    state "Triage" as TR
+    state "Mitigation" as MI
+    state "Monitoring" as MO
+    state "Resolved" as RE
+    state "Postmortem" as PM
+    [*] --> DE: alert or report
+    DE --> TR: on-call acknowledges
+    TR --> MI: severity set
+    MI --> MO: impact contained
+    MO --> MI: got worse again
+    MO --> RE: metrics normal
+    RE --> PM
+    PM --> [*]
+```
+
+1. **Detected**: an [SLO](../../reliability/observability/) alert fires or a customer complains. Sooner is better: time to detect (MTTD) is often the biggest part of the incident.
+2. **Triage**: the on-call engineer acknowledges the alert, assesses the impact and sets the severity. If it is serious, they open a dedicated channel and call in the roles.
+3. **Mitigation**: the goal is to stop users from suffering, not to find the cause. Roll back the last deploy, switch off a [feature flag](../../delivery/deployment-strategies/), drain a zone from the load balancer or add replicas.
+4. **Monitoring**: the impact is contained; the team watches the metrics before declaring it over.
+5. **Resolved**: metrics are back to normal. The root cause may still be unknown, and that's fine.
+
+## Severity
+
+| Level | Example | Response |
+|---|---|---|
+| **SEV1** | Checkout down for everyone; a data leak | All roles, public update every ~30 min, leadership informed |
+| **SEV2** | Slow payments for 10% of users; one degraded region | On-call plus the owning team, internal communication |
+| **SEV3** | A late internal report; a rare error with a workaround | A ticket during business hours |
+
+When in doubt, pick the **higher** severity: downgrading later is cheap; underestimating a SEV1 is expensive.
+
+## Roles
+
+- **Incident commander**: coordinates, decides and delegates. Stays off the keyboard. Keeps the list of what is being tried and by whom.
+- **Technical (or operations) lead**: drives the investigation and the mitigation actions on the system.
+- **Communications**: updates the status page, support and leadership at fixed intervals, even when there is no news.
+- **Scribe**: records the timeline with timestamps. That record is the raw material for the [postmortem](../postmortems/).
+
+In a SEV3 one person holds all the roles. In a SEV1, separating them is what keeps the call organized.
+
+<Pitfall title="Hunting for the cause before mitigating">
+The team spends 50 minutes reading logs to understand the bug while checkout stays down. If there was a recent deploy, roll it back first and investigate calmly afterwards. The mitigation question is "what restores service fastest?", not "why did it break?".
+</Pitfall>
+
+<Pitfall title="Silence towards everyone outside">
+Engineers are busy and nobody updates support or the status page. Customers open tickets, leadership joins the call asking for news and disrupts the investigation. A short update every 30 minutes, even if it says "still investigating", avoids that.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cuts recovery time by avoiding duplicated effort and conflicting decisions.',
+    'Customers, support and leadership get predictable information.',
+    'The recorded timeline feeds postmortems and real improvements.',
+  ]}
+  cons={[
+    'On-call has a human cost: it needs a fair rotation, compensation and alerts worth waking up for.',
+    'A process that is too heavy for small incidents turns into bureaucracy.',
+    'It takes practice: roles only work if the team rehearsed before the real incident.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Any service whose users rely on it outside business hours.',
+    'Separate roles for SEV1 and SEV2 incidents with several people involved.',
+    'Simulations (game days) so the team can practise the process without real pressure.',
+  ]}
+  avoid={[
+    'Opening a call with five roles for a SEV3 that fits in a ticket.',
+    'Paging on-call for alerts nobody can act on: they only cause fatigue.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does the incident commander do?', a: 'Coordinates the response: sets priorities, delegates tasks, makes decisions and makes sure communication happens. They don\'t carry out the technical actions.' },
+    { q: 'Why mitigate before diagnosing?', a: 'Every minute of investigation while the service is down is user impact. Rolling back or switching something off restores service, and the cause can be studied calmly later.' },
+    { q: 'SEV1 or SEV2 when in doubt?', a: 'SEV1. Downgrading later is cheap; treating a serious incident as a minor one delays the response.' },
+    { q: 'What happens if nobody records the timeline?', a: 'The postmortem relies on people\'s memory, loses details and timestamps, and the incident\'s lessons end up incomplete.' },
+  ]}
+/>
+
+<Related slugs={['operations/postmortems', 'reliability/observability', 'delivery/deployment-strategies', 'toolbox/availability']} />
+
+## Further reading
+
+- Google SRE Book, [*Managing Incidents*](https://sre.google/sre-book/managing-incidents/).
+- PagerDuty, [*Incident Response Documentation*](https://response.pagerduty.com/), a complete process published as an open guide.
