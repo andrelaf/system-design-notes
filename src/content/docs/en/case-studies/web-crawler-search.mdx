@@ -1,0 +1,131 @@
+---
+title: Designing a web crawler and search engine
+description: Case study of a system that walks the web, stores pages and answers searches, with a URL frontier, politeness, deduplication and an inverted index.
+level: advanced
+sidebar:
+  order: 9
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A search engine has two halves. The **crawler** walks the web: it starts from seed URLs, downloads each page, extracts links and puts new ones in a **URL frontier**, the queue of what is left to visit. It must be **polite** (never overload any site) and avoid downloading the same content twice. The **search side** turns pages into an **inverted index**, which maps each word to the list of documents containing it, split into shards queried in parallel on every search.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Crawl 1 billion pages per month, revisiting pages that change often more frequently.
+- Respect `robots.txt` (the file where each site says what crawlers may visit) and a request limit per site.
+- Answer word searches with the 10 most relevant results.
+
+**Non-functional**
+- 99% of searches answer in under 300 ms (p99).
+- The crawler tolerates worker failures without losing or massively repeating queued work.
+- Duplicate pages are not indexed twice and do not appear twice in results.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Crawl rate | 1 billion pages ÷ (30 × 86,400 s) | ~385 pages per second |
+| Downloaded volume | 1 billion × 100 KB | ~100 TB per month, ~25 TB compressed |
+| Seen URLs | ~10 billion known URLs × ~100 bytes | ~1 TB in an exact set, ~12 GB in a Bloom filter at 1% false positives |
+| Searches | 500 million per day ÷ 86,400 | ~5,800 per second, ~17,000 at peak (3×) |
+
+The seen-URL set shows why probabilistic structures appear here: a **Bloom filter** (a bit array that answers "definitely never seen" or "maybe seen") fits in the memory of a single machine. The cost is skipping up to 1% of new URLs, which it mistakes for seen ones.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: Architecture
+    accDescr: Elements: URL frontier priority and per-site queues, Fetchers robots.txt and DNS cache, Downloaded pages, Parser, URL already seen?, no, Content already seen?, Indexer, Inverted index in shards, User, Search service.
+    F[["URL frontier<br/>priority and per-site queues"]] --> FE["Fetchers<br/>robots.txt and DNS cache"]
+    FE --> RAW[("Downloaded pages")]
+    RAW --> P["Parser"]
+    P --> DU{"URL already seen?"}
+    DU -->|"no"| F
+    P --> DC{"Content already seen?"}
+    DC -->|"no"| IX["Indexer"]
+    IX --> II[("Inverted index<br/>in shards")]
+    U(["User"]) --> QS["Search service"]
+    QS --> II
+```
+
+1. **Frontier**: picks the next URL respecting priority and politeness (one queue per site, with a minimum gap between requests).
+2. **Fetchers**: check the site `robots.txt` (cached), resolve DNS (also cached), download the page and store it.
+3. **Parser**: extracts text and links. Each link is normalized and tested against the seen-URL set; new ones go back to the frontier. The page content is tested against hashes already seen, and only new content goes on to the indexer.
+4. **Indexer**: splits the text into terms and updates the inverted index.
+5. **Search**: the service sends the query to every shard in parallel, receives the best results from each and merges the final 10.
+
+## Deep dives
+
+### Frontier: priority and politeness
+
+The frontier has two layers. In the first, **priority queues** order URLs by importance and by how long since the last visit. In the second, **one queue per site**, served by a single fetcher at a time, guarantees a minimum gap (say 1 second) between requests to the same domain. With millions of sites there is always some queue ready, and the crawler keeps its pace without hammering any server.
+
+The frontier lives on disk, not only in memory. A fetcher takes a URL with a lease; only after storing the page does it confirm, and the URL leaves the queue. If the worker dies, the lease expires and the URL returns to the queue: at worst, one page is downloaded twice.
+
+### Deduplication
+
+- **URLs**: normalize before comparing (lower-case host, no `#fragment`, parameters sorted, tracking parameters removed). Then test against the Bloom filter.
+- **Identical content**: the same article under different URLs is caught by a hash of the content.
+- **Near-identical content**: pages that differ only in the footer or the date have different hashes. A **SimHash** (a signature where similar texts produce similar signatures) catches these near-duplicates.
+
+### Crawler traps
+
+Infinite calendars (`/calendar?month=2087-04`), session IDs in URLs and dynamically generated links create endless URLs that lead to no new content. Cap depth per site, URL length and pages per domain, and lower the priority of sites that keep producing new pages without new content.
+
+### Inverted index
+
+```text
+"cache"      → [doc 17 (positions 4, 41), doc 230 (12), doc 981 (5, 8)]
+"consistent" → [doc 17 (3), doc 502 (19)]
+```
+
+To search "consistent cache", the index intersects both lists, sorted by document ID, and uses positions to favor documents where the words appear together. The relevance score combines how often the term appears in the document with how rare it is in the collection, in the style of **BM25**, plus signals such as incoming links and freshness.
+
+### Sharding by document
+
+The index is split **by document**: each shard holds the full index for a slice of documents. Every search queries every shard (scatter-gather), but each returns only its top 10, and the merge is small. Splitting **by term** would make multi-word searches depend on several shards and pile load onto popular terms.
+
+<Tradeoffs
+  pros={[
+    'Per-site queues guarantee politeness without lowering the overall crawl rate.',
+    'The Bloom filter keeps billions of seen URLs in little memory.',
+    'An index split by document scales by adding shards and replicas.',
+  ]}
+  cons={[
+    'The Bloom filter makes the crawler skip a small fraction of new pages.',
+    'Every search touches every shard, and the slowest shard sets the latency.',
+    'Keeping the index fresh requires revisiting pages continuously.',
+  ]}
+/>
+
+<Pitfall title="One queue for every site">
+With a single global queue, links from a large site come in a row and several fetchers hit the same server at once. The site blocks the crawler or goes down. Split URLs into per-domain queues and serve each queue with one fetcher at a time, with a minimum gap.
+</Pitfall>
+
+<Pitfall title="A slow shard setting the latency of every search">
+With hundreds of shards, every search waits for the slowest one. A garbage collection pause on a single shard shows up in the p99 of all searches. Use replicas of each shard, backup requests (hedged requests) and a deadline to answer with the results that arrived.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the URL frontier?', a: 'The structure that holds URLs not yet visited and decides the next one, combining priority with per-site politeness.' },
+    { q: 'Why use a Bloom filter for seen URLs?', a: 'Billions of URLs would take terabytes in an exact set. The filter fits in a few GB, at the cost of skipping a small fraction of new URLs mistaken for seen ones.' },
+    { q: 'Split the index by document or by term?', a: 'By document: each shard answers any search over its slice and returns only its best results. By term, multi-word searches cross shards and popular terms become hot spots.' },
+    { q: 'What happens if the crawler does not normalize URLs?', a: 'The same page shows up with parameters in another order or with tracking and is downloaded several times, wasting bandwidth and polluting the index with duplicates.' },
+  ]}
+/>
+
+<Related slugs={['data/probabilistic-structures', 'data/sharding', 'reliability/hedged-requests', 'data/databases-indexing']} />
+
+## Further reading
+
+- Sergey Brin and Lawrence Page, *The Anatomy of a Large-Scale Hypertextual Web Search Engine* (WWW, 1998).
+- RFC 9309, [*Robots Exclusion Protocol*](https://www.rfc-editor.org/rfc/rfc9309.html).
+- Moses Charikar, *Similarity Estimation Techniques from Rounding Algorithms* (STOC, 2002), the basis of SimHash.

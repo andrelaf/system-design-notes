@@ -1,0 +1,130 @@
+---
+title: Designing a URL shortener
+description: Case study of a service that turns long links into short codes, with collision-free code generation, fast redirects and click metrics.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A shortener takes a long URL, returns a **short code** (`sdn.to/aZ3k9Qx`) and redirects whoever opens that code. The system is **read-dominated**, so the design turns on two decisions: how to **generate unique codes** without asking the database on every creation, and how to **serve redirects** in a few milliseconds with a cache. Click metrics leave the critical path and go through a queue.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Create a short code for a long URL, with an optional alias chosen by the user.
+- Redirect whoever opens the code to the original URL.
+- Optional expiry and click counts per link.
+
+**Non-functional**
+- Redirect latency under 50 ms at p99 (99% of requests).
+- Non-sequential codes, so nobody can walk other users' links in order.
+- Once created, a link must never be repointed to a different target.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Links created | 100 million per day ÷ 86,400 | ~1,200 per second |
+| Redirects | 10 reads per write | ~12,000 per second, ~36,000 at peak (3×) |
+| Storage | 100 million × 500 bytes | ~50 GB per day, ~18 TB per year without replication |
+| Code space | 62⁷ (upper case, lower case and digits, 7 characters) | ~3.5 trillion codes |
+| Use over 10 years | 100 million × 365 × 10 | ~365 billion, about 10% of the space |
+
+## Architecture
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: Architecture
+    accDescr: Elements: Client, POST /links, Link creation service, ID generator (pre-allocated ranges), Links code → URL, Visitor, GET /aZ3k9Qx, Redirect service, Cache, cache miss, click event, Click queue, Metrics.
+    C(["Client"]) -->|"POST /links"| W["Link creation<br/>service"]
+    W --> IG["ID generator<br/>(pre-allocated ranges)"]
+    W --> DB[("Links<br/>code → URL")]
+    V(["Visitor"]) -->|"GET /aZ3k9Qx"| R["Redirect<br/>service"]
+    R --> CA[("Cache")]
+    R -.->|"cache miss"| DB
+    R -.->|"click event"| Q[["Click queue"]]
+    Q --> AN[("Metrics")]
+```
+
+1. **Create**: the service takes the next number from its ID range, shuffles it, converts it to **base62** (62 symbols: a-z, A-Z, 0-9) and writes `code → URL`. No uniqueness lookup is needed.
+2. **Redirect**: the service looks the code up in the cache; on a miss it reads the database and fills the cache. It answers `302` with a `Location` header.
+3. **Metrics**: each click becomes an event on a queue and is aggregated later, off the redirect path.
+
+## Deep dives
+
+### Generating codes
+
+| Approach | How it works | Problem |
+|---|---|---|
+| **Hash of the URL** | First 7 characters of `base62(SHA-256(url))` | Collisions require a database check and a retry |
+| **Counter + base62** | A unique number converted to base62 | Sequential codes are predictable |
+| **Pre-allocated ranges** | Each instance reserves 1 million IDs at a time from a central service | An instance that dies wastes the rest of its range (acceptable) |
+| **Pre-generated keys** | A job generates random codes and stores them ready to use | One more store to manage |
+
+The most common combination is **pre-allocated ranges** with the number **shuffled** before conversion. The shuffle is a **reversible permutation**: a keyed function that maps each number from 0 to 62⁷ − 1 to another unique number in the same range, such as a small Feistel cipher. Since no number repeats, the code stays unique but is no longer sequential. Without the key, nobody finds neighboring links by adding 1.
+
+### 301 or 302
+
+- **301 (permanent)**: the browser caches the redirect and does not come back. Less load, but later clicks are not counted, and the link can no longer be expired or blocked for people who already visited it.
+- **302 (temporary)**: every visit goes through the service. More load, but it allows metrics, expiry and blocking of malicious links.
+
+Shorteners with metrics usually answer 302, or 301 with a `Cache-Control` of a few minutes, so every visit comes back to the service.
+
+### Cache
+
+Access is very skewed: a small share of links gets almost all the clicks. A cache of a few tens of GB serves most reads. Very popular links can also be cached at the CDN with a short TTL (how long a copy lives, a few seconds), as long as click counts come from the edge logs.
+
+### Expiry
+
+Each link stores an optional `expiresAt`. The redirect checks it and answers `410 Gone` once it has passed. The cache TTL never outlives `expiresAt`, so an expired link is not served from cache.
+
+### Custom aliases
+
+A user-chosen alias (`sdn.to/black-friday`) needs a **uniqueness check**: write it under a `UNIQUE` constraint and treat the conflict as "alias already taken". To avoid clashing with generated codes, reserve a different format, such as requiring a hyphen or a minimum length, and block reserved words such as `api`, `login` and `admin`.
+
+### Abuse
+
+Shorteners are used to hide phishing links. Check the target against malicious URL lists at creation and again periodically, since a legitimate site can be compromised later, apply **rate limiting** per account and per IP, and allow a code to be disabled: with 302, the change takes effect immediately.
+
+<Tradeoffs
+  pros={[
+    'Pre-allocated ranges produce unique codes without a database call on every creation.',
+    'Reads are almost always served from cache, in a few milliseconds.',
+    'Metrics through a queue do not slow down the redirect.',
+  ]}
+  cons={[
+    'Redirecting with 302 keeps all traffic flowing through the service.',
+    'The ID range service is a central dependency for creation.',
+    'Malicious links need continuous checks, not only at creation.',
+  ]}
+/>
+
+<Pitfall title="Sequential codes">
+With a plain counter, `aZ3k9Qx` is followed by `aZ3k9Qy`. Anyone can walk the codes in order and harvest other users' links. Shuffling the number with a reversible permutation stops that walk but not guessing: with 10% of the space in use, 1 random code in 10 exists. Links to private content need longer codes (10 or more characters) or authentication at the target.
+</Pitfall>
+
+<Pitfall title="Counting clicks on the redirect path">
+Incrementing a database counter on every click turns a read into a write and piles load onto the row of the most popular link. Publish the click to a queue and aggregate in batches.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is base62 encoding?', a: 'Writing a number with 62 symbols (a-z, A-Z, 0-9). Seven characters cover about 3.5 trillion values, enough for decades of links.' },
+    { q: 'Why use pre-allocated ID ranges?', a: 'So each instance can generate unique codes locally, without asking the database or coordinating with the others on every creation.' },
+    { q: 'Redirect with 301 or 302?', a: '301 is cached by the browser and cuts load, but loses metrics and prevents expiring or blocking the link. 302 sends every visit through the service, which allows counting clicks and blocking links.' },
+    { q: 'What happens if the code is a truncated hash of the URL?', a: 'Two different URLs can produce the same code. Every creation must check the database and, on each collision, hash again with a salt; collisions become frequent as the space fills up.' },
+  ]}
+/>
+
+<Related slugs={['data/id-generation', 'data/caching', 'security/rate-limiting', 'architecture/cdn-edge']} />
+
+## Further reading
+
+- RFC 9110, [*HTTP Semantics*](https://www.rfc-editor.org/rfc/rfc9110.html), sections 15.4.2 and 15.4.3 (status codes 301 and 302).
+- RFC 4648, [*The Base16, Base32, and Base64 Data Encodings*](https://www.rfc-editor.org/rfc/rfc4648.html), to compare with standard alphabets such as base64url.

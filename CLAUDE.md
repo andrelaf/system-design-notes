@@ -7,6 +7,7 @@ GitHub Pages a cada push em `main`.
   anatomia da nota, escrita, diagramas, glossário e checklist de publicação.
 - O conteúdo é autoral. Nunca cite nem copie o livro de estudo privado; `_private/` e PDFs nunca vão
   para o git.
+- Revisão editorial: o agente `editor` (`.claude/agents/editor.md`) revisa redação e clareza antes de publicar.
 - Verificadores: `python -I scripts/check-notes.py` (padrão das notas) e
   `python -I scripts/check-overlap.py _private/reference.txt` (originalidade).
 - Componentes MDX em `src/components/` (exportados por `index.ts`); textos de interface em `i18n.ts`.

@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-With `hash(key) % N`, changing the number of nodes remaps almost every key. **Consistent hashing** puts keys and nodes on the same **ring** of hash values: each key belongs to the first node found after it, going clockwise. A node joining or leaving moves only the keys in its neighbouring slice. **Virtual nodes** balance the load, and the same ring decides where replicas live.
+With `hash(key) % N`, changing the number of nodes remaps almost every key. **Consistent hashing** puts keys and nodes on the same **ring** of hash values: each key belongs to the first node found after it, going clockwise. A node joining or leaving moves only the keys in its neighboring slice. **Virtual nodes** balance the load, and the same ring decides where replicas live.
 </TLDR>
 
 ## The problem
@@ -34,7 +34,7 @@ flowchart TB
 1. **The ring** is the output space of the hash function (say 0 to 2³²) with its ends joined.
 2. **Each node** gets one or more positions on the ring, computed by hashing its identifier.
 3. **Each key** goes through the same hash and walks clockwise to the first node. That node owns it.
-4. **When a node joins**, it takes over only the slice between its position and the previous node. When it leaves, its slice passes to the next neighbour. The rest of the ring is untouched.
+4. **When a node joins**, it takes over only the slice between its position and the previous node. When it leaves, its slice passes to the next neighbor. The rest of the ring is untouched.
 
 <Formula
   name="Fraction of keys moved when adding a node"
@@ -50,7 +50,7 @@ With one position per node, ring slices come out very uneven, and one node can h
 
 - **Balance**: with 100 to 200 vnodes per machine, the load gap between nodes drops to a few percent.
 - **Uneven capacity**: a machine with twice the memory gets twice the vnodes.
-- **Gentle failure**: when a node dies, its slices spread across many neighbours instead of landing on one.
+- **Gentle failure**: when a node dies, its slices spread across many neighbors instead of landing on one.
 
 ## Replicas on the ring
 
@@ -60,7 +60,7 @@ To keep 3 copies, the owner is the first node clockwise and the replicas are the
 
 | Technique | Idea | Good for | Limit |
 |---|---|---|---|
-| **Ring with vnodes** | Key goes to the next node on the ring | Clusters that change size, neighbour-based replicas | Must keep the position table |
+| **Ring with vnodes** | Key goes to the next node on the ring | Clusters that change size, neighbor-based replicas | Must keep the position table |
 | **Rendezvous (HRW)** | For each key, compute `hash(key, node)` for every node and pick the highest | Few nodes, nothing to store | O(N) cost per key |
 | **Jump hash** | A function mapping key and N to a bucket, no table | Perfect, very fast distribution | Nodes can only join or leave at the end of the list |
 | **Directory** | Explicit table from key or range to node | Moving specific customers | The directory becomes a critical dependency |
@@ -96,7 +96,7 @@ Consistent hashing spreads keys, not traffic. A single heavily read key (a celeb
   use={[
     'A cache or key-value store whose node count changes often.',
     'Clients that must route without asking a central service.',
-    'Leaderless databases that place replicas by neighbourhood.',
+    'Leaderless databases that place replicas by neighborhood.',
   ]}
   avoid={[
     'When the main query is by key range (use range partitioning).',
@@ -108,9 +108,9 @@ Consistent hashing spreads keys, not traffic. A single heavily read key (a celeb
 
 <Flashcards
   cards={[
-    { q: 'What is consistent hashing?', a: 'A scheme where keys and nodes take positions on the same hash ring, and each key belongs to the first node clockwise. Changing a node only moves keys in the neighbouring slice.' },
-    { q: 'Why use virtual nodes?', a: 'One position per node produces uneven slices. Many positions per machine balance the load and spread the data of a failed node across many neighbours.' },
-    { q: 'Ring with vnodes or rendezvous hashing?', a: 'The ring scales well to many nodes and makes neighbour-based replicas easy. Rendezvous is simpler and stateless, but computes one hash per node for every key.' },
+    { q: 'What is consistent hashing?', a: 'A scheme where keys and nodes take positions on the same hash ring, and each key belongs to the first node clockwise. Changing a node only moves keys in the neighboring slice.' },
+    { q: 'Why use virtual nodes?', a: 'One position per node produces uneven slices. Many positions per machine balance the load and spread the data of a failed node across many neighbors.' },
+    { q: 'Ring with vnodes or rendezvous hashing?', a: 'The ring scales well to many nodes and makes neighbor-based replicas easy. Rendezvous is simpler and stateless, but computes one hash per node for every key.' },
     { q: 'What happens if two clients have different node lists?', a: 'They compute different owners for the same key: one writes to a node and the other reads from another. Membership must be distributed consistently, via gossip or a configuration service.' },
   ]}
 />

@@ -44,7 +44,7 @@ flowchart TB
 | **Snapshot Isolation** | Dirty and non-repeatable reads, most phantoms, lost updates (in many databases) | Write skew | MVCC: the whole transaction reads from a snapshot taken at the start |
 | **Serializable** | Everything | Nothing | Two-phase locking (2PL) or SSI, which aborts conflicting transactions |
 
-The default in PostgreSQL and Oracle is Read Committed. MySQL InnoDB defaults to Repeatable Read, which in practice behaves like a snapshot for plain reads. The level name does not guarantee the same behaviour across databases: check your own documentation.
+The default in PostgreSQL and Oracle is Read Committed. MySQL InnoDB defaults to Repeatable Read, which in practice behaves like a snapshot for plain reads. The level name does not guarantee the same behavior across databases: check your own documentation.
 
 ## Fixing it without going Serializable
 

@@ -1,0 +1,124 @@
+---
+title: Designing file storage and sync
+description: Case study of a cloud file service, with chunking, content-based deduplication, sync across devices and conflicts.
+level: advanced
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A cloud file service stores user files and keeps **several devices in sync**. The design separates **metadata** (folders, names, versions, in a transactional database) from **content** (chunks in object storage). Each file is split into **chunks** identified by the hash of their content: only new chunks are uploaded, identical chunks are stored once, and each device follows a **change journal** to know what to download.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Upload, download, rename, move and delete files and folders.
+- Sync automatically across phone, laptop and web.
+- Keep previous versions for 30 days and share folders with other people.
+
+**Non-functional**
+- No confirmed file may be lost (durability above 99.999999999%).
+- Changes appear on other devices within a few seconds.
+- Large uploads survive network drops without starting over.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Stored data | 50 million users × 2 GB | ~100 PB logical, before deduplication and replicas |
+| Uploads | 10 million active users × 2 files × 1 MB per day | ~20 TB per day |
+| Average upload throughput | 20 TB ÷ 86,400 | ~230 MB/s, ~700 MB/s at peak (3×) |
+| Chunk index entries | 100 PB ÷ 4 MB (full chunks) up to 100 PB ÷ 1 MB (average file) | ~25 to ~100 billion entries |
+
+## Architecture
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: Architecture
+    accDescr: Elements: Device, list of hashes, Metadata service, Metadata files, versions, chunks, missing chunks (presigned URL), Object storage, Change journal per user, Notification service, there are changes, Another device, changes since cursor.
+    D(["Device"]) -->|"list of hashes"| MS["Metadata service"]
+    MS --> MDB[("Metadata<br/>files, versions, chunks")]
+    D -->|"missing chunks<br/>(presigned URL)"| OS[("Object<br/>storage")]
+    MS --> J[["Change journal<br/>per user"]]
+    J --> NS["Notification service"]
+    NS -.->|"there are changes"| D2(["Another device"])
+    D2 -->|"changes since cursor"| MS
+```
+
+1. **Upload**: the client splits the file into 4 MB chunks, computes the SHA-256 of each one and sends the list of hashes to the metadata service.
+2. **Only what is missing**: the service answers which chunks do not exist yet and returns **presigned URLs** to upload them straight to object storage, bypassing the application servers.
+3. **Commit**: with the chunks uploaded, the client commits the new version. The service writes the version in a transaction and appends an entry to the user **change journal**.
+4. **Sync**: the notification service alerts the other connected devices. Each one asks for "changes after my cursor" and downloads only the chunks it lacks.
+
+## Deep dives
+
+### Chunks and deduplication
+
+Splitting into chunks brings three gains:
+
+- **Partial upload**: overwriting part of a 200 MB file without changing its size alters one or two chunks, and only those go up. Inserting or deleting bytes needs the content-defined chunks described below.
+- **Resume**: if the network drops at chunk 31 of 50, the upload continues from 31.
+- **Deduplication**: chunks with the same hash are stored once. Ten people at the same company with the same 1 GB installer use 1 GB.
+
+**Fixed-size** chunks are simple, but inserting one byte at the start shifts every following chunk. **Content-defined chunks** (the client hashes a sliding window of a few dozen bytes and cuts a chunk whenever that hash meets a condition, such as ending in a given number of zero bits) keep cut points stable and only change the chunks near the edit. A practical design uses content-defined chunks averaging 4 MB, bounded by a minimum and a maximum, so no chunk ends up tiny or huge.
+
+### Metadata
+
+```sql
+files(fileId, ownerId, folderId, name, currentVersion)
+versions(fileId, version, size, createdAt, chunkList)
+chunks(hash, size, location, refCount)
+journal(userId, seq, type, fileId, version)
+```
+
+Metadata is small, heavily queried and needs transactions (moving a folder, committing a version), so it lives in a relational database. Files, versions and the journal are partitioned by user (or by shared folder, which has several members); the chunks table is partitioned by hash, because deduplication looks it up from any file. Content, large and immutable, lives in object storage.
+
+### Conflicts
+
+Two devices edit the same file offline and sync later. Each commit states its **base version** (`baseVersion = 7`). The first to arrive becomes version 8. The commit is a conditional write: it only succeeds if `currentVersion` still equals `baseVersion`. The second arrives with base 7, which is no longer current: the server does not overwrite and saves the file as a **conflicted copy** (`report (laptop conflicted copy).docx`). Merging binary files automatically is not feasible; keeping both versions visible avoids losing work.
+
+### Deleting safely
+
+A chunk can only be removed when no version references it. Each chunk has a reference count. The danger lies between steps 2 and 3: the service says chunk X already exists, the client skips uploading it and, before the commit, the last file using X is deleted. That is why the garbage collector only removes chunks whose count has been zero for a few days, more than enough time for any in-flight commit to finish.
+
+<Tradeoffs
+  pros={[
+    'Chunks enable partial uploads, resumable transfers and deduplication.',
+    'Presigned URLs take heavy traffic off the application servers.',
+    'The change journal with a cursor makes sync incremental and recoverable.',
+  ]}
+  cons={[
+    'The chunk index holds tens of billions of entries and must be partitioned.',
+    'Chunk garbage collection requires careful reference counting.',
+    'Conflicts are resolved with copies, which asks the user to act.',
+  ]}
+/>
+
+<Pitfall title="Cross-user deduplication that leaks information">
+If the server answers "this chunk already exists" to any user, someone can test whether another person has a specific file by sending only its hash. Limit deduplication to the user or organization scope, or require the content to be uploaded before confirming it exists.
+</Pitfall>
+
+<Pitfall title="Syncing by scanning">
+Comparing the whole file tree every few seconds works with 100 files and collapses with 1 million. Use the change journal: each device keeps the last `seq` it saw and asks only for what came after.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is content-based deduplication?', a: 'Identifying each chunk by the hash of its content and storing it only once, even if it appears in many files or accounts of the same organization.' },
+    { q: 'Why separate metadata from content?', a: 'Metadata is small and transactional, while content is large and immutable. Each goes to the storage that handles it best.' },
+    { q: 'Fixed-size or content-defined chunks?', a: 'Fixed-size is simpler, but an insertion at the start shifts every chunk. Content-defined chunks keep cut points stable and re-upload only the chunks around the edit.' },
+    { q: 'What happens when two devices edit the same file offline?', a: 'The first to sync creates the new version. The second arrives with an old base version and is saved as a conflicted copy, without overwriting the other.' },
+  ]}
+/>
+
+<Related slugs={['foundations/storage', 'data/data-modeling', 'communication/real-time-push', 'data/consistent-hashing']} />
+
+## Further reading
+
+- Athicha Muthitacharoen, Benjie Chen and David Mazières, [*A Low-bandwidth Network File System*](https://pdos.csail.mit.edu/papers/lbfs:sosp01/lbfs.pdf) (SOSP, 2001), origin of content-defined chunking.
+- AWS documentation, [*Sharing objects with presigned URLs*](https://docs.aws.amazon.com/AmazonS3/latest/userguide/ShareObjectPreSignedURL.html) (Amazon S3).

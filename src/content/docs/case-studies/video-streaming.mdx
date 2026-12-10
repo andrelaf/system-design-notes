@@ -1,0 +1,129 @@
+---
+title: Projetando streaming de vídeo
+description: Estudo de caso de uma plataforma de vídeo sob demanda, com upload retomável, transcodificação em paralelo, streaming adaptativo e entrega por CDN.
+level: advanced
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma plataforma de vídeo sob demanda tem dois sistemas bem diferentes. O de **ingestão** recebe o arquivo original e o **transcodifica** (converte) em várias resoluções, cortadas em segmentos de poucos segundos. O de **reprodução** entrega esses segmentos pela **CDN**, e o player escolhe a qualidade de cada segmento conforme a rede do momento: é o **streaming adaptativo**. O custo dominante não é processamento, é **banda de saída**, e por isso quase todo byte assistido precisa sair da borda, não da origem.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Criadores enviam vídeos de até alguns GB, inclusive por conexões instáveis.
+- O vídeo fica disponível em várias qualidades, de 240p a 1080p, minutos depois do envio.
+- Espectadores assistem em celulares, TVs e navegadores, com avanço e retrocesso.
+
+**Não funcionais**
+- O vídeo começa a tocar em menos de 2 segundos.
+- Travamentos para carregar (rebuffering) devem ser raros, mesmo com a rede oscilando.
+- Custo de banda sob controle, já que ele domina a conta.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Envios | 500 mil vídeos por dia × 500 MB | ~250 TB por dia de originais |
+| Tempo assistido | 100 milhões de usuários × 60 min por dia | 6 bilhões de minutos por dia |
+| Saída por usuário | 3.600 s × 3 Mbit/s ÷ 8 | ~1,35 GB por usuário por dia |
+| Saída total | 100 milhões × 1,35 GB | ~135 PB por dia |
+| Espectadores simultâneos (média) | 6 bilhões de min ÷ 1.440 min | ~4,2 milhões |
+| Pico simultâneo | ~3,5× a média = 15 milhões × 3 Mbit/s | ~45 Tbit/s |
+
+Os 45 Tbit/s no pico explicam o desenho: nenhuma origem centralizada entrega isso. A CDN precisa responder pela imensa maioria dos bytes.
+
+## Arquitetura
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Criador, upload em partes, Serviço de upload, Originais, Fila de processamento, Workers de transcodificação, Segmentos e manifestos, vídeo pronto, CDN, Espectador, manifesto e segmentos, API de metadados.
+    CR(["Criador"]) -->|"upload em partes"| UP["Serviço de upload"]
+    UP --> RAW[("Originais")]
+    UP --> Q[["Fila de processamento"]]
+    Q --> TC["Workers de<br/>transcodificação"]
+    TC --> OUT[("Segmentos e<br/>manifestos")]
+    TC -.->|"vídeo pronto"| API
+    OUT --> CDN["CDN"]
+    V(["Espectador"]) -->|"manifesto e segmentos"| CDN
+    V --> API["API de metadados"]
+```
+
+1. **Upload**: o cliente envia o arquivo em partes de ~10 MB. Se a conexão cai, reenvia só as partes que faltam.
+2. **Processamento**: com o original completo, um evento entra na fila. Os workers cortam o vídeo em trechos, transcodificam cada trecho em cada qualidade em paralelo e geram os **manifestos**, arquivos que listam os segmentos disponíveis por qualidade (formatos HLS ou DASH).
+3. **Publicação**: segmentos e manifestos vão para o armazenamento de origem, e a API marca o vídeo como disponível.
+4. **Reprodução**: o player pede à API os dados do vídeo e o endereço do manifesto; depois baixa o manifesto e os segmentos de 2 a 6 segundos da CDN, um após o outro.
+
+## Aprofundamentos
+
+### Transcodificação em paralelo
+
+Transcodificar um vídeo de 1 hora em 5 qualidades, em sequência, leva horas. O pipeline divide o trabalho:
+
+- **Corte em trechos** alinhados aos quadros-chave (quadros que não dependem dos anteriores), para que cada trecho seja decodificado sozinho. Esses trechos de trabalho costumam ter dezenas de segundos; ao transcodificá-los, o encoder já emite os segmentos de reprodução de 2 a 6 segundos.
+- **Escada de qualidades**: cada trecho vira 240p, 360p, 480p, 720p e 1080p, cada uma com uma taxa de bits própria.
+- **Grafo de tarefas**: cortar, transcodificar, gerar miniaturas e legendas e montar o manifesto são tarefas com dependências. Um orquestrador executa o que já está liberado e repete só a tarefa que falhou.
+
+Com centenas de workers, um vídeo de 1 hora fica pronto em minutos.
+
+### Streaming adaptativo
+
+O player mede a vazão dos últimos downloads e o tamanho do **buffer** (os segundos já baixados e ainda não exibidos). Com buffer folgado e rede boa, pede o próximo segmento em qualidade maior; com o buffer esvaziando, cai de qualidade antes de travar. Como cada segmento começa num quadro-chave e os segmentos de todas as qualidades cobrem os mesmos intervalos de tempo, o player troca de qualidade entre um segmento e o próximo sem interromper o vídeo.
+
+Para começar rápido, o player pede o primeiro segmento em qualidade baixa e sobe nos seguintes.
+
+### CDN e cauda longa
+
+O acesso é muito concentrado: uma pequena parte dos vídeos responde pela maior parte do tempo assistido.
+
+- **Vídeos populares** ficam nos PoPs (pontos de presença, os data centers de borda da CDN), e os lançamentos esperados podem ser **pré-carregados** na borda antes do pico.
+- **A cauda longa**, milhões de vídeos assistidos raramente, é servida por caches regionais e pela origem, com mais latência no primeiro segmento.
+- **Caches dentro dos provedores de internet**: plataformas grandes instalam servidores nas redes dos provedores para encurtar o caminho e reduzir custo de trânsito.
+
+### Avanço e retrocesso
+
+Pular para o minuto 42 é pedir os segmentos daquele ponto: o manifesto diz qual arquivo contém cada intervalo de tempo. Por isso segmentos curtos melhoram a navegação, ao custo de mais requisições.
+
+<Tradeoffs
+  pros={[
+    'Transcodificação em trechos paralelos deixa vídeos longos prontos em minutos.',
+    'Streaming adaptativo troca de qualidade sem travar quando a rede oscila.',
+    'Segmentos estáticos são ideais para cache na CDN.',
+  ]}
+  cons={[
+    'Cada vídeo é guardado em 5 qualidades, multiplicando o armazenamento.',
+    'A cauda longa tem acerto de cache baixo e início de reprodução mais lento.',
+    'O pipeline de processamento tem muitas etapas e falhas parciais para tratar.',
+  ]}
+/>
+
+<Pitfall title="Começar na qualidade mais alta">
+Um player que pede o primeiro segmento em 1080p, numa rede móvel, espera vários segundos antes de mostrar qualquer imagem e muitas vezes já começa travando. Comece numa qualidade baixa e suba depois que o buffer tiver alguns segundos.
+</Pitfall>
+
+<Pitfall title="Servir da origem o que é popular">
+Se os vídeos de um lançamento esperado não estão na borda quando o pico começa, milhões de falhas de cache chegam juntas à origem, que não foi feita para essa vazão. Pré-carregue o conteúdo esperado nos PoPs e use um escudo de origem (uma camada de cache intermediária pela qual todas as falhas passam) para agrupar as falhas.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é streaming adaptativo?', a: 'O vídeo é guardado em várias qualidades, cortadas em segmentos curtos. O player escolhe a qualidade de cada segmento conforme a vazão e o buffer, subindo ou descendo sem interromper.' },
+    { q: 'Por que transcodificar em trechos?', a: 'Para processar um vídeo longo em paralelo em centenas de workers e repetir só o trecho que falhou, em vez de refazer horas de trabalho.' },
+    { q: 'Segmentos curtos ou longos?', a: 'Curtos trocam de qualidade e respondem a avanços mais rápido, mas geram mais requisições e manifestos maiores. Longos são mais eficientes e reagem mais devagar. A faixa comum é de 2 a 6 segundos.' },
+    { q: 'O que acontece se um vídeo muito esperado não estiver na CDN quando sair?', a: 'Todas as primeiras requisições são falhas de cache e chegam juntas à origem, que pode não aguentar a carga. Pré-carregar a borda evita essa avalanche.' },
+  ]}
+/>
+
+<Related slugs={['architecture/cdn-edge', 'foundations/storage', 'communication/messaging', 'reliability/backpressure']} />
+
+## Para aprofundar
+
+- RFC 8216, [*HTTP Live Streaming*](https://www.rfc-editor.org/rfc/rfc8216.html).
+- Netflix Technology Blog, *Per-Title Encode Optimization* (2015).

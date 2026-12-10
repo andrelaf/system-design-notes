@@ -128,5 +128,14 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Server-Sent Events (SSE)', def: 'An HTTP response that stays open and delivers events from server to client in one direction.', see: 'communication/real-time-push' },
     { term: 'State machine replication', def: 'Nodes agree on the order of a log of commands and apply it in that order, reaching the same state.', see: 'distributed-patterns/consensus-quorum' },
     { term: 'Home region', def: 'The single region that accepts writes for a user or tenant in a multi-region system; the others keep replicas.', see: 'reliability/multi-region' },
+    { term: 'Base62', def: 'Writing numbers with 62 symbols (a-z, A-Z, 0-9); seven characters cover about 3.5 trillion values.', see: 'case-studies/url-shortener' },
+    { term: 'Reversible permutation', def: 'A keyed function that maps each number in a range to another unique number in the same range, used to make IDs non-sequential.', see: 'case-studies/url-shortener' },
+    { term: 'Pagination cursor', def: 'A marker of the last item shown, used to fetch the next items without repeats or gaps when new items arrive.', see: 'case-studies/news-feed' },
+    { term: 'Content-based deduplication', def: 'Identifying chunks by the hash of their content and storing each chunk only once, even if it appears in many files.', see: 'case-studies/file-storage' },
+    { term: 'Presigned URL', def: 'A temporary link signed by the server that lets a client upload or download an object directly from storage.', see: 'case-studies/file-storage' },
+    { term: 'Adaptive streaming', def: 'Delivering video in short segments, with the player picking the quality of each segment based on the network.', see: 'case-studies/video-streaming' },
+    { term: 'Inverted index', def: 'A structure that maps each term to the list of documents (and positions) where it appears; the basis of search engines.', see: 'case-studies/web-crawler-search' },
+    { term: 'URL frontier', def: 'The queue of URLs a crawler has not visited yet, ordered by priority and with one queue per site for politeness.', see: 'case-studies/web-crawler-search' },
+    { term: 'Geospatial index', def: 'A division of the map into cells (geohash or H3) that records who is in each one, to find what is nearby quickly.', see: 'case-studies/ride-hailing' },
   ]}
 />

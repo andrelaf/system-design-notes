@@ -1,0 +1,124 @@
+---
+title: Projetando armazenamento e sincronização de arquivos
+description: Estudo de caso de um serviço de arquivos na nuvem, com divisão em blocos, deduplicação por conteúdo, sincronização entre dispositivos e conflitos.
+level: advanced
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um serviço de arquivos na nuvem guarda os arquivos do usuário e mantém **vários dispositivos sincronizados**. O desenho separa **metadados** (pastas, nomes, versões, num banco transacional) de **conteúdo** (blocos em armazenamento de objetos). Cada arquivo é dividido em **blocos** identificados pelo hash do conteúdo: só blocos novos são enviados, blocos iguais são guardados uma vez só, e cada dispositivo acompanha um **diário de mudanças** para saber o que baixar.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Enviar, baixar, renomear, mover e apagar arquivos e pastas.
+- Sincronizar automaticamente entre celular, notebook e web.
+- Manter versões anteriores por 30 dias e compartilhar pastas com outras pessoas.
+
+**Não funcionais**
+- Nenhum arquivo confirmado pode ser perdido (durabilidade acima de 99,999999999%).
+- Mudanças aparecem nos outros dispositivos em poucos segundos.
+- Uploads grandes sobrevivem a quedas de rede sem recomeçar do zero.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Dados guardados | 50 milhões de usuários × 2 GB | ~100 PB lógicos, antes de deduplicação e réplicas |
+| Uploads | 10 milhões de usuários ativos × 2 arquivos × 1 MB por dia | ~20 TB por dia |
+| Vazão média de upload | 20 TB ÷ 86.400 | ~230 MB/s, ~700 MB/s no pico (3×) |
+| Entradas no índice de blocos | 100 PB ÷ 4 MB (blocos cheios) até 100 PB ÷ 1 MB (arquivo médio) | ~25 a ~100 bilhões de entradas |
+
+## Arquitetura
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Dispositivo, lista de hashes, Serviço de metadados, Metadados arquivos, versões, blocos, blocos faltantes (URL pré-assinada), Armazenamento de objetos, Diário de mudanças por usuário, Serviço de notificação, há mudanças, Outro dispositivo, mudanças desde o cursor.
+    D(["Dispositivo"]) -->|"lista de hashes"| MS["Serviço de metadados"]
+    MS --> MDB[("Metadados<br/>arquivos, versões, blocos")]
+    D -->|"blocos faltantes<br/>(URL pré-assinada)"| OS[("Armazenamento<br/>de objetos")]
+    MS --> J[["Diário de mudanças<br/>por usuário"]]
+    J --> NS["Serviço de notificação"]
+    NS -.->|"há mudanças"| D2(["Outro dispositivo"])
+    D2 -->|"mudanças desde o cursor"| MS
+```
+
+1. **Upload**: o cliente divide o arquivo em blocos de 4 MB, calcula o SHA-256 de cada um e envia a lista de hashes ao serviço de metadados.
+2. **Só o que falta**: o serviço responde quais blocos ainda não existem e devolve **URLs pré-assinadas** para enviá-los direto ao armazenamento de objetos, sem passar pelos servidores da aplicação.
+3. **Confirmação**: com os blocos enviados, o cliente confirma a nova versão. O serviço grava a versão numa transação e acrescenta uma entrada ao **diário de mudanças** do usuário.
+4. **Sincronização**: o serviço de notificação avisa os outros dispositivos conectados. Cada um pede "mudanças depois do meu cursor" e baixa só os blocos que não tem.
+
+## Aprofundamentos
+
+### Blocos e deduplicação
+
+Dividir em blocos traz três ganhos:
+
+- **Envio parcial**: sobrescrever um trecho de um arquivo de 200 MB, sem mudar o tamanho dele, altera um ou dois blocos, e só eles sobem. Inserir ou apagar bytes exige os blocos definidos pelo conteúdo, explicados abaixo.
+- **Retomada**: se a rede cai no bloco 31 de 50, o upload continua do 31.
+- **Deduplicação**: blocos com o mesmo hash são guardados uma vez. Dez pessoas da mesma empresa com o mesmo instalador de 1 GB ocupam 1 GB.
+
+Blocos de **tamanho fixo** são simples, mas inserir um byte no início desloca todos os blocos seguintes. **Blocos definidos pelo conteúdo** (o cliente calcula um hash sobre uma janela deslizante de poucas dezenas de bytes e corta o bloco sempre que esse hash atende a uma condição, como terminar em certo número de bits zero) mantêm os cortes estáveis e só alteram os blocos perto da edição. Um desenho prático usa blocos definidos pelo conteúdo com tamanho médio de 4 MB, entre um mínimo e um máximo, para que nenhum bloco fique minúsculo nem gigante.
+
+### Metadados
+
+```sql
+arquivos(arquivoId, donoId, pastaId, nome, versaoAtual)
+versoes(arquivoId, versao, tamanho, criadaEm, listaDeBlocos)
+blocos(hash, tamanho, local, qtdReferencias)
+diario(usuarioId, seq, tipo, arquivoId, versao)
+```
+
+Os metadados são pequenos, muito consultados e precisam de transações (mover uma pasta, confirmar uma versão), então ficam num banco relacional. Arquivos, versões e diário são particionados por usuário (ou por pasta compartilhada, que tem vários membros); a tabela de blocos é particionada pelo hash, porque a deduplicação a consulta a partir de qualquer arquivo. O conteúdo, grande e imutável, fica no armazenamento de objetos.
+
+### Conflitos
+
+Dois dispositivos editam o mesmo arquivo offline e sincronizam depois. Cada confirmação informa a **versão de base** (`baseVersao = 7`). A primeira a chegar vira a versão 8. A confirmação é uma gravação condicional: só vale se `versaoAtual` ainda for igual a `baseVersao`. A segunda chega com base 7, que já não é a atual: o servidor não sobrescreve a versão 8 e salva o arquivo enviado como **cópia em conflito** (`relatorio (cópia em conflito do notebook).docx`). Fundir automaticamente arquivos binários é inviável; deixar as duas versões visíveis evita perder trabalho.
+
+### Apagar com segurança
+
+Um bloco só pode ser removido quando nenhuma versão o referencia. Cada bloco tem um contador de referências. O perigo está no intervalo entre os passos 2 e 3: o serviço diz que o bloco X já existe, o cliente não o envia e, antes da confirmação, o último arquivo que usava X é apagado. Por isso o coletor de lixo só remove blocos com contador zero há alguns dias, tempo de sobra para qualquer confirmação em andamento terminar.
+
+<Tradeoffs
+  pros={[
+    'Blocos permitem envio parcial, retomada de uploads e deduplicação.',
+    'URLs pré-assinadas tiram o tráfego pesado dos servidores da aplicação.',
+    'O diário de mudanças com cursor torna a sincronização incremental e recuperável.',
+  ]}
+  cons={[
+    'O índice de blocos tem dezenas de bilhões de entradas e precisa ser particionado.',
+    'Coleta de lixo de blocos exige contagem de referências cuidadosa.',
+    'Conflitos são resolvidos com cópias, o que pede ação do usuário.',
+  ]}
+/>
+
+<Pitfall title="Deduplicação entre usuários que vaza informação">
+Se o servidor responde "esse bloco já existe" para qualquer usuário, alguém pode testar se outra pessoa tem um arquivo específico, enviando só o hash. Limite a deduplicação ao escopo do próprio usuário ou da organização, ou exija o envio do conteúdo antes de confirmar que ele existe.
+</Pitfall>
+
+<Pitfall title="Sincronizar por varredura">
+Comparar a árvore inteira de arquivos a cada poucos segundos funciona com 100 arquivos e afunda com 1 milhão. Use o diário de mudanças: cada dispositivo guarda o último `seq` visto e pede só o que veio depois.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é deduplicação por conteúdo?', a: 'Identificar cada bloco pelo hash do seu conteúdo e guardá-lo uma vez só, mesmo que apareça em muitos arquivos ou contas da mesma organização.' },
+    { q: 'Por que separar metadados de conteúdo?', a: 'Porque metadados são pequenos e transacionais, enquanto o conteúdo é grande e imutável. Cada um vai para o armazenamento que faz isso melhor.' },
+    { q: 'Blocos de tamanho fixo ou definidos pelo conteúdo?', a: 'Fixos são mais simples, mas uma inserção no início desloca todos os blocos. Definidos pelo conteúdo mantêm os cortes estáveis e reenviam só os blocos ao redor da edição.' },
+    { q: 'O que acontece quando dois dispositivos editam o mesmo arquivo offline?', a: 'O primeiro a sincronizar cria a nova versão. O segundo chega com uma versão de base antiga e é salvo como cópia em conflito, sem sobrescrever o outro.' },
+  ]}
+/>
+
+<Related slugs={['foundations/storage', 'data/data-modeling', 'communication/real-time-push', 'data/consistent-hashing']} />
+
+## Para aprofundar
+
+- Athicha Muthitacharoen, Benjie Chen e David Mazières, [*A Low-bandwidth Network File System*](https://pdos.csail.mit.edu/papers/lbfs:sosp01/lbfs.pdf) (SOSP, 2001), origem dos blocos definidos pelo conteúdo.
+- Documentação da AWS, [*Sharing objects with presigned URLs*](https://docs.aws.amazon.com/AmazonS3/latest/userguide/ShareObjectPreSignedURL.html) (Amazon S3).

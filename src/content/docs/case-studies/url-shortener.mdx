@@ -1,0 +1,130 @@
+---
+title: Projetando um encurtador de URL
+description: Estudo de caso de um serviço que transforma links longos em códigos curtos, com geração de códigos sem colisão, redirecionamento rápido e métricas de cliques.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um encurtador recebe uma URL longa, devolve um **código curto** (`sdn.to/aZ3k9Qx`) e redireciona quem acessa esse código. O sistema é **dominado por leituras**, então o desenho gira em torno de duas decisões: como **gerar códigos únicos** sem consultar o banco a cada criação, e como **servir redirecionamentos** em poucos milissegundos com cache. Métricas de cliques saem do caminho crítico e seguem por uma fila.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Criar um código curto para uma URL longa, com alias opcional escolhido pelo usuário.
+- Redirecionar quem acessa o código para a URL original.
+- Expiração opcional e contagem de cliques por link.
+
+**Não funcionais**
+- Redirecionamento com latência abaixo de 50 ms no p99 (99% das requisições).
+- Códigos não sequenciais, para que não se possa percorrer os links de outros usuários em ordem.
+- Um link criado nunca pode apontar para outro destino.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Links criados | 100 milhões por dia ÷ 86.400 | ~1.200 por segundo |
+| Redirecionamentos | 10 leituras por escrita | ~12.000 por segundo, ~36.000 no pico (3×) |
+| Armazenamento | 100 milhões × 500 bytes | ~50 GB por dia, ~18 TB por ano sem replicação |
+| Espaço de códigos | 62⁷ (letras maiúsculas, minúsculas e dígitos, 7 caracteres) | ~3,5 trilhões de códigos |
+| Uso em 10 anos | 100 milhões × 365 × 10 | ~365 bilhões, cerca de 10% do espaço |
+
+## Arquitetura
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Cliente, POST /links, Serviço de criação, Gerador de IDs (faixas pré-alocadas), Links código → URL, Visitante, GET /aZ3k9Qx, Serviço de redirecionamento, Cache, falha de cache, evento de clique, Fila de cliques, Métricas.
+    C(["Cliente"]) -->|"POST /links"| W["Serviço de criação"]
+    W --> IG["Gerador de IDs<br/>(faixas pré-alocadas)"]
+    W --> DB[("Links<br/>código → URL")]
+    V(["Visitante"]) -->|"GET /aZ3k9Qx"| R["Serviço de<br/>redirecionamento"]
+    R --> CA[("Cache")]
+    R -.->|"falha de cache"| DB
+    R -.->|"evento de clique"| Q[["Fila de cliques"]]
+    Q --> AN[("Métricas")]
+```
+
+1. **Criação**: o serviço pega o próximo número da sua faixa de IDs, embaralha esse número, converte para **base62** (62 símbolos: a-z, A-Z, 0-9) e grava `código → URL`. Nenhuma consulta de unicidade é necessária.
+2. **Redirecionamento**: o serviço procura o código no cache; numa falha, lê do banco e preenche o cache. Responde com `302` e o cabeçalho `Location`.
+3. **Métricas**: cada clique vira um evento numa fila e é agregado depois, fora do caminho do redirecionamento.
+
+## Aprofundamentos
+
+### Gerando códigos
+
+| Abordagem | Como funciona | Problema |
+|---|---|---|
+| **Hash da URL** | Primeiros 7 caracteres de `base62(SHA-256(url))` | Colisões exigem verificar no banco e tentar de novo |
+| **Contador + base62** | Um número único convertido para base62 | Códigos sequenciais são previsíveis |
+| **Faixas pré-alocadas** | Cada instância reserva 1 milhão de IDs de uma vez num serviço central | Uma instância que cai desperdiça o resto da faixa (aceitável) |
+| **Chaves pré-geradas** | Um job gera códigos aleatórios e os guarda prontos | Mais um armazenamento para gerenciar |
+
+A combinação mais comum é **faixas pré-alocadas** com o número **embaralhado** antes da conversão. O embaralhamento usa uma **permutação reversível**: uma função com chave secreta que leva cada número de 0 a 62⁷ − 1 a outro número único da mesma faixa, como uma pequena cifra de Feistel. Como nenhum número se repete, o código continua único, mas deixa de ser sequencial. Sem a chave, ninguém descobre links vizinhos somando 1.
+
+### 301 ou 302
+
+- **301 (permanente)**: o navegador guarda o redirecionamento e não volta ao serviço. Menos carga, mas os cliques seguintes não são contados, e o link não pode mais ser expirado nem bloqueado para quem já o visitou.
+- **302 (temporário)**: toda visita passa pelo serviço. Mais carga, mas permite métricas, expiração e bloqueio de links maliciosos.
+
+Encurtadores com métricas costumam usar 302, ou 301 com um `Cache-Control` de poucos minutos, para que cada visita volte ao serviço.
+
+### Cache
+
+O acesso segue uma distribuição muito desigual: uma pequena parte dos links recebe quase todos os cliques. Um cache com algumas dezenas de GB atende a maior parte das leituras. Links muito populares também podem ser cacheados na CDN com TTL curto (tempo de vida da cópia, de alguns segundos), desde que a contagem de cliques venha dos logs da borda.
+
+### Expiração
+
+Cada link guarda um `expiraEm` opcional. O redirecionamento confere esse campo e responde `410 Gone` se o prazo passou. O TTL da entrada no cache nunca ultrapassa `expiraEm`, para que um link vencido não continue sendo servido.
+
+### Aliases personalizados
+
+Um alias escolhido pelo usuário (`sdn.to/black-friday`) precisa de **checagem de unicidade**: grave com uma restrição `UNIQUE` e trate o conflito como "alias já em uso". Para não colidir com códigos gerados, reserve um formato diferente, como exigir um hífen ou um tamanho mínimo, e bloqueie palavras reservadas como `api`, `login` e `admin`.
+
+### Abuso
+
+Encurtadores são usados para esconder links de phishing. Verifique o destino em listas de URLs maliciosas na criação e de novo periodicamente, porque um site legítimo pode ser comprometido depois, aplique **rate limiting** por conta e por IP, e permita desativar um código: com 302, a mudança vale imediatamente.
+
+<Tradeoffs
+  pros={[
+    'Faixas pré-alocadas geram códigos únicos sem consultar o banco a cada criação.',
+    'Leituras quase sempre resolvidas no cache, com latência de poucos milissegundos.',
+    'Métricas por fila não atrasam o redirecionamento.',
+  ]}
+  cons={[
+    'Redirecionar com 302 mantém todo o tráfego passando pelo serviço.',
+    'O serviço de faixas de IDs é uma dependência central na criação.',
+    'Links maliciosos exigem verificação contínua, não só na criação.',
+  ]}
+/>
+
+<Pitfall title="Códigos sequenciais">
+Com um contador simples, `aZ3k9Qx` é seguido de `aZ3k9Qy`. Qualquer um percorre os códigos em ordem e coleta os links de outros usuários. Embaralhar o número com uma permutação reversível impede essa varredura em sequência, mas não impede chutes: com 10% do espaço ocupado, 1 código aleatório em 10 existe. Links que levam a conteúdo privado precisam de códigos mais longos (10 ou mais caracteres) ou de autenticação no destino.
+</Pitfall>
+
+<Pitfall title="Contar cliques no caminho do redirecionamento">
+Incrementar um contador no banco a cada clique transforma uma leitura em escrita e concentra carga na linha do link mais popular. Publique o clique numa fila e agregue em lote.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é codificação base62?', a: 'Representar um número com 62 símbolos (a-z, A-Z, 0-9). Sete caracteres cobrem cerca de 3,5 trilhões de valores, o suficiente para décadas de links.' },
+    { q: 'Por que usar faixas pré-alocadas de IDs?', a: 'Para que cada instância gere códigos únicos localmente, sem consultar o banco nem coordenar com as outras a cada criação.' },
+    { q: 'Redirecionar com 301 ou 302?', a: 'O 301 é guardado pelo navegador e reduz carga, mas perde métricas e impede expirar ou bloquear o link. O 302 passa toda visita pelo serviço, o que permite contar cliques e bloquear links.' },
+    { q: 'O que acontece se o código for um hash truncado da URL?', a: 'Duas URLs diferentes podem gerar o mesmo código. Toda criação precisa consultar o banco e, a cada colisão, gerar o hash de novo com um sal; as colisões ficam frequentes à medida que o espaço enche.' },
+  ]}
+/>
+
+<Related slugs={['data/id-generation', 'data/caching', 'security/rate-limiting', 'architecture/cdn-edge']} />
+
+## Para aprofundar
+
+- RFC 9110, [*HTTP Semantics*](https://www.rfc-editor.org/rfc/rfc9110.html), seções 15.4.2 e 15.4.3 (códigos 301 e 302).
+- RFC 4648, [*The Base16, Base32, and Base64 Data Encodings*](https://www.rfc-editor.org/rfc/rfc4648.html), para comparar com alfabetos padronizados como base64url.

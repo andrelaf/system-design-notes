@@ -1,0 +1,129 @@
+---
+title: Designing video streaming
+description: Case study of a video on demand platform, with resumable uploads, parallel transcoding, adaptive streaming and CDN delivery.
+level: advanced
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A video on demand platform is two very different systems. **Ingestion** receives the original file and **transcodes** (converts) it into several resolutions, cut into segments a few seconds long. **Playback** delivers those segments through the **CDN**, and the player picks the quality of each segment based on the network at that moment: this is **adaptive streaming**. The dominant cost is not processing but **egress bandwidth**, which is why almost every watched byte must come from the edge, not the origin.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Creators upload videos of up to a few GB, including over unstable connections.
+- The video becomes available in several qualities, from 240p to 1080p, minutes after upload.
+- Viewers watch on phones, TVs and browsers, with seeking forward and back.
+
+**Non-functional**
+- Playback starts in under 2 seconds.
+- Pauses to load (rebuffering) must be rare, even when the network fluctuates.
+- Bandwidth cost under control, since it dominates the bill.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Uploads | 500 thousand videos per day × 500 MB | ~250 TB per day of originals |
+| Watch time | 100 million users × 60 min per day | 6 billion minutes per day |
+| Egress per user | 3,600 s × 3 Mbit/s ÷ 8 | ~1.35 GB per user per day |
+| Total egress | 100 million × 1.35 GB | ~135 PB per day |
+| Concurrent viewers (average) | 6 billion min ÷ 1,440 min | ~4.2 million |
+| Concurrent peak | ~3.5× average = 15 million × 3 Mbit/s | ~45 Tbit/s |
+
+The 45 Tbit/s at peak explains the design: no central origin can deliver that. The CDN must serve the vast majority of bytes.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: Architecture
+    accDescr: Elements: Creator, multipart upload, Upload service, Originals, Processing queue, Transcoding workers, Segments and manifests, video ready, CDN, Viewer, manifest and segments, Metadata API.
+    CR(["Creator"]) -->|"multipart upload"| UP["Upload service"]
+    UP --> RAW[("Originals")]
+    UP --> Q[["Processing queue"]]
+    Q --> TC["Transcoding<br/>workers"]
+    TC --> OUT[("Segments and<br/>manifests")]
+    TC -.->|"video ready"| API
+    OUT --> CDN["CDN"]
+    V(["Viewer"]) -->|"manifest and segments"| CDN
+    V --> API["Metadata API"]
+```
+
+1. **Upload**: the client sends the file in ~10 MB parts. If the connection drops, it resends only the missing parts.
+2. **Processing**: once the original is complete, an event enters the queue. Workers cut the video into pieces, transcode each piece into each quality in parallel and build the **manifests**, files that list the available segments per quality (HLS or DASH formats).
+3. **Publishing**: segments and manifests go to origin storage, and the API marks the video as available.
+4. **Playback**: the player asks the API for the video details and the manifest address; then it downloads the manifest and the 2 to 6 second segments from the CDN, one after another.
+
+## Deep dives
+
+### Parallel transcoding
+
+Transcoding a 1-hour video into 5 qualities sequentially takes hours. The pipeline splits the work:
+
+- **Cut into pieces** aligned to keyframes (frames that do not depend on earlier ones), so each piece decodes on its own. These work pieces are usually tens of seconds long; while transcoding them, the encoder emits the 2 to 6 second playback segments.
+- **Quality ladder**: each piece becomes 240p, 360p, 480p, 720p and 1080p, each with its own bitrate.
+- **Task graph**: cutting, transcoding, generating thumbnails and captions, and building the manifest are tasks with dependencies. An orchestrator runs whatever is ready and retries only the task that failed.
+
+With hundreds of workers, a 1-hour video is ready in minutes.
+
+### Adaptive streaming
+
+The player measures the throughput of recent downloads and the size of its **buffer** (seconds already downloaded but not yet shown). With a healthy buffer and a good network, it asks for the next segment at a higher quality; as the buffer drains, it steps down before stalling. Since each segment starts on a keyframe and segments in every quality cover the same time ranges, the player can switch quality between one segment and the next without interrupting playback.
+
+To start fast, the player requests the first segment at a low quality and climbs on the following ones.
+
+### CDN and the long tail
+
+Access is highly concentrated: a small share of videos accounts for most watch time.
+
+- **Popular videos** sit in CDN PoPs (points of presence, the edge data centers of the CDN), and expected releases can be **pre-loaded** to the edge before the peak.
+- **The long tail**, millions of rarely watched videos, is served by regional caches and the origin, with more latency on the first segment.
+- **Caches inside internet providers**: large platforms install servers in provider networks to shorten the path and cut transit costs.
+
+### Seeking
+
+Jumping to minute 42 means requesting the segments for that point: the manifest says which file holds each time range. That is why short segments make seeking better, at the cost of more requests.
+
+<Tradeoffs
+  pros={[
+    'Transcoding in parallel pieces makes long videos ready in minutes.',
+    'Adaptive streaming switches quality without stalling when the network fluctuates.',
+    'Static segments are ideal for caching at the CDN.',
+  ]}
+  cons={[
+    'Each video is stored in 5 qualities, multiplying storage.',
+    'The long tail has a low cache hit rate and slower playback start.',
+    'The processing pipeline has many stages and partial failures to handle.',
+  ]}
+/>
+
+<Pitfall title="Starting at the highest quality">
+A player that requests the first segment in 1080p over a mobile network waits several seconds before showing anything and often starts out stalling. Start at a low quality and climb once the buffer holds a few seconds.
+</Pitfall>
+
+<Pitfall title="Serving popular content from the origin">
+If the videos of an expected release are not at the edge when the peak starts, millions of cache misses hit the origin at once, and it was not built for that throughput. Pre-load expected content into the PoPs and use an origin shield (a middle cache layer that every miss goes through) to group the misses.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is adaptive streaming?', a: 'The video is stored in several qualities, cut into short segments. The player picks the quality of each segment from throughput and buffer, moving up or down without interruption.' },
+    { q: 'Why transcode in pieces?', a: 'To process a long video in parallel across hundreds of workers and retry only the piece that failed, instead of redoing hours of work.' },
+    { q: 'Short or long segments?', a: 'Short segments switch quality and respond to seeking faster, but mean more requests and larger manifests. Long ones are more efficient and react more slowly. The common range is 2 to 6 seconds.' },
+    { q: 'What happens if a highly anticipated video is not on the CDN at release?', a: 'Every first request is a cache miss, and they all reach the origin at once, which may not cope with the load. Pre-loading the edge prevents that avalanche.' },
+  ]}
+/>
+
+<Related slugs={['architecture/cdn-edge', 'foundations/storage', 'communication/messaging', 'reliability/backpressure']} />
+
+## Further reading
+
+- RFC 8216, [*HTTP Live Streaming*](https://www.rfc-editor.org/rfc/rfc8216.html).
+- Netflix Technology Blog, *Per-Title Encode Optimization* (2015).

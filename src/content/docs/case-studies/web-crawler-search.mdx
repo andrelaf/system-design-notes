@@ -1,0 +1,131 @@
+---
+title: Projetando um crawler e um buscador
+description: Estudo de caso de um sistema que percorre a web, guarda as páginas e responde buscas, com fronteira de URLs, cortesia com os sites, deduplicação e índice invertido.
+level: advanced
+sidebar:
+  order: 9
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um buscador tem duas metades. O **crawler** percorre a web: parte de URLs iniciais, baixa cada página, extrai os links e coloca os novos numa **fronteira de URLs**, a fila do que falta visitar. Ele precisa ser **cortês** (não sobrecarregar nenhum site) e evitar baixar o mesmo conteúdo duas vezes. O **buscador** transforma as páginas num **índice invertido**, que leva cada palavra à lista de documentos que a contêm, dividido em shards consultados em paralelo a cada busca.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Percorrer 1 bilhão de páginas por mês, revisitando com mais frequência as que mudam mais.
+- Respeitar o `robots.txt` (arquivo em que cada site diz o que crawlers podem visitar) e um limite de requisições por site.
+- Responder buscas por palavras com os 10 resultados mais relevantes.
+
+**Não funcionais**
+- 99% das buscas respondem em menos de 300 ms (p99).
+- O crawler tolera falhas de workers sem perder nem repetir em massa o que estava na fila.
+- Páginas duplicadas não são indexadas duas vezes nem aparecem repetidas nos resultados.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Ritmo do crawler | 1 bilhão de páginas ÷ (30 × 86.400 s) | ~385 páginas por segundo |
+| Volume baixado | 1 bilhão × 100 KB | ~100 TB por mês, ~25 TB comprimido |
+| URLs já vistas | ~10 bilhões de URLs conhecidas × ~100 bytes | ~1 TB num conjunto exato, ~12 GB num filtro de Bloom com 1% de falsos positivos |
+| Buscas | 500 milhões por dia ÷ 86.400 | ~5.800 por segundo, ~17.000 no pico (3×) |
+
+O conjunto de URLs vistas mostra por que estruturas probabilísticas aparecem aqui: um **filtro de Bloom** (um vetor de bits que responde "com certeza nunca vista" ou "talvez vista") cabe na memória de uma única máquina. O custo é pular até 1% das URLs novas, que ele confunde com vistas.
+
+## Arquitetura
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Fronteira de URLs prioridade e fila por site, Fetchers robots.txt e cache de DNS, Páginas baixadas, Parser, URL já vista?, não, Conteúdo já visto?, Indexador, Índice invertido em shards, Usuário, Serviço de busca.
+    F[["Fronteira de URLs<br/>prioridade e fila por site"]] --> FE["Fetchers<br/>robots.txt e cache de DNS"]
+    FE --> RAW[("Páginas baixadas")]
+    RAW --> P["Parser"]
+    P --> DU{"URL já vista?"}
+    DU -->|"não"| F
+    P --> DC{"Conteúdo já visto?"}
+    DC -->|"não"| IX["Indexador"]
+    IX --> II[("Índice invertido<br/>em shards")]
+    U(["Usuário"]) --> QS["Serviço de busca"]
+    QS --> II
+```
+
+1. **Fronteira**: escolhe a próxima URL respeitando prioridade e cortesia (uma fila por site, com intervalo mínimo entre requisições).
+2. **Fetchers**: consultam o `robots.txt` do site (em cache), resolvem o DNS (também em cache), baixam a página e a guardam.
+3. **Parser**: extrai texto e links. Cada link é normalizado e testado contra o conjunto de URLs vistas; os novos voltam para a fronteira. O conteúdo da página é testado contra os hashes já vistos, e só o conteúdo novo segue para o indexador.
+4. **Indexador**: quebra o texto em termos e atualiza o índice invertido.
+5. **Busca**: o serviço envia a consulta a todos os shards em paralelo, recebe os melhores resultados de cada um e junta os 10 finais.
+
+## Aprofundamentos
+
+### Fronteira: prioridade e cortesia
+
+A fronteira tem duas camadas. Na primeira, **filas de prioridade** ordenam as URLs por importância e por quanto tempo faz desde a última visita. Na segunda, **uma fila por site**, atendida por um único fetcher por vez, garante um intervalo mínimo (por exemplo 1 segundo) entre requisições ao mesmo domínio. Com milhões de sites, há sempre alguma fila liberada, e o crawler mantém o ritmo sem martelar nenhum servidor.
+
+A fronteira fica em disco, não só em memória. Um fetcher recebe a URL com um prazo de posse; só depois de guardar a página ele confirma, e a URL sai da fila. Se o worker cai, o prazo vence e a URL volta para a fila: no pior caso, uma página é baixada duas vezes.
+
+### Deduplicação
+
+- **URLs**: normalize antes de comparar (minúsculas no domínio, sem `#fragmento`, parâmetros em ordem, sem parâmetros de rastreamento). Depois teste no filtro de Bloom.
+- **Conteúdo idêntico**: o mesmo artigo em URLs diferentes é detectado por um hash do conteúdo.
+- **Conteúdo quase idêntico**: páginas que diferem só no rodapé ou na data têm hashes diferentes. Um **SimHash** (uma assinatura em que textos parecidos geram assinaturas parecidas) detecta essas quase-duplicatas.
+
+### Armadilhas para crawlers
+
+Calendários infinitos (`/agenda?mes=2087-04`), sessões na URL e links gerados dinamicamente criam infinitas URLs que não levam a conteúdo novo. Limite a profundidade por site, o tamanho da URL e o número de páginas por domínio, e reduza a prioridade de sites que só geram páginas novas sem conteúdo novo.
+
+### Índice invertido
+
+```text
+"cache"      → [doc 17 (posições 3, 41), doc 230 (12), doc 981 (5, 8)]
+"consistente"→ [doc 17 (4), doc 502 (19)]
+```
+
+Para buscar "cache consistente", o índice intersecta as duas listas, ordenadas por ID de documento, e usa as posições para favorecer documentos em que as palavras aparecem juntas. A pontuação de relevância combina a frequência do termo no documento com a raridade do termo no conjunto, no estilo do **BM25**, mais sinais como links recebidos e atualidade.
+
+### Shards por documento
+
+O índice é dividido **por documento**: cada shard tem o índice completo de uma fatia dos documentos. Toda busca consulta todos os shards (scatter-gather), mas cada um devolve só os seus 10 melhores, e a junção é pequena. Dividir **por termo** tornaria as buscas com várias palavras dependentes de vários shards e concentraria carga nos termos populares.
+
+<Tradeoffs
+  pros={[
+    'Filas por site garantem cortesia sem reduzir o ritmo total do crawler.',
+    'O filtro de Bloom guarda bilhões de URLs vistas em pouca memória.',
+    'Índice dividido por documento escala adicionando shards e réplicas.',
+  ]}
+  cons={[
+    'O filtro de Bloom faz o crawler pular uma pequena fração de páginas novas.',
+    'Toda busca toca todos os shards, e o shard mais lento define a latência.',
+    'Manter o índice atualizado exige revisitar páginas continuamente.',
+  ]}
+/>
+
+<Pitfall title="Fila única para todos os sites">
+Com uma fila global, os links de um site grande aparecem em sequência e vários fetchers batem no mesmo servidor ao mesmo tempo. O site bloqueia o crawler ou cai. Separe as URLs em filas por domínio e atenda cada fila por um fetcher de cada vez, com intervalo mínimo.
+</Pitfall>
+
+<Pitfall title="Shard lento definindo a latência de toda busca">
+Com centenas de shards, toda busca espera o mais lento deles. Uma pausa de coleta de lixo num único shard aparece no p99 de todas as buscas. Use réplicas de cada shard, requisições de reserva (hedged requests) e um prazo para responder com os resultados que chegaram.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é a fronteira de URLs?', a: 'A estrutura que guarda as URLs ainda não visitadas e decide a próxima, combinando prioridade com cortesia por site.' },
+    { q: 'Por que usar um filtro de Bloom para URLs vistas?', a: 'Porque bilhões de URLs ocupariam terabytes num conjunto exato. O filtro cabe em poucos GB, ao custo de pular uma pequena fração de URLs novas confundidas com vistas.' },
+    { q: 'Dividir o índice por documento ou por termo?', a: 'Por documento: cada shard responde qualquer busca sobre sua fatia e devolve só seus melhores resultados. Por termo, buscas com várias palavras cruzam shards e termos populares viram pontos quentes.' },
+    { q: 'O que acontece se o crawler não normalizar URLs?', a: 'A mesma página aparece com parâmetros em outra ordem ou com rastreamento e é baixada várias vezes, desperdiçando banda e poluindo o índice com duplicatas.' },
+  ]}
+/>
+
+<Related slugs={['data/probabilistic-structures', 'data/sharding', 'reliability/hedged-requests', 'data/databases-indexing']} />
+
+## Para aprofundar
+
+- Sergey Brin e Lawrence Page, *The Anatomy of a Large-Scale Hypertextual Web Search Engine* (WWW, 1998).
+- RFC 9309, [*Robots Exclusion Protocol*](https://www.rfc-editor.org/rfc/rfc9309.html).
+- Moses Charikar, *Similarity Estimation Techniques from Rounding Algorithms* (STOC, 2002), a base do SimHash.

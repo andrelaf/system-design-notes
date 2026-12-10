@@ -1,0 +1,126 @@
+---
+title: Designing a news feed
+description: Case study of a social network feed, with fan-out on write and on read, the celebrity problem, ranking and pagination.
+level: advanced
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The feed shows each user recent posts from the people they follow, in milliseconds. The central decision is **when to build the feed**: at publish time, copying the post ID into every follower's feed (**fan-out on write**), or at read time, fetching posts from everyone the person follows (**fan-out on read**). Real systems use a **hybrid model**: write for most accounts, read for **celebrity accounts**, whose millions of followers would make each post too expensive.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Publish text, images and videos.
+- See a feed of posts from followed accounts, from most relevant or most recent to oldest.
+- Scroll the feed endlessly, loading more posts on demand.
+
+**Non-functional**
+- Feed loads in under 200 ms at p99.
+- A new post reaches followers within ~5 s; it does not need to be instant.
+- The system favors availability: a slightly stale feed beats an error.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Feed reads | 300 million active users × 10 per day ÷ 86,400 | ~35,000 per second, ~105,000 at peak (3×) |
+| Posts | 300 million × 0.5 per day ÷ 86,400 | ~1,700 per second |
+| Fan-out deliveries | 150 million posts × 200 followers on average | 30 billion per day, ~350,000 per second, ~1 million at peak |
+| Feed cache | 300 million × 800 IDs × 8 bytes | ~2 TB, before replicas |
+
+The 350 thousand deliveries per second show the cost of fan-out on write: every post becomes hundreds of writes. Accounts with millions of followers are what tip that balance.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: Architecture
+    accDescr: Elements: Author, Post service, Posts, Post cache, Fan-out queue, Fan-out workers, Social graph who follows whom, Feed cache IDs per user, Reader, Feed service, celebrity posts, Ranking.
+    A(["Author"]) --> PS["Post service"]
+    PS --> PDB[("Posts")]
+    PS --> PC[("Post cache")]
+    PS --> Q[["Fan-out queue"]]
+    Q --> FW["Fan-out workers"]
+    FW --> SG[("Social graph<br/>who follows whom")]
+    FW --> FC[("Feed cache<br/>IDs per user")]
+    L(["Reader"]) --> FS["Feed service"]
+    FS --> FC
+    FS -.->|"celebrity posts"| PC
+    FS --> RK["Ranking"]
+```
+
+1. **Publish**: the service stores the post and puts an event on the fan-out queue. The author gets a confirmation without waiting for distribution.
+2. **Fan-out**: workers query the social graph for the author's followers and insert the post ID into each follower's feed, kept in the cache as a list of the ~800 most recent IDs.
+3. **Read**: the feed service reads the user's list of IDs, merges recent posts from the celebrity accounts they follow, fetches post content (from the post cache) and applies ranking.
+
+## Deep dives
+
+### Fan-out on write, on read, or hybrid
+
+| Model | Write | Read | Problem |
+|---|---|---|---|
+| **On write (push)** | Expensive: one insert per follower | Cheap: the feed is ready | Accounts with millions of followers cause millions of writes per post |
+| **On read (pull)** | Cheap: stores only the post | Expensive: merges and sorts posts from hundreds of accounts | High latency and repeated work every time the feed opens |
+| **Hybrid** | Push for regular accounts | Pull only from followed celebrities | Needs a threshold (for example 100 thousand followers) and a merge at read time |
+
+In the hybrid model, a user who follows 200 accounts, 5 of them celebrities, reads a ready feed and makes only 5 extra lookups. The celebrity publishes once, with no fan-out.
+
+### What to store in the feed
+
+The feed cache stores **only IDs**, not content. That keeps each feed small, and editing or deleting a post changes a single record. Content comes from a second cache of posts, fetched in batches: a single `MGET` returns the content of the 20 posts on the page in one round trip. Images and videos are served by the CDN.
+
+### Inactive users
+
+Fanning out to people who have not opened the app in months wastes writes and memory. A common rule: push only to users active in the last 30 days. When an inactive user returns, their feed is built by pull on the first visit and then rejoins the normal flow.
+
+### Ranking
+
+Chronological order is simple and predictable. Relevance ranking scores the candidates (the ~800 IDs in the feed) with signals such as affinity with the author, content type, post age and early engagement. Ranking runs at read time over a small candidate set, never over every post.
+
+### Pagination
+
+Page-number pagination (`?page=3`) breaks when new posts arrive: the reader sees repeats or skips items. The feed uses a **cursor**, the ID or timestamp of the last post shown, and asks for "the next 20 after this one". In a ranked feed the order is not chronological: the service keeps the ranked list for the session and the cursor becomes the position in that list.
+
+<Tradeoffs
+  pros={[
+    'Pre-built feeds make reads, the most frequent operation, cheap and fast.',
+    'The hybrid model avoids the write storms of celebrity accounts.',
+    'Storing only IDs in the feed eases edits, deletions and memory use.',
+  ]}
+  cons={[
+    'Fan-out on write multiplies each post into hundreds of inserts.',
+    'The hybrid read path merges two sources and is more complex.',
+    'Followers see a new post a few seconds late.',
+  ]}
+/>
+
+<Pitfall title="Synchronous fan-out on publish">
+If the publish API only answers after writing to every follower's feed, an author with 80 thousand followers, still below the celebrity threshold, waits tens of seconds. Put the event on a queue and answer right away; the workers distribute at their own pace.
+</Pitfall>
+
+<Pitfall title="Deleting a post without removing it from feeds">
+With fan-out, the ID of a deleted post stays in millions of feeds. If the feed service does not check the content, the post keeps showing up. At read time, drop IDs whose post no longer exists or is marked as removed, and clean the feeds gradually.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is fan-out on write?', a: 'Copying the ID of a new post into every follower\'s feed at publish time, so reads find the feed already built.' },
+    { q: 'Why are celebrity accounts left out of fan-out on write?', a: 'Each of their posts would cause millions of writes. Their posts are fetched at read time and merged into each follower\'s ready-made feed.' },
+    { q: 'Page-number or cursor pagination?', a: 'Cursor. With numbered pages, new posts shift items and the reader sees repeats or skips posts; a cursor continues from the last item shown.' },
+    { q: 'What happens if fan-out goes to every user, including inactive ones?', a: 'The system spends writes and memory on feeds nobody will read. The usual approach is to push only to active users and build the others by pull when they return.' },
+  ]}
+/>
+
+<Related slugs={['case-studies/notification-system', 'data/caching', 'communication/messaging', 'architecture/cdn-edge']} />
+
+## Further reading
+
+- Adam Silberstein et al., *Feeding Frenzy: Selectively Materializing Users' Event Feeds* (SIGMOD, 2010).
+- Redis documentation, [*Lists*](https://redis.io/docs/latest/develop/data-types/lists/) and [*Sorted sets*](https://redis.io/docs/latest/develop/data-types/sorted-sets/), structures used to store feeds.

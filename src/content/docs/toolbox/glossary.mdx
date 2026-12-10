@@ -128,5 +128,14 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Server-Sent Events (SSE)', def: 'Resposta HTTP que fica aberta e entrega eventos do servidor para o cliente em um único sentido.', see: 'communication/real-time-push' },
     { term: 'Replicação de máquina de estados', def: 'Nós que concordam sobre a ordem de um log de comandos e o aplicam na mesma ordem, chegando ao mesmo estado.', see: 'distributed-patterns/consensus-quorum' },
     { term: 'Região de origem', def: 'Única região que aceita as escritas de um usuário ou tenant num sistema multi-região; as outras guardam réplicas.', see: 'reliability/multi-region' },
+    { term: 'Base62', def: 'Representar números com 62 símbolos (a-z, A-Z, 0-9); sete caracteres cobrem cerca de 3,5 trilhões de valores.', see: 'case-studies/url-shortener' },
+    { term: 'Permutação reversível', def: 'Função com chave que leva cada número de uma faixa a outro número único da mesma faixa, usada para tornar IDs não sequenciais.', see: 'case-studies/url-shortener' },
+    { term: 'Cursor de paginação', def: 'Marcador do último item exibido, usado para pedir os itens seguintes sem repetir nem pular quando chegam itens novos.', see: 'case-studies/news-feed' },
+    { term: 'Deduplicação por conteúdo', def: 'Identificar blocos pelo hash do conteúdo e guardar cada bloco uma vez só, mesmo que apareça em muitos arquivos.', see: 'case-studies/file-storage' },
+    { term: 'URL pré-assinada', def: 'Link temporário, assinado pelo servidor, que permite enviar ou baixar um objeto direto do armazenamento.', see: 'case-studies/file-storage' },
+    { term: 'Streaming adaptativo', def: 'Entrega de vídeo em segmentos curtos, com o player escolhendo a qualidade de cada segmento conforme a rede.', see: 'case-studies/video-streaming' },
+    { term: 'Índice invertido', def: 'Estrutura que leva cada termo à lista de documentos (e posições) em que ele aparece; base dos buscadores.', see: 'case-studies/web-crawler-search' },
+    { term: 'Fronteira de URLs', def: 'Fila de URLs ainda não visitadas por um crawler, organizada por prioridade e com uma fila por site para cortesia.', see: 'case-studies/web-crawler-search' },
+    { term: 'Índice geográfico', def: 'Divisão do mapa em células (geohash ou H3) que guarda quem está em cada uma, para achar rapidamente o que está perto.', see: 'case-studies/ride-hailing' },
   ]}
 />

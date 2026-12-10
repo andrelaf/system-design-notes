@@ -156,6 +156,8 @@ da lista (antes de `  ]}\n/>`):
 
 Rode na raiz do repositório:
 
+0. **Revisão editorial**: passe os arquivos novos ou alterados (PT e EN) ao agente `editor`
+   (`.claude/agents/editor.md`). Corrija tudo que for Grave ou Médio e reavalie os Leves.
 1. `python -I scripts/check-notes.py` → 0 erros (avisos se justificam ou se corrigem).
 2. `python -I scripts/check-overlap.py _private/reference.txt` → 0% em todas as notas novas.
 3. `npm run build` → sem erros nem avisos.

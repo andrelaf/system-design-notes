@@ -1,0 +1,126 @@
+---
+title: Projetando um feed de notícias
+description: Estudo de caso do feed de uma rede social, com fan-out na escrita e na leitura, o caso das contas famosas, ranking e paginação.
+level: advanced
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O feed mostra a cada usuário as publicações recentes das pessoas que ele segue, em milissegundos. A decisão central é **quando montar o feed**: no momento da publicação, copiando o ID do post para o feed de cada seguidor (**fan-out na escrita**), ou no momento da leitura, buscando os posts de quem a pessoa segue (**fan-out na leitura**). Sistemas reais usam um **modelo híbrido**: escrita para a maioria das contas, leitura para as **contas famosas**, cujos milhões de seguidores tornariam cada publicação cara demais.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Publicar texto, imagens e vídeos.
+- Ver o feed com posts de quem se segue, do mais relevante ou mais recente para o mais antigo.
+- Rolar o feed indefinidamente, carregando mais posts sob demanda.
+
+**Não funcionais**
+- Feed carregado em menos de 200 ms no p99.
+- Um post novo chega aos seguidores em até ~5 s; não precisa ser instantâneo.
+- O sistema prioriza disponibilidade: um feed levemente desatualizado é melhor que um erro.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Leituras de feed | 300 milhões de usuários ativos × 10 por dia ÷ 86.400 | ~35.000 por segundo, ~105.000 no pico (3×) |
+| Posts | 300 milhões × 0,5 por dia ÷ 86.400 | ~1.700 por segundo |
+| Entregas no fan-out | 150 milhões de posts × 200 seguidores em média | 30 bilhões por dia, ~350.000 por segundo, ~1 milhão no pico |
+| Cache de feeds | 300 milhões × 800 IDs × 8 bytes | ~2 TB, antes de réplicas |
+
+As 350 mil entregas por segundo mostram o custo do fan-out na escrita: cada post vira centenas de escritas. As contas com milhões de seguidores são as que desequilibram essa conta.
+
+## Arquitetura
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Autor, Serviço de posts, Posts, Cache de posts, Fila de fan-out, Workers de fan-out, Grafo social quem segue quem, Cache de feeds IDs por usuário, Leitor, Serviço de feed, posts de contas famosas, Ranking.
+    A(["Autor"]) --> PS["Serviço de posts"]
+    PS --> PDB[("Posts")]
+    PS --> PC[("Cache de posts")]
+    PS --> Q[["Fila de fan-out"]]
+    Q --> FW["Workers de fan-out"]
+    FW --> SG[("Grafo social<br/>quem segue quem")]
+    FW --> FC[("Cache de feeds<br/>IDs por usuário")]
+    L(["Leitor"]) --> FS["Serviço de feed"]
+    FS --> FC
+    FS -.->|"posts de contas famosas"| PC
+    FS --> RK["Ranking"]
+```
+
+1. **Publicação**: o serviço grava o post e publica um evento na fila de fan-out. O autor recebe a confirmação sem esperar a distribuição.
+2. **Fan-out**: os workers consultam o grafo social para obter os seguidores do autor e inserem o ID do post no feed de cada um, guardado no cache como uma lista com os ~800 IDs mais recentes.
+3. **Leitura**: o serviço de feed lê a lista de IDs do usuário, junta os posts recentes das contas famosas que ele segue, busca o conteúdo dos posts (do cache de posts) e aplica o ranking.
+
+## Aprofundamentos
+
+### Fan-out na escrita, na leitura ou híbrido
+
+| Modelo | Escrita | Leitura | Problema |
+|---|---|---|---|
+| **Na escrita (push)** | Cara: uma inserção por seguidor | Barata: o feed já está pronto | Contas com milhões de seguidores geram milhões de escritas por post |
+| **Na leitura (pull)** | Barata: grava só o post | Cara: junta e ordena posts de centenas de contas | Latência alta e carga repetida a cada abertura do feed |
+| **Híbrido** | Push para contas comuns | Pull só das contas famosas seguidas | Precisa de um limite (por exemplo, 100 mil seguidores) e de uma junção na leitura |
+
+No modelo híbrido, um usuário que segue 200 contas, das quais 5 famosas, lê seu feed pronto e faz só 5 buscas extras. A conta famosa publica uma vez, sem fan-out.
+
+### O que guardar no feed
+
+O cache de feeds guarda **só IDs**, não o conteúdo. Isso mantém cada feed pequeno, e editar ou apagar um post exige mudar um único registro. O conteúdo vem de um segundo cache de posts, consultado em lote: um único `MGET` traz o conteúdo dos 20 posts da página numa ida ao cache. Imagens e vídeos são servidos pela CDN.
+
+### Usuários inativos
+
+Fazer fan-out para quem não abre o app há meses gasta escrita e memória à toa. Uma regra comum: só fazer push para usuários ativos nos últimos 30 dias. Quando um inativo volta, o feed dele é montado por pull na primeira abertura e depois volta ao fluxo normal.
+
+### Ranking
+
+A ordem cronológica é simples e previsível. O ranking por relevância pontua os candidatos (os ~800 IDs do feed) com sinais como afinidade com o autor, tipo de conteúdo, idade do post e engajamento inicial. O ranking roda na leitura sobre um conjunto pequeno de candidatos, nunca sobre todos os posts.
+
+### Paginação
+
+Paginação por número de página (`?page=3`) quebra quando chegam posts novos: o leitor vê itens repetidos ou pula itens. O feed usa um **cursor**, o ID ou o instante do último post exibido, e pede "os próximos 20 depois deste". No feed ranqueado, a ordem não é cronológica: o serviço guarda a lista ranqueada da sessão e o cursor passa a ser a posição nessa lista.
+
+<Tradeoffs
+  pros={[
+    'Feeds pré-montados tornam a leitura, a operação mais frequente, barata e rápida.',
+    'O modelo híbrido evita as tempestades de escrita das contas famosas.',
+    'Guardar só IDs no feed facilita edições, remoções e o uso de memória.',
+  ]}
+  cons={[
+    'O fan-out na escrita multiplica cada post por centenas de inserções.',
+    'O caminho de leitura híbrido junta duas fontes e é mais complexo.',
+    'Os seguidores veem um post novo com alguns segundos de atraso.',
+  ]}
+/>
+
+<Pitfall title="Fan-out síncrono na publicação">
+Se a API de publicação só responde depois de escrever nos feeds de todos os seguidores, um autor com 80 mil seguidores, ainda abaixo do limite de conta famosa, espera dezenas de segundos. Publique o evento numa fila e responda imediatamente; os workers distribuem no próprio ritmo.
+</Pitfall>
+
+<Pitfall title="Apagar um post sem tirar dos feeds">
+Com o fan-out, o ID do post apagado continua em milhões de feeds. Se o serviço de feed não confere o conteúdo, o post continua aparecendo. Na leitura, descarte IDs cujo post não existe mais ou está marcado como removido, e limpe os feeds aos poucos.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é fan-out na escrita?', a: 'Copiar o ID de um post novo para o feed de cada seguidor no momento da publicação, de modo que a leitura encontre o feed já montado.' },
+    { q: 'Por que contas famosas ficam fora do fan-out na escrita?', a: 'Porque cada post delas geraria milhões de escritas. Seus posts são buscados na leitura e juntados ao feed pronto de cada seguidor.' },
+    { q: 'Paginação por página ou por cursor?', a: 'Por cursor. Com páginas numeradas, posts novos deslocam os itens e o leitor vê repetições ou pula posts; o cursor continua do último item exibido.' },
+    { q: 'O que acontece se o fan-out for feito para todos os usuários, inclusive os inativos?', a: 'O sistema gasta escritas e memória com feeds que ninguém vai ler. O comum é fazer push só para usuários ativos e montar o feed dos outros por pull quando voltarem.' },
+  ]}
+/>
+
+<Related slugs={['case-studies/notification-system', 'data/caching', 'communication/messaging', 'architecture/cdn-edge']} />
+
+## Para aprofundar
+
+- Adam Silberstein et al., *Feeding Frenzy: Selectively Materializing Users' Event Feeds* (SIGMOD, 2010).
+- Documentação do Redis, [*Lists*](https://redis.io/docs/latest/develop/data-types/lists/) e [*Sorted sets*](https://redis.io/docs/latest/develop/data-types/sorted-sets/), estruturas usadas para guardar feeds.

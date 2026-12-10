@@ -1,0 +1,134 @@
+---
+title: Designing a ride-hailing app
+description: Case study of a ride-hailing app, with real-time location, a geospatial index, rider and driver matching, surge pricing and the trip lifecycle.
+level: advanced
+sidebar:
+  order: 10
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A ride-hailing app pairs riders with nearby drivers in seconds. Its core is an **in-memory geospatial index**: drivers send their position every few seconds, and the map is split into **cells** to find who is close quickly. **Matching** offers the trip to one driver at a time, with a deadline, and reserves the driver with a **conditional update** so they never get two trips. The trip follows a **state machine**, and the system is partitioned **by city**.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- A rider requests a trip and sees an estimated price and arrival time.
+- The system finds a nearby driver, who accepts or declines.
+- Both follow each other's position in real time until the trip ends, when payment is charged.
+
+**Non-functional**
+- The first offer reaches a driver within 2 seconds, and most requests have a confirmed driver within 30 seconds.
+- A driver is never assigned to two trips at the same time.
+- A failure in one city or region does not affect the others.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Trips | 20 million per day ÷ 86,400 | ~230 per second, ~700 at peak (3×) |
+| Location updates | 1 million online drivers × 1 every 4 s | ~250,000 per second |
+| Current state in memory | 1 million × ~100 bytes | ~100 MB, fits on one machine |
+| Location history | 250,000 × 100 bytes × 86,400 | ~2 TB per day (upper bound, with 1 million online all day) |
+
+The math shows where the load is: not trips, but **positions**. The current state is small and lives in memory; history goes to a log and to analytics, never to the transactional database.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: Architecture
+    accDescr: Elements: Driver, position every 4 s, Location service, Geospatial index in memory, by cell, Rider, Trip service, Surge pricing, Matching, Trips and driver status, trip end, Payments, offer with deadline, live positions.
+    DR(["Driver"]) -->|"position every 4 s"| LS["Location service"]
+    LS --> GI[("Geospatial index<br/>in memory, by cell")]
+    RI(["Rider"]) --> RS["Trip service"]
+    RS --> PR["Surge pricing"]
+    RS --> MS["Matching"]
+    RS --> TDB[("Trips and<br/>driver status")]
+    RS -.->|"trip end"| PAY["Payments"]
+    MS --> GI
+    MS -.->|"offer with deadline"| DR
+    RI <-.->|"live positions"| LS
+```
+
+1. **Position**: the driver app keeps a connection open and sends its position every 4 seconds. The location service moves the driver into the right cell of the index. The driver status (`free`, `offered`, `on_trip`) lives in the transactional database and changes a few times per trip; only the position goes to the in-memory index.
+2. **Request**: the trip service prices the trip with the multiplier of the rider's cell and creates the trip in state `requested`.
+3. **Matching**: it looks for free drivers in the rider's cell and its neighbors and sorts them by estimated arrival time. Before sending the offer, it reserves the first one with a conditional update (`free` → `offered`), so no other request can pick that driver during the 15-second deadline.
+4. **Accept**: if the driver accepts, they move to `on_trip` and the trip moves to `driver_assigned`. If they decline or the deadline passes, they go back to `free` and matching reserves the next candidate.
+5. **Tracking**: during the trip, the location service relays the driver position to the rider app, and the rider position to the driver, over their open connections.
+6. **End**: on completion, the trip service asks the payment system to charge.
+
+## Deep dives
+
+### Geospatial index
+
+A relational database with a spatial index can answer "drivers within 2 km", but it cannot rewrite that index 250 thousand times per second. The map is split into **cells**, using **geohash** (rectangles encoded as text prefixes) or **H3** (near-uniform hexagons whose six neighbors all sit at the same distance from the center). Each cell holds the set of drivers inside it.
+
+- **Updating** means moving a driver from one cell to another, an in-memory operation.
+- **Searching** means reading the rider's cell and the ring of neighbors, and only then computing distances for a few dozen candidates.
+- **Partitioning** by city spreads the 250 thousand updates per second across machines and isolates failures.
+
+### Distance is not arrival time
+
+The closest driver in a straight line may be across a river. Matching sorts by **estimated time of arrival**, computed over the road graph with current traffic, for the few candidates the index returned.
+
+### One offer at a time and atomic reservation
+
+Offering the trip to several drivers at once speeds up matching but creates contention: two accept and one is left frustrated. The common design offers to one driver at a time, with a short deadline. Even so, two different riders can pick the same free driver at the same instant. That is why the reservation is a **conditional update**:
+
+```sql
+UPDATE drivers SET status = 'offered', tripId = 981
+WHERE driverId = 42 AND status = 'free';
+-- 0 rows affected: another request reserved first, try the next driver
+```
+
+Only one request can change the status from `free` to `offered`. The others get zero affected rows and move on to the next candidate.
+
+### Trip state machine
+
+`requested → driver_assigned → driver_arrived → in_progress → completed`, with `cancelled` possible until the ride starts. Each transition is validated on the server and stored with a timestamp, which settles disputes ("did the driver arrive before the cancellation?") and drives cancellation fees.
+
+### Surge pricing
+
+For each cell, the system compares recent requests with free drivers every minute. When demand far exceeds supply, a **multiplier** raises the price and attracts drivers from neighboring cells. The rider sees the price before confirming, and the amount is stored on the trip.
+
+<Tradeoffs
+  pros={[
+    'An in-memory index by cell handles hundreds of thousands of updates per second.',
+    'A conditional update prevents assigning the same driver to two trips.',
+    'Partitioning by city spreads the update load across machines and isolates failures.',
+  ]}
+  cons={[
+    'Offering to one driver at a time lengthens matching when many decline.',
+    'After a failure, the in-memory index stays empty until the next positions arrive, about 4 seconds without matching in that city.',
+    'Computing arrival time over the road graph is expensive and needs its own service.',
+  ]}
+/>
+
+<Pitfall title="Writing every position to the transactional database">
+At 250 thousand updates per second, writing each position to a drivers table saturates the database, and trips, which matter, start waiting. Keep only the current position in memory and send history to an event log for analytics and route reconstruction.
+</Pitfall>
+
+<Pitfall title="A driver assigned to two trips">
+Reading the driver status and writing the trip in two separate steps leaves a window where two requests both see "free". Make the reservation a single conditional update and treat zero affected rows as "already taken".
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a cell-based geospatial index?', a: 'A division of the map into cells (geohash or H3 hexagons), each holding the set of drivers inside it. Searching near a point means reading that cell and its neighbors.' },
+    { q: 'Why keep the current position in memory instead of the database?', a: 'It is hundreds of thousands of updates per second of small, short-lived data. The transactional database stays free for trips, and history goes to a log.' },
+    { q: 'Offer to one driver at a time or to several?', a: 'One at a time avoids contention and frustration, at the cost of more time when drivers decline. Several at once speeds up matching but requires settling who accepted first.' },
+    { q: 'What happens if two requests try to reserve the same driver?', a: 'With the conditional update, only the first changes the status from free to offered. The second sees zero affected rows and offers the trip to the next candidate.' },
+  ]}
+/>
+
+<Related slugs={['communication/real-time-push', 'case-studies/payment-system', 'data/isolation-levels', 'reliability/cell-based-architecture']} />
+
+## Further reading
+
+- H3 documentation, [*Introduction*](https://h3geo.org/docs/), the hexagonal geospatial indexing system.
+- Gustavo Niemeyer, *Geohash* (2008), original description of the encoding.

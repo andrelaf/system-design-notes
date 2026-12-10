@@ -1,0 +1,134 @@
+---
+title: Projetando um app de corridas
+description: Estudo de caso de um app de transporte, com localização em tempo real, índice geográfico, pareamento, preço dinâmico e o ciclo de vida da corrida.
+level: advanced
+sidebar:
+  order: 10
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um app de corridas junta passageiros e motoristas próximos em segundos. O coração é um **índice geográfico em memória**: os motoristas enviam a posição a cada poucos segundos, e o mapa é dividido em **células** para achar rápido quem está perto. O **pareamento** oferece a corrida a um motorista por vez, com prazo, e reserva o motorista com uma **atualização condicional** para que ele nunca receba duas corridas. A corrida segue uma **máquina de estados**, e o sistema é particionado **por cidade**.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Passageiro pede uma corrida e vê preço estimado e tempo de chegada.
+- O sistema encontra um motorista próximo, que aceita ou recusa.
+- Os dois acompanham a posição um do outro em tempo real até o fim da corrida, quando o pagamento é cobrado.
+
+**Não funcionais**
+- A primeira oferta chega a um motorista em até 2 segundos, e a maioria dos pedidos tem motorista confirmado em até 30 segundos.
+- Um motorista nunca é atribuído a duas corridas ao mesmo tempo.
+- A falha de uma cidade ou região não afeta as outras.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Corridas | 20 milhões por dia ÷ 86.400 | ~230 por segundo, ~700 no pico (3×) |
+| Atualizações de posição | 1 milhão de motoristas online × 1 a cada 4 s | ~250.000 por segundo |
+| Estado atual em memória | 1 milhão × ~100 bytes | ~100 MB, cabe numa máquina |
+| Histórico de posições | 250.000 × 100 bytes × 86.400 | ~2 TB por dia (teto, com 1 milhão online o dia todo) |
+
+A conta mostra onde está a carga: não são as corridas, são as **posições**. O estado atual é pequeno e fica em memória; o histórico vai para um log e para análise, nunca para o banco transacional.
+
+## Arquitetura
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Motorista, posição a cada 4 s, Serviço de localização, Índice geográfico em memória, por célula, Passageiro, Serviço de corridas, Preço dinâmico, Pareamento, Corridas e status dos motoristas, fim da corrida, Pagamentos, oferta com prazo, posições em tempo real.
+    DR(["Motorista"]) -->|"posição a cada 4 s"| LS["Serviço de localização"]
+    LS --> GI[("Índice geográfico<br/>em memória, por célula")]
+    RI(["Passageiro"]) --> RS["Serviço de corridas"]
+    RS --> PR["Preço dinâmico"]
+    RS --> MS["Pareamento"]
+    RS --> TDB[("Corridas e status<br/>dos motoristas")]
+    RS -.->|"fim da corrida"| PAY["Pagamentos"]
+    MS --> GI
+    MS -.->|"oferta com prazo"| DR
+    RI <-.->|"posições em tempo real"| LS
+```
+
+1. **Posição**: o app do motorista mantém uma conexão aberta e envia a posição a cada 4 segundos. O serviço de localização move o motorista para a célula certa do índice. O status do motorista (`livre`, `ofertado`, `em_corrida`) fica no banco transacional e muda poucas vezes por corrida; só a posição vai para o índice em memória.
+2. **Pedido**: o serviço de corridas calcula o preço com o multiplicador da célula do passageiro e cria a corrida no estado `solicitada`.
+3. **Pareamento**: busca motoristas livres na célula do passageiro e nas vizinhas e ordena pelo tempo estimado de chegada. Antes de enviar a oferta, reserva o primeiro com uma atualização condicional (`livre` → `ofertado`), para que nenhum outro pedido o escolha durante o prazo de 15 segundos.
+4. **Aceite**: se o motorista aceita, ele passa a `em_corrida` e a corrida passa a `motorista_atribuido`. Se recusa ou o prazo vence, ele volta a `livre` e o pareamento reserva o próximo candidato.
+5. **Acompanhamento**: durante a corrida, o serviço de localização repassa a posição do motorista ao app do passageiro, e a do passageiro ao motorista, pelas conexões abertas.
+6. **Fim**: ao concluir, o serviço de corridas pede a cobrança ao sistema de pagamentos.
+
+## Aprofundamentos
+
+### Índice geográfico
+
+Um banco relacional com índice espacial até responde "motoristas num raio de 2 km", mas não aguenta reescrever esse índice 250 mil vezes por segundo. O mapa é dividido em **células**, com **geohash** (retângulos codificados por prefixos de texto) ou **H3** (hexágonos de tamanho quase uniforme, cujos seis vizinhos ficam à mesma distância do centro). Cada célula guarda o conjunto de motoristas dentro dela.
+
+- **Atualizar** é mover o motorista de uma célula para outra, uma operação em memória.
+- **Buscar** é ler a célula do passageiro e o anel de vizinhas, e só então calcular distâncias para poucas dezenas de candidatos.
+- **Particionar** por cidade divide as 250 mil atualizações por segundo entre máquinas e isola falhas.
+
+### Distância não é tempo de chegada
+
+O motorista mais próximo em linha reta pode estar do outro lado de um rio. O pareamento ordena pelo **tempo estimado de chegada**, calculado sobre o grafo de ruas com o trânsito atual, para os poucos candidatos que o índice devolveu.
+
+### Uma oferta por vez e reserva atômica
+
+Oferecer a corrida a vários motoristas ao mesmo tempo acelera o pareamento, mas cria disputa: dois aceitam e um fica frustrado. O desenho comum oferece a um motorista por vez, com prazo curto. Mesmo assim, dois passageiros diferentes podem escolher o mesmo motorista livre no mesmo instante. Por isso a reserva é uma **atualização condicional**:
+
+```sql
+UPDATE motoristas SET status = 'ofertado', corridaId = 981
+WHERE motoristaId = 42 AND status = 'livre';
+-- 0 linhas afetadas: outro pedido reservou antes, tente o próximo motorista
+```
+
+Só um pedido consegue mudar o status de `livre` para `ofertado`. Os demais recebem zero linhas afetadas e seguem para o próximo candidato.
+
+### Máquina de estados da corrida
+
+`solicitada → motorista_atribuido → motorista_chegou → em_andamento → concluida`, com `cancelada` possível até o início da viagem. Cada transição é validada no servidor e gravada com o horário, o que resolve disputas ("o motorista chegou antes do cancelamento?") e alimenta a cobrança de taxas de cancelamento.
+
+### Preço dinâmico
+
+Para cada célula, o sistema compara pedidos recentes com motoristas livres a cada minuto. Quando a demanda passa muito da oferta, um **multiplicador** aumenta o preço e atrai motoristas de células vizinhas. O passageiro vê o preço antes de confirmar, e o valor fica gravado na corrida.
+
+<Tradeoffs
+  pros={[
+    'Índice em memória por célula aguenta centenas de milhares de atualizações por segundo.',
+    'Atualização condicional impede atribuir o mesmo motorista a duas corridas.',
+    'Particionar por cidade divide a carga de atualizações entre máquinas e isola falhas.',
+  ]}
+  cons={[
+    'Oferecer a um motorista por vez aumenta o tempo de pareamento quando muitos recusam.',
+    'Após uma falha, o índice em memória fica vazio até as próximas posições chegarem, cerca de 4 segundos sem pareamento naquela cidade.',
+    'Calcular tempo de chegada sobre o grafo de ruas é caro e exige um serviço próprio.',
+  ]}
+/>
+
+<Pitfall title="Gravar cada posição no banco transacional">
+Com 250 mil atualizações por segundo, gravar cada posição numa tabela de motoristas satura o banco, e as corridas, que importam, passam a esperar. Mantenha só a posição atual em memória e mande o histórico para um log de eventos para análise e reconstrução de trajetos.
+</Pitfall>
+
+<Pitfall title="Motorista atribuído a duas corridas">
+Ler o status do motorista e gravar a corrida em duas etapas separadas deixa uma janela em que dois pedidos veem "livre" ao mesmo tempo. Faça a reserva numa única atualização condicional e trate zero linhas afetadas como "já ocupado".
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um índice geográfico por células?', a: 'Uma divisão do mapa em células (geohash ou hexágonos H3), cada uma com o conjunto de motoristas dentro dela. Buscar perto de um ponto é ler a célula e as vizinhas.' },
+    { q: 'Por que a posição atual fica em memória e não no banco?', a: 'Porque são centenas de milhares de atualizações por segundo de um dado pequeno e efêmero. O banco transacional fica livre para as corridas, e o histórico vai para um log.' },
+    { q: 'Oferecer a um motorista por vez ou a vários?', a: 'A um por vez evita disputa e frustração, ao custo de mais tempo se houver recusas. A vários acelera o pareamento, mas exige resolver quem aceitou primeiro.' },
+    { q: 'O que acontece se dois pedidos tentarem reservar o mesmo motorista?', a: 'Com a atualização condicional, só o primeiro muda o status de livre para ofertado. O segundo vê zero linhas afetadas e oferece a corrida ao próximo candidato.' },
+  ]}
+/>
+
+<Related slugs={['communication/real-time-push', 'case-studies/payment-system', 'data/isolation-levels', 'reliability/cell-based-architecture']} />
+
+## Para aprofundar
+
+- Documentação do H3, [*Introduction*](https://h3geo.org/docs/), o sistema de índice geográfico hexagonal.
+- Gustavo Niemeyer, *Geohash* (2008), descrição original da codificação.
