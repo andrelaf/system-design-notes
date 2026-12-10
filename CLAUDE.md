@@ -10,6 +10,8 @@ GitHub Pages a cada push em `main`.
 - Verificadores: `python -I scripts/check-notes.py` (padrão das notas) e
   `python -I scripts/check-overlap.py _private/reference.txt` (originalidade).
 - Componentes MDX em `src/components/` (exportados por `index.ts`); textos de interface em `i18n.ts`.
-- Trilhas em `TRACKS` no `astro.config.mjs` e em `src/components/TrackGrid.astro`.
+- Trilhas em `TRACKS` no `astro.config.mjs` (barra lateral) e em `src/components/tracks.ts` (home e capas).
 - Design: um acento terracota sobre neutros de ardósia, fontes Geist e Geist Mono, tokens em
-  `src/styles/theme.css`. A página `/design-system/` mostra os componentes ao vivo.
+  `src/styles/theme.css`. Títulos em Outfit 800 com linguagem de capa de livro técnico: faixa de
+  tinta, rótulo da trilha e linha coral (`Hero.astro`, `PageTitle.astro`, `CoverArt.astro`).
+  A página `/design-system/` mostra os componentes ao vivo.

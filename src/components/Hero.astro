@@ -1,0 +1,42 @@
+---
+/**
+ * Home hero as a book cover: dark ink band with a heavy two-tone title,
+ * a coral rule, and a clay-relief illustration underneath.
+ * Overrides Starlight's Hero; reads title, tagline and actions from frontmatter.
+ */
+import { Icon } from '@astrojs/starlight/components';
+import CoverArt from './CoverArt.astro';
+import { t } from './i18n';
+
+const route = Astro.locals.starlightRoute;
+const s = t(route.lang);
+const { data } = route.entry;
+const { title = data.title, tagline, actions = [] } = data.hero || {};
+
+// The last word of the title takes the accent, like the second line of a cover title.
+const words = title.trim().split(/\s+/);
+const lead = words.slice(0, -1).join(' ');
+const last = words.at(-1);
+---
+<section class="sdn-cover not-content">
+	<div class="sdn-cover-top">
+		<p class="sdn-cover-kicker">{s.coverKicker}</p>
+		<h1 id="_top" data-page-title class="sdn-cover-title">
+			{lead && <span>{lead} </span>}<span class="sdn-cover-accent">{last}</span>
+		</h1>
+		{tagline && <p class="sdn-cover-tagline" set:html={tagline} />}
+		{actions.length > 0 && (
+			<div class="sdn-cover-actions">
+				{actions.map(({ link, text, variant, icon }) => (
+					<a href={link} class:list={['sdn-cover-btn', { 'sdn-cover-btn--minimal': variant === 'minimal' }]}>
+						{text}
+						{icon?.name && <Icon name={icon.name as 'right-arrow'} size="1.1em" />}
+					</a>
+				))}
+			</div>
+		)}
+	</div>
+	<div class="sdn-cover-art">
+		<CoverArt />
+	</div>
+</section>

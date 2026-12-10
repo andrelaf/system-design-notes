@@ -148,7 +148,7 @@ da lista (antes de `  ]}\n/>`):
 
 1. Adicione `{ dir, pt, en }` em `TRACKS` (`astro.config.mjs`) na posição desejada. Trilhas vazias
    ficam ocultas automaticamente.
-2. Adicione a entrada com título e frase curta em PT e EN em `src/components/TrackGrid.astro`.
+2. Adicione a entrada com título e frase curta em PT e EN em `src/components/tracks.ts` (alimenta a grade da home e o rótulo da capa de cada nota).
 3. A home atualiza os números sozinha. Se a trilha merece um caminho de estudo, edite `StudyPaths.astro`.
 4. Atualize a memória `content-roadmap.md`.
 

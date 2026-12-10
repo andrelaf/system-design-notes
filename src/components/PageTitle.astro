@@ -1,16 +1,24 @@
 ---
 import Default from '@astrojs/starlight/components/PageTitle.astro';
 import { t, readingMinutes } from './i18n';
+import { trackOf } from './tracks';
 const route = Astro.locals.starlightRoute;
 const level = (route.entry.data as { level?: 'fundamental' | 'intermediate' | 'advanced' }).level;
 const s = t(route.lang);
+const en = route.lang?.startsWith('en');
 // Reading time only on notes (pages with a level), not on home or utility pages.
 const minutes = level ? readingMinutes(route.entry.body) : undefined;
+// The note's track names the cover, like a series name above a book title.
+const track = trackOf(route.entry.id);
+const kicker = track ? (en ? track.en : track.pt)[0] : undefined;
 ---
-<Default />
-{level && (
-	<p class="sdn-meta">
-		<span class={`sdn-level sdn-level--${level}`}>{s.level[level]}</span>
-		<span class="sdn-readtime">{s.readTime(minutes!)}</span>
-	</p>
-)}
+<div class="sdn-notecover">
+	{kicker && <p class="sdn-cover-kicker">{kicker}</p>}
+	<Default />
+	{level && (
+		<p class="sdn-meta">
+			<span class={`sdn-level sdn-level--${level}`}>{s.level[level]}</span>
+			<span class="sdn-readtime">{s.readTime(minutes!)}</span>
+		</p>
+	)}
+</div>

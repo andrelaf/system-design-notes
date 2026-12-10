@@ -25,6 +25,14 @@
 	--sl-content-width: 48rem;
 	--sl-text-h1: 2.25rem;
 
+	/* Book-cover palette: the same in light and dark, like a printed cover */
+	--sdn-font-display: 'Outfit Variable', 'Geist Variable', system-ui, sans-serif;
+	--sdn-ink: #1b1c28;
+	--sdn-paper: #f2eee6;
+	--sdn-paper-dim: #c9c3b7;
+	--sdn-sand: #d6c29c;
+	--sdn-coral: #f0643c;
+
 	--sdn-radius: 10px;
 	--sdn-radius-sm: 6px;
 	--sdn-surface: #1a222b;
@@ -62,6 +70,11 @@
 	letter-spacing: -0.015em;
 }
 .sl-markdown-content h2 {
+	font-family: var(--sdn-font-display);
+	font-weight: 700;
+	letter-spacing: -0.02em;
+}
+.sl-markdown-content h2 {
 	margin-top: 2.75rem;
 }
 h1#_top {
@@ -80,13 +93,6 @@ h1#_top {
 	border-radius: var(--sdn-radius-sm);
 }
 
-/* Splash hero: left aligned, calmer */
-.hero {
-	padding-block: clamp(2rem, 6vw, 4.5rem);
-}
-.hero .tagline {
-	max-width: 38ch;
-}
 
 /* Mermaid diagrams sit on the note surface */
 .sl-markdown-content pre.mermaid,
@@ -169,4 +175,11 @@ h1#_top {
 		transition-duration: 0.01ms !important;
 		animation-duration: 0.01ms !important;
 	}
+}
+
+/* Site name in the header uses the cover's display face */
+.site-title {
+	font-family: var(--sdn-font-display);
+	font-weight: 800;
+	letter-spacing: -0.02em;
 }

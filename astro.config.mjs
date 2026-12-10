@@ -88,10 +88,14 @@ export default defineConfig({
 			],
 			editLink: { baseUrl: 'https://github.com/andrelaf/system-design-notes/edit/main/' },
 			lastUpdated: true,
-			components: { PageTitle: './src/components/PageTitle.astro' },
+			components: {
+				PageTitle: './src/components/PageTitle.astro',
+				Hero: './src/components/Hero.astro',
+			},
 			customCss: [
 				'@fontsource-variable/geist',
 				'@fontsource-variable/geist-mono',
+				'@fontsource-variable/outfit',
 				'./src/styles/theme.css',
 				'./src/styles/components.css',
 			],

@@ -1,0 +1,97 @@
+---
+/**
+ * Cover illustration in a "clay relief" style: a request route (coral) leaves a
+ * client (ring), forks into two services (tiles) and joins at a database (sphere),
+ * over layered forest-green terrain. Decorative, so it is hidden from assistive tech.
+ * Colors are fixed on purpose: the cover looks the same in light and dark themes.
+ */
+---
+<svg class="sdn-cover-svg" viewBox="0 0 1200 340" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+	<defs>
+		<filter id="cv-lift" x="-20%" y="-30%" width="140%" height="180%">
+			<feDropShadow dx="0" dy="12" stdDeviation="10" flood-color="#0b1f16" flood-opacity="0.55" />
+		</filter>
+		<filter id="cv-ridge" x="-5%" y="-20%" width="110%" height="140%">
+			<feDropShadow dx="0" dy="-2" stdDeviation="1.2" flood-color="#7aa98c" flood-opacity="0.55" />
+			<feDropShadow dx="0" dy="8" stdDeviation="7" flood-color="#0b1f16" flood-opacity="0.5" />
+		</filter>
+		<filter id="cv-grain">
+			<feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="7" />
+			<feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0.09 0" />
+			<feComposite in2="SourceGraphic" operator="in" />
+		</filter>
+		<radialGradient id="cv-sand" cx="35%" cy="28%" r="80%">
+			<stop offset="0" stop-color="#f3e7cf" />
+			<stop offset="0.6" stop-color="#e2cfab" />
+			<stop offset="1" stop-color="#c7b08a" />
+		</radialGradient>
+		<linearGradient id="cv-tile" x1="0" y1="0" x2="0" y2="1">
+			<stop offset="0" stop-color="#efe2c6" />
+			<stop offset="1" stop-color="#d3bd96" />
+		</linearGradient>
+	</defs>
+
+	<rect width="1200" height="340" fill="#193b2d" />
+
+	<!-- Terrain: stacked layers, each one lifted from the one below -->
+	<g filter="url(#cv-ridge)">
+		<path fill="#1f4637" d="M0 70 C 160 30 300 110 470 80 S 780 20 930 60 S 1130 110 1200 80 V 340 H 0 Z" />
+		<path fill="#245041" d="M0 150 C 140 120 260 190 430 160 S 720 110 880 150 S 1100 200 1200 170 V 340 H 0 Z" />
+		<path fill="#2a5a48" d="M0 250 C 180 215 330 290 520 255 S 840 215 1000 250 S 1150 280 1200 265 V 340 H 0 Z" />
+	</g>
+
+	<!-- Route: client to two services to the database -->
+	<g filter="url(#cv-lift)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+		<path stroke="#e2602f" stroke-width="30" d="M -20 182 H 240" />
+		<path stroke="#e2602f" stroke-width="30" d="M 280 182 C 360 182 380 108 470 108 H 640 C 740 108 760 178 860 178" />
+		<path stroke="#e2602f" stroke-width="30" d="M 280 182 C 360 182 380 256 470 256 H 640 C 740 256 760 186 860 186" />
+		<path stroke="#e2602f" stroke-width="30" d="M 900 182 H 1220" />
+	</g>
+	<g fill="none" stroke="#f59a72" stroke-width="7" stroke-linecap="round" opacity="0.55" transform="translate(0 -8)">
+		<path d="M 0 182 H 230" />
+		<path d="M 300 178 C 370 176 385 108 470 108 H 640" />
+		<path d="M 940 182 H 1200" />
+	</g>
+
+	<!-- Client: ring -->
+	<path filter="url(#cv-lift)" fill="url(#cv-sand)" fill-rule="evenodd"
+		d="M 240 182 m -66 0 a 66 66 0 1 0 132 0 a 66 66 0 1 0 -132 0 Z M 240 182 m -26 0 a 26 26 0 1 1 52 0 a 26 26 0 1 1 -52 0 Z" />
+
+	<!-- Service A: tile with engraved waves -->
+	<g filter="url(#cv-lift)">
+		<rect x="470" y="48" width="170" height="122" rx="26" fill="url(#cv-tile)" />
+	</g>
+	<g fill="none" stroke-linecap="round">
+		<g stroke="#c2aa80" stroke-width="7">
+			<path d="M 492 86 C 520 70 548 102 576 86 S 618 70 618 80" />
+			<path d="M 492 112 C 520 96 548 128 576 112 S 618 96 618 106" />
+			<path d="M 492 138 C 520 122 548 154 576 138 S 618 122 618 132" />
+		</g>
+		<g stroke="#f6ecd7" stroke-width="2.5" transform="translate(0 4)">
+			<path d="M 492 86 C 520 70 548 102 576 86 S 618 70 618 80" />
+			<path d="M 492 112 C 520 96 548 128 576 112 S 618 96 618 106" />
+			<path d="M 492 138 C 520 122 548 154 576 138 S 618 122 618 132" />
+		</g>
+	</g>
+
+	<!-- Service B: tile with engraved arches -->
+	<g filter="url(#cv-lift)">
+		<rect x="470" y="196" width="170" height="122" rx="26" fill="url(#cv-tile)" />
+	</g>
+	<g fill="none" stroke-linecap="round">
+		<g stroke="#c2aa80" stroke-width="7">
+			<path d="M 512 300 V 286 A 43 43 0 0 1 598 286 V 300" />
+			<path d="M 530 300 V 286 A 25 25 0 0 1 580 286 V 300" />
+			<path d="M 547 300 V 287 A 8 8 0 0 1 563 287 V 300" />
+		</g>
+		<g stroke="#f6ecd7" stroke-width="2.5" transform="translate(0 4)">
+			<path d="M 512 296 V 286 A 43 43 0 0 1 598 286 V 296" />
+			<path d="M 530 296 V 286 A 25 25 0 0 1 580 286 V 296" />
+		</g>
+	</g>
+
+	<!-- Database: sphere -->
+	<circle filter="url(#cv-lift)" cx="900" cy="182" r="58" fill="url(#cv-sand)" />
+
+	<rect width="1200" height="340" filter="url(#cv-grain)" fill="#000" opacity="1" />
+</svg>

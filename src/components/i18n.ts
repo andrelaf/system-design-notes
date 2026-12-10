@@ -21,6 +21,7 @@ const strings = {
 		statCards: 'perguntas para treinar',
 		statLangs: 'em português e inglês',
 		pathsKicker: 'Caminho',
+		coverKicker: 'Guia de estudo de arquitetura',
 		pathSteps: (n: number, m: number) => `${n} notas · ~${m} min`,
 	},
 	en: {
@@ -44,6 +45,7 @@ const strings = {
 		statCards: 'practice questions',
 		statLangs: 'in English and Portuguese',
 		pathsKicker: 'Path',
+		coverKicker: 'A study guide to architecture',
 		pathSteps: (n: number, m: number) => `${n} notes · ~${m} min`,
 	},
 };
