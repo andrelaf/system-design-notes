@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Replicar é manter a mesma informação em mais de um nó. Serve para **tolerar falhas**, **escalar leituras** e **aproximar dados dos usuários**. As decisões centrais são **quem aceita escritas** (um líder, vários líderes ou nenhum) e **quando a escrita é confirmada** (antes ou depois de chegar às réplicas).
 </TLDR>
 
+## O problema
+
+Uma loja online roda num único PostgreSQL. Numa madrugada, o disco do servidor falha. Sem outra cópia, a loja fica fora do ar até restaurar o backup da noite anterior, e os pedidos feitos desde então se perdem. No resto do tempo, 90% das consultas são leituras do catálogo, que disputam a mesma CPU com as escritas de pedidos.
+
 ## Por que replicar
 
 - **Disponibilidade**: se um nó morre, outro assume.
@@ -19,7 +23,7 @@ Replicar é manter a mesma informação em mais de um nó. Serve para **tolerar 
 - **Escala de leitura**: várias réplicas dividem as consultas.
 - **Latência geográfica**: réplicas perto dos usuários em cada região.
 
-Replicação **não** escala escritas em modelos de líder único: todas passam pelo mesmo nó. Para isso existe [sharding](../sharding/).
+Replicação **não** escala escritas: cada réplica precisa aplicar todas elas, e no modelo de líder único todas ainda passam pelo mesmo nó. Para isso existe [sharding](../sharding/).
 
 ## Topologias
 
@@ -48,23 +52,25 @@ flowchart LR
 | **Multi-líder** | Cada região tem um líder que aceita escritas e sincroniza com os demais. | Escrita local em cada região; tolera queda de região. | Conflitos de escrita concorrente precisam de resolução. |
 | **Sem líder** | O cliente escreve em vários nós e lê de vários, usando quóruns. | Sem failover; alta disponibilidade. | Leituras podem divergir; exige reparo (read repair, anti-entropy). |
 
+No modelo sem líder, um **quórum** garante que a leitura cruze com a última escrita. Com 3 cópias, se a escrita espera 2 confirmações e a leitura consulta 2 nós, pelo menos um nó lido tem o valor mais novo (regra W + R > N). Os nós que ficaram para trás são corrigidos de dois jeitos. No **read repair**, o cliente regrava o valor novo nos nós atrasados durante a leitura. No **anti-entropy**, um processo de fundo compara as cópias e completa o que falta.
+
 ## Síncrona, assíncrona ou semi-síncrona
 
 | Modo | O líder confirma quando... | Ganho | Risco |
 |---|---|---|---|
 | **Síncrona** | todas as réplicas gravaram | Nenhuma perda em failover | Uma réplica lenta trava todas as escritas |
 | **Assíncrona** | ele mesmo gravou | Latência mínima | Escritas confirmadas podem se perder se o líder cair |
-| **Semi-síncrona** | pelo menos uma réplica gravou | Equilíbrio comum em produção | Ainda depende da réplica escolhida estar saudável |
+| **Semi-síncrona** | pelo menos uma réplica gravou | Ao menos duas cópias, sem esperar a réplica mais lenta | Se nenhuma réplica responde a tempo, o líder trava as escritas ou, como no MySQL, volta ao modo assíncrono |
 
 ## O que é replicado
 
-- **Comandos (statement-based)**: envia o SQL. Simples, mas funções como `NOW()` ou `RANDOM()` geram resultados diferentes em cada nó.
-- **Log físico (WAL shipping)**: envia as alterações de bytes nas páginas. Exato, mas amarrado à versão do motor.
+- **Comandos (statement-based)**: envia o SQL. Simples, mas comandos não determinísticos dão resultados diferentes em cada nó: `UPDATE cupons SET pedidoId = 42 WHERE usado = false LIMIT 1`, sem `ORDER BY`, pode marcar um cupom diferente em cada réplica.
+- **Log físico (WAL shipping)**: o WAL (write-ahead log) é o diário em que o banco anota cada mudança antes de aplicá-la. O líder envia esse diário, com as alterações de bytes nas páginas. Exato, mas amarrado à versão do motor.
 - **Log lógico (row-based / [CDC](../../data-advanced/cdc/))**: envia "linha X mudou de A para B". Independe de versão e alimenta outros sistemas, como buscas, caches e data lakes.
 
 ## Lag de replicação
 
-Com réplicas assíncronas, existe sempre um atraso, normalmente de milissegundos, mas que pode chegar a minutos sob carga ou durante manutenção. Ele causa as anomalias descritas em [modelos de consistência](../consistency-models/): não ver a própria escrita, ver o dado "voltar no tempo", ler respostas antes das perguntas.
+Com réplicas assíncronas, existe sempre um atraso, normalmente de milissegundos, mas que pode chegar a minutos sob carga ou durante manutenção. Ele causa as anomalias descritas em [modelos de consistência](../consistency-models/): não ver a própria escrita, ver o dado "voltar no tempo", ver o pedido como "enviado" antes de "pago".
 
 Monitore o lag como métrica de primeira classe e defina o que a aplicação faz quando ele passa de um limite, por exemplo tirar a réplica do pool de leitura.
 
@@ -77,7 +83,7 @@ Quando o líder falha, alguém precisa:
 3. **Redirecionar** clientes e demais réplicas para ele.
 
 <Pitfall title="Split brain">
-Se o líder antigo não estava morto, só isolado, ele pode continuar aceitando escritas enquanto o novo líder também aceita. Dois líderes divergem e um dos lados terá escritas descartadas. Mitigações: quórum para eleição, fencing tokens (o armazenamento rejeita escritas de um líder com época antiga) e STONITH, que desliga à força o nó antigo.
+Se o líder antigo não estava morto, só isolado, ele pode continuar aceitando escritas enquanto o novo líder também aceita. Dois líderes divergem e um dos lados terá escritas descartadas. Mitigações: quórum para eleição, fencing tokens (o armazenamento rejeita escritas de um líder com número de mandato antigo) e STONITH, que desliga à força o nó antigo.
 </Pitfall>
 
 <Pitfall title="Timeout de detecção mal calibrado">
@@ -101,7 +107,7 @@ Curto demais gera failovers desnecessários durante picos de GC ou de rede, cada
   use={[
     'Líder único com réplicas de leitura: a escolha padrão para a maioria dos sistemas.',
     'Multi-líder: aplicações ativas em várias regiões, ou offline-first (cada dispositivo é um líder).',
-    'Sem líder: altíssima disponibilidade de escrita e tolerância a conflitos.',
+    'Sem líder: altíssima disponibilidade de escrita, quando a aplicação aceita resolver conflitos.',
   ]}
   avoid={[
     'Ler de réplica assíncrona logo após o próprio usuário escrever.',
@@ -113,10 +119,10 @@ Curto demais gera failovers desnecessários durante picos de GC ou de rede, cada
 
 <Flashcards
   cards={[
-    { q: 'Replicação aumenta a capacidade de escrita?', a: 'Não em líder único: toda escrita passa pelo líder e é repetida em cada réplica. Para escalar escrita é preciso particionar (sharding).' },
+    { q: 'Para aumentar a capacidade de escrita, replicação ou sharding?', a: 'Sharding. Na replicação, cada réplica aplica todas as escritas, e no líder único todas passam pelo mesmo nó; só dividir os dados entre máquinas divide as escritas.' },
     { q: 'O que são fencing tokens?', a: 'Números crescentes atribuídos a cada novo líder. O armazenamento rejeita operações com token menor que o último visto, impedindo que um líder antigo, ainda vivo, corrompa dados.' },
-    { q: 'Por que replicação baseada em comandos SQL é frágil?', a: 'Porque comandos não determinísticos (NOW(), RANDOM(), autoincremento concorrente) podem produzir resultados diferentes em cada réplica.' },
-    { q: 'Como resolver conflitos em multi-líder?', a: 'Evitar (rotear cada registro sempre ao mesmo líder), last-write-wins com relógio confiável, CRDTs que mesclam automaticamente, ou guardar as versões e resolver na aplicação.' },
+    { q: 'Por que replicação baseada em comandos SQL é frágil?', a: 'Porque comandos não determinísticos, como um UPDATE com LIMIT sem ORDER BY ou um UUID() gerado no banco, podem produzir resultados diferentes em cada réplica.' },
+    { q: 'Dois atendentes mudam o mesmo endereço de entrega ao mesmo tempo, cada um numa região de um sistema multi-líder. O que acontece?', a: 'As duas escritas são aceitas localmente e entram em conflito na sincronização. Resolve-se evitando o conflito (rotear cada registro sempre ao mesmo líder), com last-write-wins (aceitando perder uma escrita), com CRDTs ou guardando as duas versões para a aplicação decidir.' },
   ]}
 />
 
@@ -125,5 +131,5 @@ Curto demais gera failovers desnecessários durante picos de GC ou de rede, cada
 ## Para aprofundar
 
 - Martin Kleppmann, *Designing Data-Intensive Applications* (2017), capítulo sobre replicação.
-- Giuseppe DeCandia et al., *Dynamo: Amazon's Highly Available Key-value Store* (SOSP, 2007).
-- Documentação do PostgreSQL, *High Availability, Load Balancing, and Replication*.
+- Giuseppe DeCandia et al., [*Dynamo: Amazon's Highly Available Key-value Store*](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf) (SOSP, 2007).
+- Documentação do PostgreSQL, [*High Availability, Load Balancing, and Replication*](https://www.postgresql.org/docs/current/high-availability.html).

@@ -9,15 +9,19 @@ sidebar:
 import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Algumas perguntas não precisam de resposta exata: "este item **talvez** exista?", "quantos visitantes **únicos**, aproximadamente?", "quais itens são **mais frequentes**?". Estruturas probabilísticas respondem isso com memória fixa e pequena, mesmo para bilhões de itens, com um erro conhecido e controlável.
+Algumas perguntas não precisam de resposta exata: "este item **talvez** exista?", "quantos visitantes **únicos**, aproximadamente?", "quais itens são **mais frequentes**?". Estruturas probabilísticas respondem isso com pouca memória, definida de antemão, mesmo para bilhões de itens, e com um erro conhecido e controlável.
 </TLDR>
+
+## O problema
+
+Um app de mensagens quer mostrar quantos usuários ativos únicos teve em cada dia e nos últimos 30 dias. São cerca de 80 milhões de usuários por dia. Um conjunto exato de `usuarioId` de 8 bytes ocupa no mínimo 640 MB por dia, bem mais com a sobrecarga da estrutura. Para unir 30 dias sem contar ninguém duas vezes, é preciso guardar os 30 conjuntos. E ninguém precisa do número exato: 80,3 milhões ou 80,9 milhões levam à mesma decisão.
 
 ## Visão geral
 
 | Estrutura | Pergunta | Erro | Memória típica |
 |---|---|---|---|
 | **Bloom filter** | Este item pertence ao conjunto? | Falsos positivos, nunca falsos negativos | ~1,2 byte por item para 1% de erro |
-| **HyperLogLog** | Quantos itens distintos? | ~0,8% com 16 KB | Fixa, independente da quantidade |
+| **HyperLogLog** | Quantos itens distintos? | ~0,81% de erro padrão | ~12 KB, independente da quantidade |
 | **Count-Min Sketch** | Quantas vezes este item apareceu? | Superestima, nunca subestima | Fixa, definida pelo erro aceito |
 
 ## Bloom filter
@@ -36,6 +40,8 @@ flowchart LR
     H3 --> B
 ```
 
+O diagrama mostra a inserção de `ana@ex.com` num vetor de 14 bits. Os três hashes apontam as posições 3, 7 e 12 (contando a partir de 0), que passam a valer 1. Uma consulta posterior por `ana@ex.com` lê as mesmas três posições e encontra todas ligadas.
+
 <Formula
   name="Tamanho para uma taxa de falso positivo"
   expr="m ≈ −n × ln(p) ÷ (ln 2)²"
@@ -46,30 +52,32 @@ flowchart LR
   ]}
 />
 
-Com 100 milhões de itens e 1% de erro, são cerca de 120 MB, contra vários GB para guardar as chaves.
+O número ideal de funções de hash é *k* ≈ (m ÷ n) × ln 2. Para 1% de erro, isso dá ~9,6 bits por item e *k* = 7.
 
-Usos clássicos: bancos LSM (Cassandra, RocksDB) evitam ler arquivos que não têm a chave; CDNs evitam cachear itens vistos uma única vez; verificação rápida de "nome de usuário já existe" antes de consultar o banco.
+Com 100 milhões de itens e 1% de erro, são cerca de 120 MB, contra 2 a 3 GB só para guardar 100 milhões de e-mails de ~25 bytes, sem contar a estrutura de busca.
+
+Usos clássicos: bancos LSM (Cassandra, RocksDB), que guardam os dados em muitos arquivos imutáveis no disco, consultam o Bloom filter de cada arquivo e só leem os que podem ter a chave; CDNs evitam cachear itens vistos uma única vez; verificação rápida de "nome de usuário já existe" antes de consultar o banco.
 
 ## HyperLogLog
 
-Conta elementos distintos observando o padrão de zeros à esquerda dos hashes: quanto mais itens diferentes, maior a chance de aparecer um hash com muitos zeros iniciais. Divide o fluxo em registradores e combina as estimativas.
+Cada item passa por um hash. Um hash que começa com *k* zeros aparece, em média, uma vez a cada 2^*k* itens distintos, então ver um hash com 20 zeros iniciais sugere cerca de 1 milhão de itens diferentes. Repetições não mudam nada, porque o mesmo item sempre gera o mesmo hash. Uma medida só é instável demais. Por isso os primeiros bits do hash escolhem um entre milhares de **registradores** (pequenos contadores). Cada registrador guarda o maior número de zeros que já viu, e a estimativa final é uma média (harmônica) entre eles.
 
 - Redis (`PFADD`, `PFCOUNT`) usa 12 KB por contador com erro em torno de 0,81%.
-- Contadores podem ser **unidos**: visitantes únicos de vários dias ou servidores somam sem contar duas vezes.
+- Contadores podem ser **unidos** (`PFMERGE`): a união guarda o maior valor de cada registrador, então visitantes únicos de vários dias ou servidores se combinam sem contar duas vezes quem apareceu em mais de um.
 
 ## Count-Min Sketch
 
-Uma matriz de contadores com uma função de hash por linha. Cada item incrementa um contador em cada linha; a estimativa é o **menor** dos valores lidos, porque colisões só somam. Útil para detectar itens quentes (hot keys, IPs abusivos, termos em alta) em fluxos enormes.
+Uma matriz de contadores com uma função de hash por linha. Cada item incrementa um contador em cada linha; a estimativa é o **menor** dos valores lidos, porque colisões só somam. Útil para detectar itens quentes (hot keys, IPs abusivos, termos em alta) em fluxos enormes. Sozinho, ele só responde "quantas vezes X apareceu?". Para listar os mais frequentes, mantenha ao lado um pequeno heap com os top-K estimados.
 
 <Tradeoffs
   pros={[
-    'Memória fixa e pequena, mesmo para bilhões de itens.',
+    'Pouca memória, definida de antemão: fixa no HLL e no CMS, ~1,2 byte por item no Bloom filter com 1% de erro.',
     'Operações em tempo constante.',
     'Combináveis entre servidores e janelas de tempo (HLL, CMS).',
   ]}
   cons={[
     'Respostas aproximadas, com erro probabilístico.',
-    'Bloom filter clássico não permite remover itens.',
+    'Bloom filter clássico não permite remover itens, porque cada bit pode ser compartilhado por vários itens.',
     'Não permitem listar os itens guardados.',
   ]}
 />
@@ -87,7 +95,7 @@ Uma matriz de contadores com uma função de hash por linha. Cada item increment
 />
 
 <Pitfall title="Bloom filter que enche demais">
-A taxa de falso positivo vale para o número de itens planejado. Inserir o dobro faz o erro disparar, e o filtro passa a responder "talvez" para quase tudo. Dimensione com folga e recrie o filtro quando o volume crescer.
+A taxa de falso positivo vale para o número de itens planejado. Um filtro dimensionado para 1% de erro que recebe o dobro de itens passa a errar em ~16% das consultas; com o quádruplo, em ~68%. Dimensione com folga e recrie o filtro quando o volume crescer.
 </Pitfall>
 
 ## Perguntas para treinar
@@ -95,8 +103,8 @@ A taxa de falso positivo vale para o número de itens planejado. Inserir o dobro
 <Flashcards
   cards={[
     { q: 'Que tipo de erro um Bloom filter pode cometer?', a: 'Falsos positivos: dizer que um item talvez esteja no conjunto quando não está. Nunca falsos negativos.' },
-    { q: 'Por que bancos LSM usam Bloom filters?', a: 'Para evitar ler do disco arquivos que certamente não contêm a chave procurada.' },
-    { q: 'O que o HyperLogLog estima?', a: 'O número de elementos distintos de um conjunto, com memória fixa e erro de cerca de 1%.' },
+    { q: 'O que acontece se um Bloom filter dimensionado para 10 milhões de itens com 1% de erro receber 20 milhões?', a: 'A taxa de falso positivo sobe para cerca de 16%, e o filtro deixa de poupar consultas. É preciso recriá-lo com mais bits.' },
+    { q: 'Para contar visitantes únicos por dia, um set exato ou um HyperLogLog?', a: 'Set exato se o número precisa ser exato e o volume é pequeno. HyperLogLog em alto volume: ~12 KB por dia com ~0,81% de erro, e dias diferentes se unem sem contar ninguém duas vezes.' },
     { q: 'Por que o Count-Min Sketch nunca subestima?', a: 'Porque colisões de hash só somam contagens de outros itens; por isso a estimativa usa o menor contador entre as linhas.' },
   ]}
 />

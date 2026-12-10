@@ -14,7 +14,7 @@ Sharding splits a dataset into independent parts, each on a different node. It i
 
 ## The problem
 
-An orders database grows 40 GB a month and takes 12 thousand writes per second at peak. Replicas help with reads, but every write still goes through the same leader, and the disk has a limit. At some point different machines must own different data.
+An orders database grows 300 GB a month and takes 60,000 writes per second at peak. Replicas help with reads, but every write still goes through the same leader, which already runs on the largest server available at over 80% CPU at peak. At some point different machines must own different data.
 
 ## Partitioning or sharding?
 
@@ -34,13 +34,15 @@ flowchart LR
     R -->|"hash % 4 = 3"| S3["Shard 3"]
 ```
 
+The diagram shows hash sharding with 4 shards: the router hashes `customer_id` and uses the remainder of dividing by 4 to pick the shard.
+
 | Strategy | How the shard is chosen | Good for | Watch out for |
 |---|---|---|---|
 | **Range** | Key ranges (A-F, G-M...) or dates | Range queries, ordering | Hot spots: the "now" range gets every write |
 | **Hash** | `hash(key) % N` | Even distribution | Range queries hit every shard; changing N remaps almost everything |
-| **Consistent hashing** | Keys and nodes on a ring; each key goes to the next node | Adding or removing nodes moves only a fraction of keys | Needs virtual nodes to balance |
+| **Consistent hashing** | Keys and nodes become points on a hash ring; each key belongs to the first node after it, clockwise | Adding or removing nodes moves only a fraction of keys | Needs virtual nodes (each server takes several points on the ring) to balance |
 | **Directory** | A key → shard lookup table | Full flexibility, moving individual customers | The directory becomes a critical dependency |
-| **Geographic** | Region of the data or user | Local latency, data residency (GDPR, LGPD) | Users who move; uneven load across regions |
+| **Geographic** | Region of the data or user | Local latency, data residency required by contracts or cross-border transfer rules (GDPR, LGPD) | Users who move; uneven load across regions |
 
 <Formula
   name="Fraction of keys moved when adding a node"
@@ -64,7 +66,7 @@ For a multi-tenant SaaS, `tenant_id` is usually the natural choice: everything a
 
 ## Hot partitions
 
-Even with uniform hashing, **load** can concentrate: an influencer with 40 million followers, a product in a flash sale, an enterprise tenant a hundred times bigger than average.
+Even with uniform hashing, **load** can concentrate: a group chat with 200,000 members in a messaging app, a product in a flash sale, an enterprise tenant a hundred times bigger than average.
 
 Techniques:
 
@@ -75,7 +77,7 @@ Techniques:
 
 ## What gets harder
 
-- **Cross-shard queries** (scatter-gather): latency is that of the slowest shard.
+- **Cross-shard queries** (scatter-gather: the query goes to every shard and the router merges the answers): latency is that of the slowest shard.
 - **Cross-shard transactions**: need [2PC](../../data-advanced/two-phase-commit/) or a [Saga](../../distributed-patterns/saga/).
 - **Global uniqueness**: a unique email needs a global index or a reservation table.
 - **IDs**: per-shard auto-increment collides; use UUIDv7, Snowflake or pre-allocated ranges.
@@ -113,10 +115,10 @@ Partitioning by date looks natural, but every new write lands on the "current" s
 
 <Flashcards
   cards={[
-    { q: 'Why is consistent hashing better than hash % N for clusters that change size?', a: 'Adding or removing a node only moves keys adjacent on the ring, about 1/N of the total, instead of remapping almost all of them.' },
+    { q: 'Why is consistent hashing better than hash % N for clusters that change size?', a: 'Adding or removing a node only moves keys adjacent on the ring, about 1/(N+1) of the total, instead of remapping almost all of them.' },
     { q: 'What is a hot partition and how do you mitigate it?', a: 'A shard receiving disproportionate load because of a popular key. Mitigate with salting, isolating the key on a dedicated shard, caching and in-memory aggregation.' },
     { q: 'What is the main question when choosing a shard key?', a: 'What is the most frequent query or write, and which key makes it touch a single shard while keeping load evenly spread.' },
-    { q: 'How do you generate unique IDs in a sharded database?', a: 'Generate them outside the database: UUIDv7, Snowflake-style IDs (time + node + sequence) or pre-allocated ranges per shard.' },
+    { q: 'What happens if each shard generates `orderId` with its own auto-increment?', a: 'Different shards emit the same orderId, and keys collide when you combine data or move customers between shards. The fix is to generate IDs outside the database: UUIDv7, Snowflake or pre-allocated ranges.' },
   ]}
 />
 
@@ -126,4 +128,4 @@ Partitioning by date looks natural, but every new write lands on the "current" s
 
 - David Karger et al., *Consistent Hashing and Random Trees* (STOC, 1997).
 - Giuseppe DeCandia et al., *Dynamo: Amazon's Highly Available Key-value Store* (SOSP, 2007).
-- Vitess documentation, *Sharding* and *VSchema*.
+- [Vitess documentation](https://vitess.io/docs/), *Sharding* and *VSchema*.

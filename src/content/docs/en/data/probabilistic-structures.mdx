@@ -9,15 +9,19 @@ sidebar:
 import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-Some questions do not need exact answers: "does this item **maybe** exist?", "roughly how many **unique** visitors?", "which items are **most frequent**?". Probabilistic structures answer them with small, fixed memory, even for billions of items, with a known and tunable error.
+Some questions do not need exact answers: "does this item **maybe** exist?", "roughly how many **unique** visitors?", "which items are **most frequent**?". Probabilistic structures answer them with little memory, sized up front, even for billions of items, and with a known and tunable error.
 </TLDR>
+
+## The problem
+
+A messaging app wants to show how many unique active users it had each day and over the last 30 days. That is about 80 million users a day. An exact set of 8-byte `userId` values takes at least 640 MB per day, far more with the structure's overhead. Merging 30 days without counting anyone twice means keeping all 30 sets. And nobody needs the exact number: 80.3 million or 80.9 million lead to the same decision.
 
 ## Overview
 
 | Structure | Question | Error | Typical memory |
 |---|---|---|---|
 | **Bloom filter** | Is this item in the set? | False positives, never false negatives | ~1.2 bytes per item at 1% error |
-| **HyperLogLog** | How many distinct items? | ~0.8% with 16 KB | Fixed, regardless of count |
+| **HyperLogLog** | How many distinct items? | ~0.81% standard error | ~12 KB, regardless of count |
 | **Count-Min Sketch** | How many times did this item appear? | Overestimates, never underestimates | Fixed, set by the accepted error |
 
 ## Bloom filter
@@ -36,6 +40,8 @@ flowchart LR
     H3 --> B
 ```
 
+The diagram shows `ana@ex.com` being inserted into a 14-bit array. The three hashes point to positions 3, 7 and 12 (counting from 0), which are set to 1. A later lookup for `ana@ex.com` reads the same three positions and finds them all set.
+
 <Formula
   name="Size for a false positive rate"
   expr="m ≈ −n × ln(p) ÷ (ln 2)²"
@@ -46,30 +52,32 @@ flowchart LR
   ]}
 />
 
-With 100 million items at 1% error, that is about 120 MB, versus several GB to store the keys.
+The best number of hash functions is *k* ≈ (m ÷ n) × ln 2. At 1% error, that means ~9.6 bits per item and *k* = 7.
 
-Classic uses: LSM databases (Cassandra, RocksDB) skip reading files that do not hold the key; CDNs avoid caching items seen only once; a quick "username already taken" check before hitting the database.
+With 100 million items at 1% error, that is about 120 MB, versus 2 to 3 GB just to store 100 million emails of ~25 bytes, before any lookup structure.
+
+Classic uses: LSM databases (Cassandra, RocksDB), which keep data in many immutable files on disk, check each file's Bloom filter and only read the ones that may hold the key; CDNs avoid caching items seen only once; a quick "username already taken" check before hitting the database.
 
 ## HyperLogLog
 
-Counts distinct elements by observing the leading zeros of hashes: the more distinct items, the more likely a hash with many leading zeros appears. It splits the stream into registers and combines the estimates.
+Each item is hashed. A hash that starts with *k* zeros shows up, on average, once every 2^*k* distinct items, so seeing a hash with 20 leading zeros suggests about 1 million different items. Repeats change nothing, because the same item always produces the same hash. A single measurement is too noisy, so the first bits of the hash pick one of thousands of **registers** (small counters). Each register keeps the largest number of zeros it has seen, and the final estimate is a (harmonic) mean across them.
 
 - Redis (`PFADD`, `PFCOUNT`) uses 12 KB per counter with about 0.81% error.
-- Counters can be **merged**: unique visitors across days or servers add up without double counting.
+- Counters can be **merged** (`PFMERGE`): the merge keeps the largest value of each register, so unique visitors across days or servers combine without double counting anyone who appeared in more than one.
 
 ## Count-Min Sketch
 
-A matrix of counters with one hash function per row. Each item increments one counter per row; the estimate is the **smallest** value read, because collisions only add. Useful for spotting hot items (hot keys, abusive IPs, trending terms) in huge streams.
+A matrix of counters with one hash function per row. Each item increments one counter per row; the estimate is the **smallest** value read, because collisions only add. Useful for spotting hot items (hot keys, abusive IPs, trending terms) in huge streams. On its own it only answers "how many times did X appear?". To list the most frequent items, keep a small heap of the estimated top-K alongside it.
 
 <Tradeoffs
   pros={[
-    'Small, fixed memory, even for billions of items.',
+    'Little memory, sized up front: fixed for HLL and CMS, ~1.2 bytes per item for a Bloom filter at 1% error.',
     'Constant-time operations.',
     'Mergeable across servers and time windows (HLL, CMS).',
   ]}
   cons={[
     'Approximate answers with probabilistic error.',
-    'A classic Bloom filter does not support deletions.',
+    'A classic Bloom filter does not support deletions, because each bit may be shared by several items.',
     'They cannot list the items stored.',
   ]}
 />
@@ -87,7 +95,7 @@ A matrix of counters with one hash function per row. Each item increments one co
 />
 
 <Pitfall title="An overfilled Bloom filter">
-The false positive rate holds for the planned number of items. Inserting twice as many makes the error soar, and the filter starts answering "maybe" to almost everything. Size it with headroom and rebuild it as volume grows.
+The false positive rate holds for the planned number of items. A filter sized for 1% error that receives twice as many items is wrong on ~16% of lookups; at four times as many, on ~68%. Size it with headroom and rebuild it as volume grows.
 </Pitfall>
 
 ## Practice questions
@@ -95,8 +103,8 @@ The false positive rate holds for the planned number of items. Inserting twice a
 <Flashcards
   cards={[
     { q: 'What kind of error can a Bloom filter make?', a: 'False positives: saying an item may be in the set when it is not. Never false negatives.' },
-    { q: 'Why do LSM databases use Bloom filters?', a: 'To avoid reading files from disk that certainly do not contain the key.' },
-    { q: 'What does HyperLogLog estimate?', a: 'The number of distinct elements in a set, with fixed memory and about 1% error.' },
+    { q: 'What happens if a Bloom filter sized for 10 million items at 1% error receives 20 million?', a: 'The false positive rate climbs to about 16%, and the filter stops saving lookups. It must be rebuilt with more bits.' },
+    { q: 'To count unique visitors per day, an exact set or a HyperLogLog?', a: 'An exact set if the number must be exact and the volume is small. HyperLogLog at high volume: ~12 KB per day with ~0.81% error, and days merge without counting anyone twice.' },
     { q: 'Why does a Count-Min Sketch never underestimate?', a: 'Hash collisions only add counts from other items; that is why the estimate takes the smallest counter across rows.' },
   ]}
 />

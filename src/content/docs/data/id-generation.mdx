@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Num banco único, um autoincremento resolve. Com vários nós, regiões ou clientes offline, IDs precisam ser gerados **sem coordenação** e continuar **únicos**. A escolha também afeta o desempenho: IDs **ordenados pelo tempo** mantêm os índices B-tree compactos, e IDs aleatórios espalham escritas por todo o índice.
 </TLDR>
 
+## O problema
+
+Uma loja grava pedidos num único PostgreSQL, e a coluna `pedidoId` vem de um autoincremento: 1, 2, 3... Depois que os pedidos são divididos em quatro shards, cada shard passa a ter o seu próprio contador, e dois pedidos diferentes recebem o mesmo `pedidoId = 1043`. Pedir o próximo número a um contador central resolve a colisão, mas recria o gargalo e o ponto único de falha que o sharding queria eliminar.
+
 ## Comparação
 
 | Estratégia | Tamanho | Ordenado pelo tempo | Coordenação | Observações |
@@ -34,13 +38,15 @@ flowchart LR
 
 - 41 bits de milissegundos dão cerca de 69 anos a partir da época escolhida.
 - 10 bits identificam até 1.024 geradores.
-- 12 bits permitem 4.096 IDs por milissegundo por gerador.
+- 12 bits permitem 4.096 IDs por milissegundo por gerador (~4 milhões por segundo). Se a sequência esgota, o gerador espera o próximo milissegundo.
 
-O ponto delicado é a **atribuição de IDs de nó** (via configuração, coordenador ou lease) e o **relógio voltando no tempo** (por ajuste de NTP): o gerador precisa esperar ou recusar até o relógio passar do último valor usado.
+A **época** é a data de referência escolhida pela empresa, por exemplo 1º de janeiro de 2024. O timestamp conta milissegundos a partir dela, e não de 1970, para os 41 bits durarem mais. Um `pedidoId` gerado pelo nó 7, como 3º ID daquele milissegundo, guarda esses três números lado a lado. Decodificar o ID revela quando e onde ele nasceu.
+
+O ponto delicado é a **atribuição de IDs de nó** (via configuração, um coordenador como o ZooKeeper ou um lease, isto é, um ID emprestado por tempo limitado e renovado periodicamente) e o **relógio voltando no tempo** (por ajuste do NTP, o protocolo que sincroniza relógios pela rede): o gerador precisa esperar ou recusar até o relógio passar do último valor usado.
 
 ## Por que a ordenação importa
 
-Índices B-tree guardam chaves em ordem. IDs crescentes sempre entram no final do índice, com páginas cheias e quentes em cache. IDs aleatórios caem em páginas aleatórias, causando divisões de página, mais I/O e índices maiores. Em tabelas grandes, trocar UUIDv4 por UUIDv7 costuma reduzir bastante o custo de escrita.
+Índices B-tree guardam chaves em ordem, em páginas de tamanho fixo (8 KB no PostgreSQL, 16 KB no InnoDB do MySQL). IDs crescentes sempre entram na última página, que já está quente em cache. IDs aleatórios caem em qualquer página. Quando a página está cheia, o banco a divide em duas (**divisão de página**): isso gera mais I/O e deixa páginas pela metade, o que aumenta o índice. Em tabelas grandes, trocar UUIDv4 por UUIDv7 costuma reduzir bastante o custo de escrita.
 
 Em bancos particionados por intervalo, o efeito se inverte: IDs crescentes concentram todas as escritas na última partição. Nesses casos, prefira particionar por hash ou por outra chave.
 
@@ -70,7 +76,7 @@ Em bancos particionados por intervalo, o efeito se inverte: IDs crescentes conce
 />
 
 <Pitfall title="Relógio que anda para trás">
-Ajustes de NTP ou migração de VM podem fazer o relógio voltar alguns milissegundos. Um gerador baseado em tempo que não trata isso pode emitir IDs repetidos. Guarde o último timestamp usado e nunca gere um ID com valor menor.
+Ajustes de NTP ou migração de VM podem fazer o relógio voltar alguns milissegundos. Um gerador baseado em tempo que não trata isso pode emitir IDs repetidos. Guarde o último timestamp usado e nunca gere um ID com valor menor. Ao reiniciar, persista esse valor ou espere alguns segundos, porque a memória se perde.
 </Pitfall>
 
 ## Perguntas para treinar
@@ -80,7 +86,7 @@ Ajustes de NTP ou migração de VM podem fazer o relógio voltar alguns milisseg
     { q: 'Por que UUIDv4 prejudica índices B-tree?', a: 'Porque valores aleatórios entram em posições aleatórias do índice, causando divisões de página, mais I/O e pior uso de cache.' },
     { q: 'Como é composto um ID Snowflake?', a: 'Timestamp em milissegundos, identificador do gerador e uma sequência por milissegundo, tudo em 64 bits.' },
     { q: 'Qual a vantagem do UUIDv7 sobre o UUIDv4?', a: 'Começa com um timestamp, então é ordenado pelo tempo e mantém índices compactos, sem exigir coordenação.' },
-    { q: 'Por que não expor autoincrementos em URLs públicas?', a: 'Permitem enumerar registros e revelam o volume do negócio.' },
+    { q: 'O que acontece se o relógio de um gerador Snowflake voltar 5 ms?', a: 'Se o gerador não tratar o caso, pode reutilizar timestamps e emitir IDs duplicados. Um gerador correto guarda o último timestamp e espera (ou recusa) até o relógio ultrapassá-lo.' },
   ]}
 />
 
