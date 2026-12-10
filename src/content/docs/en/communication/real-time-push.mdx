@@ -1,0 +1,107 @@
+---
+title: Real time in the browser
+description: Polling, long polling, Server-Sent Events and WebSocket compared, and how to scale millions of open connections.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+HTTP was built for the client to ask and the server to answer. For the server to **push** updates there are four techniques: **polling** (ask every so often), **long polling** (the request hangs until there is news), **Server-Sent Events** (an HTTP stream from server to client only) and **WebSocket** (a channel in both directions). The choice depends on who sends and how much. The hard part is not opening the connection but **scaling stateful connections** and getting each message to the instance that holds the right one.
+</TLDR>
+
+## The problem
+
+A delivery app shows the courier on a map. With the app asking every 2 seconds, 500 thousand clients generate 250 thousand requests per second, and most of them answer "nothing changed". Raise the interval to 30 seconds and the car "jumps" across the map. What you want is for the server to tell the client only when something is new.
+
+## The four techniques
+
+| Technique | Direction | How it works | Good for | Limit |
+|---|---|---|---|---|
+| **Polling** | Client asks | A request every N seconds | Rare updates, trivial to build | Waste and up to N seconds of delay |
+| **Long polling** | Server answers when there is news | The request stays open until an event arrives or it times out | Networks that block long connections, compatibility | A new request for every message |
+| **Server-Sent Events** | Server to client | An HTTP response that never ends, as `text/event-stream` | Feeds, notifications, progress, LLM responses | Text only, one direction |
+| **WebSocket** | Both directions | An HTTP connection upgraded to a two-way TCP channel | Chat, collaboration, games | Its own protocol; proxies and load balancers must support it |
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: The four techniques
+    accDescr: Elements: Who sends messages?, server only, Server-Sent Events, both, often, WebSocket, server, rarely, Polling with a long interval, network blocks streams, Long polling.
+    Q{"Who sends<br/>messages?"} -->|"server only"| SSE["Server-Sent Events"]
+    Q -->|"both, often"| WS["WebSocket"]
+    Q -->|"server, rarely"| P["Polling with a<br/>long interval"]
+    SSE -.->|"network blocks streams"| LP["Long polling"]
+```
+
+A practical rule: start with **SSE** when only the server sends. It uses plain HTTP, reconnects on its own and resumes from the last event through the `Last-Event-ID` header. Move to **WebSocket** when the client also sends a lot, as in a chat or a collaborative editor.
+
+## Scaling connections
+
+Every open connection is state pinned to one instance. With 2 million users connected, the question becomes: when a message arrives for user 42, which server holds that connection?
+
+- **A separate connection tier**: servers dedicated to holding connections (gateways), with no business logic. Each one handles tens to hundreds of thousands of idle connections.
+- **Internal pub/sub**: the business service publishes on channel `user:42`; the gateway holding that connection subscribed to the channel and forwards the message.
+- **Presence registry**: a user to gateway map (in Redis, for example) when you want to send directly instead of broadcasting.
+- **Load balancing**: the balancer must support long-lived connections and spread by active connections, not by requests.
+
+## Connections drop
+
+Mobile networks switch towers, laptops sleep and proxies cut idle connections after 30 to 120 seconds. So:
+
+- **Heartbeats**: pings every 20 to 30 seconds keep the connection alive and detect dead ones.
+- **Reconnect with backoff and jitter**: if everyone reconnects in the same second after an outage, they knock the gateways over again.
+- **Resume**: each message carries a sequence number; on reconnect the client sends the last one it saw and the server replays what was missed.
+
+<Pitfall title="A deploy that drops everyone at once">
+Restarting a gateway closes all its connections, and the clients reconnect together onto the remaining gateways. Deploy gradually, drain connections by telling clients to reconnect after a random delay, and keep enough headroom to absorb the wave.
+</Pitfall>
+
+<Pitfall title="Treating the connection as guaranteed delivery">
+A message sent over a connection that drops one second later simply vanishes. If the message matters (a new chat message, an approved payment), it must be stored and the client must fetch it on resume. The real-time channel speeds up delivery; the source of truth is still storage.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Delivery in milliseconds, without the waste of asking all the time.',
+    'SSE reuses HTTP and the existing infrastructure.',
+    'WebSocket allows continuous two-way interaction with little overhead per message.',
+  ]}
+  cons={[
+    'Stateful connections complicate load balancing, deploys and scaling.',
+    'Needs heartbeats, reconnection and resume to cope with unstable networks.',
+    'An internal pub/sub becomes part of the critical path.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'SSE for notifications, feeds, task progress and streamed responses.',
+    'WebSocket for chat, collaborative editing, games and interactive dashboards.',
+    'Long polling when corporate proxies block long connections.',
+  ]}
+  avoid={[
+    'Open connections for data that changes every few minutes: polling is enough.',
+    'Using the real-time channel as the only record of important messages.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is long polling?', a: 'The client sends a request that the server answers only when there is news or a timeout passes. On receiving the answer, the client immediately opens another one.' },
+    { q: 'Why prefer SSE when only the server sends?', a: 'It is plain HTTP: it goes through proxies and CDNs, reconnects by itself and resumes from the last event with Last-Event-ID, without the extra protocol of WebSocket.' },
+    { q: 'How does a message reach the right gateway among hundreds?', a: 'Through pub/sub: each gateway subscribes to the channels of the users connected to it, and the service publishes on the recipient channel. Another option is a user to gateway registry.' },
+    { q: 'What happens if every client reconnects at the same time?', a: 'The wave of connections and authentications knocks over the remaining gateways. Reconnecting with exponential backoff and jitter spreads the load.' },
+  ]}
+/>
+
+<Related slugs={['communication/sync-apis', 'communication/messaging', 'case-studies/chat-system', 'architecture/load-balancing']} />
+
+## Further reading
+
+- RFC 6455, *The WebSocket Protocol*.
+- WHATWG, *HTML Living Standard*, section *Server-sent events*.
+- RFC 6202, *Known Issues and Best Practices for the Use of Long Polling and Streaming in Bidirectional HTTP*.

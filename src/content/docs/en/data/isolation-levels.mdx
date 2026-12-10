@@ -1,0 +1,118 @@
+---
+title: Isolation levels
+description: What each transaction isolation level allows and prevents, and the anomalies that reach production when the level is too weak.
+level: intermediate
+sidebar:
+  order: 11
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The "I" in ACID is not all or nothing. Every database offers **isolation levels** that define which **anomalies** concurrent transactions can see: dirty reads, non-repeatable reads, phantoms, lost updates and **write skew**. Stronger levels prevent more anomalies and cost more locking or more aborts. The default in many databases (Read Committed) lets through anomalies that turn into money and inventory bugs.
+</TLDR>
+
+## The problem
+
+A clinic requires at least one doctor on call. Ana and Bruno are both scheduled and, in the same second, both ask to leave. Each transaction does the same thing: count the doctors on call, see 2, and remove its own name. Both commit. Result: zero doctors, and no single transaction did anything wrong.
+
+That is **write skew**, and it slips through Read Committed and even Snapshot Isolation. Knowing the levels means knowing which business rule each one protects.
+
+## The anomalies
+
+- **Dirty read**: reading data another transaction wrote but has not committed. If it rolls back, you acted on something that never existed.
+- **Non-repeatable read**: reading the same row twice in a transaction and seeing different values, because another transaction committed in between.
+- **Phantom**: rerunning a query by condition (`WHERE on_call = true`) and seeing rows appear or vanish.
+- **Lost update**: two transactions read a balance of 100, each adds 10 and writes 110. One of the additions disappears.
+- **Write skew**: two transactions read the same set, decide based on it and write to **different** rows, together breaking a rule that each one respected.
+
+## The levels
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: The levels
+    accDescr: Elements: Read Uncommitted allows almost everything, Read Committed no dirty reads, Snapshot / Repeatable Read each transaction sees a snapshot, Serializable same as running in a queue.
+    RU["Read Uncommitted<br/>allows almost everything"] --> RC["Read Committed<br/>no dirty reads"]
+    RC --> SI["Snapshot / Repeatable Read<br/>each transaction sees a snapshot"]
+    SI --> SR["Serializable<br/>same as running in a queue"]
+```
+
+| Level | Prevents | Still allows | Usual implementation |
+|---|---|---|---|
+| **Read Uncommitted** | Almost nothing | Every anomaly | Rarely used |
+| **Read Committed** | Dirty reads | Non-repeatable reads, phantoms, lost updates, write skew | Each statement reads the latest committed version |
+| **Snapshot Isolation** | Dirty and non-repeatable reads, most phantoms, lost updates (in many databases) | Write skew | MVCC: the whole transaction reads from a snapshot taken at the start |
+| **Serializable** | Everything | Nothing | Two-phase locking (2PL) or SSI, which aborts conflicting transactions |
+
+The default in PostgreSQL and Oracle is Read Committed. MySQL InnoDB defaults to Repeatable Read, which in practice behaves like a snapshot for plain reads. The level name does not guarantee the same behaviour across databases: check your own documentation.
+
+## Fixing it without going Serializable
+
+```sql
+-- Lost update: let the database do the addition instead of read then write
+UPDATE accounts SET balance = balance + 10 WHERE accountId = 7;
+
+-- Write skew: lock the rows the decision read
+BEGIN;
+SELECT doctorId FROM on_call WHERE shiftId = 12 AND active = true FOR UPDATE;
+-- count, decide, and only then remove your own name
+UPDATE on_call SET active = false WHERE shiftId = 12 AND doctorId = 3;
+COMMIT;
+```
+
+- **Atomic write**: `balance = balance + 10` removes the read that left room for the loss.
+- **`SELECT ... FOR UPDATE`**: locks the rows read, so the second transaction waits for the first.
+- **Optimistic version**: write with `WHERE version = 4` and treat zero affected rows as a conflict.
+- **Database constraint**: a `UNIQUE` or `CHECK` turns the rule into something the database enforces by itself.
+
+<Pitfall title="Trusting the default level">
+Many teams never changed the level and assume "transaction" means "safe". Under Read Committed, the read, compute, write pattern loses updates under concurrency, and the bug only shows up at peak. Review every flow that reads to decide and then writes.
+</Pitfall>
+
+<Pitfall title="Serializable without retry">
+Under Serializable with SSI, the database aborts one of the conflicting transactions with a serialization error. If the application does not rerun it, users see random failures. Raising the level requires a bounded retry loop around the whole transaction.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Stronger levels remove whole classes of concurrency bugs.',
+    'Snapshot Isolation gives consistent reads without blocking writers.',
+    'Serializable lets code be written as if there were no concurrency.',
+  ]}
+  cons={[
+    'Stronger levels increase lock waits or aborts under contention.',
+    'The same level name behaves differently across databases.',
+    'Weak levels push the job of avoiding anomalies into application code.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Serializable for rules that depend on several rows (shifts, bookings, credit limits).',
+    'Snapshot for reports and long reads that need a consistent picture.',
+    'Read Committed with atomic writes and explicit locks on the hot path.',
+  ]}
+  avoid={[
+    'Read Uncommitted for any data that feeds a decision.',
+    'Serializable on very high-contention tables without measuring the abort rate.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is write skew?', a: 'Two transactions read the same set, decide based on it and write to different rows, together breaking a rule that each one respected in isolation.' },
+    { q: 'Why does Snapshot Isolation not prevent write skew?', a: 'It only detects a conflict when two transactions write the same row. In write skew the writes go to different rows, so both commit.' },
+    { q: 'Atomic write or SELECT FOR UPDATE?', a: 'Atomic write when the operation fits in one UPDATE, such as adding to a balance. FOR UPDATE when the decision depends on reading several rows before writing.' },
+    { q: 'What happens when you move to Serializable without changing the application?', a: 'Conflicting transactions start failing with serialization errors. Without retry, users see errors; with retry, the rule is protected.' },
+  ]}
+/>
+
+<Related slugs={['data/acid-base', 'data/consistency-models', 'foundations/concurrency', 'data-advanced/two-phase-commit']} />
+
+## Further reading
+
+- Hal Berenson et al., *A Critique of ANSI SQL Isolation Levels* (SIGMOD, 1995).
+- Michael Cahill, Uwe Röhm and Alan Fekete, *Serializable Isolation for Snapshot Databases* (SIGMOD, 2008).
+- PostgreSQL documentation, chapter *Transaction Isolation*.

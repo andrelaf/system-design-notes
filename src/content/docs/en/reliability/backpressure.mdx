@@ -1,0 +1,117 @@
+---
+title: Backpressure and load shedding
+description: How to stop a fast producer from drowning a slow consumer, with bounded queues, flow control, load shedding and dead letter queues.
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+When the producer sends faster than the consumer can process, the difference becomes a queue, and an unbounded queue grows until memory runs out or every item waits longer than it is worth. **Backpressure** is the consumer telling the sender to slow down. When the source cannot be slowed, the system does **load shedding**: it refuses the excess early, ideally the least important part. Messages that always fail go to a **dead letter queue** instead of blocking the rest.
+</TLDR>
+
+## The problem
+
+A payments service receives confirmations from a provider by webhook and puts them in an in-memory queue to process. One Friday the database slows down for 10 minutes. The service keeps accepting 2 thousand confirmations per second, processes 500, and the queue grows by 1,500 items per second. In 6 minutes memory runs out, the process dies and takes 540 thousand confirmations that lived only in memory.
+
+The mistake was not the slow database. It was accepting unbounded work while there was no way to do it.
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: How it works
+    accDescr: Elements: Producer, Bounded queue (10 thousand items), Consumer, full: wait or get 429/503, failed 5 times, Dead letter queue.
+    P["Producer"] --> Q[["Bounded queue<br/>(10 thousand items)"]]
+    Q --> C["Consumer"]
+    Q -.->|"full: wait or<br/>get 429/503"| P
+    C -.->|"failed 5 times"| D[["Dead letter<br/>queue"]]
+```
+
+1. **Bound everything**: queues, connection pools, requests in flight. A limit turns "dying slowly" into "refusing quickly".
+2. **Propagate the signal**: when the limit is hit, the producer gets a clear signal. It can block (the producer waits), refuse (`429` or `503` with `Retry-After`) or shrink the send window.
+3. **Drop what is no longer worth doing**: a request whose client already gave up (its 2-second timeout has passed) should not be processed.
+4. **Isolate poison messages**: a message that always fails goes to the dead letter queue, with the reason, for analysis and manual replay.
+
+<Formula
+  name="Little's law"
+  expr="items in queue = arrival rate × waiting time"
+  terms={[
+    { sym: 'arrival rate', desc: 'items per second entering the system' },
+    { sym: 'waiting time', desc: 'how long each item waits before being served' },
+  ]}
+/>
+
+Little's law gives the right size for the limit. If the consumer serves 500 per second and each item may wait at most 2 seconds, the queue needs no more than ~1,000 items. Any item beyond that will wait longer than allowed.
+
+## Ways to signal
+
+| Mechanism | How it signals | Where it shows up |
+|---|---|---|
+| **Blocking queue** | The producer stops until there is room | In-memory threads and channels |
+| **Credit-based flow control** | The consumer says how many items it accepts; the producer stays within it | TCP window, HTTP/2, gRPC, Reactive Streams |
+| **Pull instead of push** | The consumer fetches when it has capacity | Kafka consumers, workers pulling from queues |
+| **Refusal with a status code** | `429` or `503` with `Retry-After` | HTTP APIs, gateways |
+| **Adaptive limit** | The server tunes concurrent requests from observed latency | Concurrency-limit libraries |
+
+## Load shedding with priority
+
+When you must refuse, refuse what matters least first:
+
+- **Priority by type**: checkout and login go through; recommendations and telemetry are dropped.
+- **Priority by age**: requests that already waited longer than the client timeout leave the queue unprocessed.
+- **LIFO under pressure**: in overload, serving the newest requests first avoids spending time on requests whose client has already left.
+
+<Pitfall title="An unbounded queue as a shock absorber">
+An infinite queue seems to absorb spikes, but it only postpones the problem and worsens latency for everyone. When the spike passes, the system still spends minutes processing requests nobody is waiting for. Set a limit sized with Little's law and handle the excess explicitly.
+</Pitfall>
+
+<Pitfall title="Automatic retry on a poison message">
+A message with an invalid format always fails. With infinite retry it blocks the partition or ties up a worker forever, and the good messages behind it stop. Cap the attempts, move the message to the dead letter queue and alert when that queue grows.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Keeps the system stable and latency predictable under overload.',
+    'Failures become fast and explicit instead of slow and silent.',
+    'Prioritized shedding protects the operations that matter most.',
+  ]}
+  cons={[
+    'Part of the work is refused, and the producer must know how to handle that.',
+    'Badly tuned limits refuse load the system could have handled.',
+    'The dead letter queue needs a process for analysis and replay.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Any queue or pool between components with different capacities.',
+    'Public APIs exposed to spikes that may exceed capacity.',
+    'Event pipelines where one slow consumer must not take down the rest.',
+  ]}
+  avoid={[
+    'Dropping data that cannot be lost without first writing it to durable storage.',
+    'Refusing silently: every shed request needs a metric and a clear response.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is backpressure?', a: 'The mechanism by which a saturated consumer tells the producer to slow down, by blocking, credit, pull or refusal, instead of piling up unbounded work.' },
+    { q: 'Why is an unbounded queue dangerous?', a: 'It grows until memory runs out or items wait longer than they are worth processing. It turns overload into a slow, total failure.' },
+    { q: 'Backpressure or load shedding?', a: 'Backpressure when the source can be slowed, such as an internal producer. Load shedding when the source cannot be controlled, such as users on the internet.' },
+    { q: 'What happens to a message that always fails, without a dead letter queue?', a: 'It is retried forever and blocks the following messages in the same partition or ties up a worker. The dead letter queue isolates it for analysis.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'communication/messaging', 'security/rate-limiting', 'reliability/bulkhead']} />
+
+## Further reading
+
+- John D. C. Little, *A Proof for the Queuing Formula L = λW* (Operations Research, 1961).
+- *Reactive Streams* specification for the JVM, section on demand and backpressure.
+- RFC 9113, *HTTP/2*, section on flow control.

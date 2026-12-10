@@ -1,0 +1,106 @@
+---
+title: Multi-region active-active
+description: How to serve users from several regions at once, where each write should live, and what happens when a whole region goes down.
+level: advanced
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Running in **several active regions** lowers latency for distant users and lets you survive the loss of a whole region. The easy part is the stateless application; the hard part is **data**. There are three main approaches: a **home region per user** (each account writes in one region only), **write anywhere** with conflict resolution, and a **globally consistent database**, which pays cross-region latency on every write. In all of them, each region needs **spare capacity** to absorb the traffic of a region that went down.
+</TLDR>
+
+## The problem
+
+A personal finance app runs in São Paulo and is gaining users in Europe. Each screen makes 6 API calls, and each one crosses the ocean: ~200 ms round trip, more than 1 second per screen. On top of that, when the São Paulo region had a 3-hour outage last year, the app was down for everyone. The team wants both: speed for far-away users and survival when a region is lost.
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: How it works
+    accDescr: Elements: User, Geo DNS or global load balancer, Application South America, Application Europe, Database South America, Database Europe, Asynchronous replication between regions.
+    U(["User"]) --> G["Geo DNS or<br/>global load balancer"]
+    G --> A1["Application<br/>South America"]
+    G --> A2["Application<br/>Europe"]
+    A1 --> D1[("Database<br/>South America")]
+    A2 --> D2[("Database<br/>Europe")]
+    D1 <-.-> RP["Asynchronous replication<br/>between regions"]
+    D2 <-.-> RP
+```
+
+1. **Global routing**: geo DNS or an anycast load balancer sends each user to the nearest healthy region.
+2. **Stateless application in every region**: any instance serves any request, with local dependencies (cache, queues).
+3. **Data replicated between regions**: the shape of replication decides who may write what, and where.
+4. **Evacuation**: when a region fails, routing removes it and the others absorb the traffic.
+
+## Where writes live
+
+| Model | How it works | Write latency | Conflicts | Typical use |
+|---|---|---|---|---|
+| **Home region** | Each user or tenant has an owning region; the others hold read replicas | Local for users in their home region | None: only one region writes each record | SaaS, user accounts |
+| **Write anywhere** | Every region accepts writes and replicates to the others | Always local | Yes: settled by last write wins, CRDTs or business rules | Cart, presence, counters |
+| **Global consensus** | Writes committed by a majority of replicas across regions | One cross-region round trip (tens of ms) | None: a single order | Balances, inventory, data that must not diverge |
+
+In practice a system mixes the models: profile and preferences with a home region, the cart written anywhere and the balance under consensus.
+
+## Capacity and failover
+
+- **Capacity headroom**: with 2 regions, each must handle 100% of traffic, so it normally runs at 50% at most. With 3 regions, each runs at up to ~67% to absorb the loss of one.
+- **Data in flight**: with asynchronous replication, the last seconds of writes from the failed region may not have reached the others. That is the RPO of the model, and the business must accept it.
+- **Region return**: before taking traffic back, the recovered region must reconcile what it missed and warm its caches.
+- **Drills**: evacuating a region on purpose, with real traffic, is the only way to know failover works.
+
+<Pitfall title="A hidden single-region dependency">
+Everything runs in two regions except the authentication service, the container image registry or the internal DNS, which stayed in one. When that region falls, the other stops too. List the dependencies of each critical path and confirm each one exists in every region.
+</Pitfall>
+
+<Pitfall title="Write anywhere with no conflict rule">
+If two regions accept the same change at the same time and replication uses clock-based "last write wins", one change silently disappears. Decide the model for each kind of data: home region, CRDT or consensus. Do not leave the choice to the database default.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Low latency for users in many parts of the world.',
+    'Survives the loss of a whole region with an RTO of minutes.',
+    'Every region capacity is tested daily by real traffic.',
+  ]}
+  cons={[
+    'Much higher infrastructure cost, with headroom to absorb a region.',
+    'Data forces a choice between conflicts, consensus latency or a home region.',
+    'Operations, deploys and observability become much more complex.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Users on different continents with strict latency needs.',
+    'Required availability above what a single region offers.',
+    'Data residency rules that force keeping each customer in their region.',
+  ]}
+  avoid={[
+    'Systems that tolerate hours of downtime: cross-region backups and a DR plan cost far less.',
+    'Before making good use of several availability zones within one region.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a home region per user?', a: 'A model where each user or tenant has a single region that accepts their writes, while the others keep read replicas. It avoids conflicts without global consensus.' },
+    { q: 'Why does each region need spare capacity?', a: 'When a region fails, the others receive its traffic. With 2 regions, each must run at about 50% at most to absorb the other.' },
+    { q: 'Write anywhere or global consensus?', a: 'Write anywhere gives local latency but creates conflicts, good for data that can be merged. Global consensus avoids conflicts at the cost of a cross-region round trip, good for balances and inventory.' },
+    { q: 'What is lost when a region with asynchronous replication fails?', a: 'Writes confirmed locally that had not yet reached the other regions. That window is the RPO of the model.' },
+  ]}
+/>
+
+<Related slugs={['reliability/spof-disaster-recovery', 'reliability/cell-based-architecture', 'data/replication', 'data-advanced/crdts']} />
+
+## Further reading
+
+- James C. Corbett et al., *Spanner: Google's Globally-Distributed Database* (OSDI, 2012).
+- AWS Well-Architected Framework, *Reliability* pillar, section on disaster recovery strategies.
+- Marc Shapiro et al., *Conflict-free Replicated Data Types* (SSS, 2011).

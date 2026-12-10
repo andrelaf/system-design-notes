@@ -1,0 +1,124 @@
+---
+title: Hashing consistente
+description: Como distribuir chaves entre nós de forma que adicionar ou remover um nó mova só uma pequena fração dos dados.
+level: intermediate
+sidebar:
+  order: 10
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Com `hash(chave) % N`, mudar o número de nós remapeia quase todas as chaves. O **hashing consistente** coloca chaves e nós num mesmo **anel** de valores de hash: cada chave pertence ao primeiro nó que aparece depois dela no sentido horário. Assim, entrar ou sair um nó move só as chaves do trecho vizinho. **Nós virtuais** equilibram a carga, e o mesmo anel define onde ficam as réplicas.
+</TLDR>
+
+## O problema
+
+Um cluster de cache com 8 nós guarda sessões de usuário. Na Black Friday, a equipe adiciona um nono nó. Com `hash(sessaoId) % 8` virando `% 9`, cerca de 89% das sessões passam a apontar para outro nó. Para o cache, isso é quase um esvaziamento total: as leituras caem no banco ao mesmo tempo, justamente no pico.
+
+O que se quer é o contrário: ao crescer de 8 para 9 nós, só a fatia que o novo nó assume deveria mudar de lugar, perto de 1/9 das chaves.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Chave: sessao-42, hash da chave, posição 0x7A no anel, Anel de 0 a 2^32, nós em posições fixas, Primeiro nó no sentido horário, Nó B, vnode B-3, Réplicas: os 2 nós, distintos seguintes.
+    K["Chave: sessao-42"] -->|"hash da chave"| P["Posição 0x7A no anel"]
+    A["Anel de 0 a 2^32<br/>nós em posições fixas"] --> W
+    P --> W{"Primeiro nó no<br/>sentido horário"}
+    W --> B["Nó B<br/>(vnode B-3)"]
+    B -.->|"réplicas"| R["Os 2 nós distintos<br/>seguintes"]
+```
+
+1. **O anel** é o espaço de saída da função de hash (por exemplo, 0 a 2³²), com as pontas unidas.
+2. **Cada nó** recebe uma ou mais posições no anel, calculadas pelo hash do seu identificador.
+3. **Cada chave** é transformada pelo mesmo hash e anda no sentido horário até encontrar o primeiro nó. Esse é o dono.
+4. **Quando um nó entra**, ele assume só o trecho entre a sua posição e a do nó anterior. Quando sai, o trecho dele passa para o vizinho seguinte. O resto do anel não muda.
+
+<Formula
+  name="Fração de chaves movidas ao adicionar um nó"
+  expr="hash % N: ≈ N/(N+1)   |   anel: ≈ 1/(N+1)"
+  terms={[
+    { sym: 'N', desc: 'número de nós antes da mudança' },
+  ]}
+/>
+
+## Nós virtuais
+
+Com uma posição por nó, os trechos do anel saem com tamanhos muito diferentes, e um nó pode ficar com o dobro de chaves de outro. A solução são os **nós virtuais** (vnodes): cada máquina física ocupa dezenas ou centenas de posições (`B-1`, `B-2`, ...).
+
+- **Equilíbrio**: com 100 a 200 vnodes por máquina, a diferença de carga entre nós cai para poucos por cento.
+- **Capacidade desigual**: uma máquina com o dobro de memória recebe o dobro de vnodes.
+- **Saída suave**: quando um nó cai, seus trechos se espalham por vários vizinhos em vez de sobrecarregar um só.
+
+## Réplicas no anel
+
+Para guardar 3 cópias, o dono é o primeiro nó no sentido horário, e as réplicas são os **próximos nós físicos distintos** no anel. A palavra "distintos" importa: com vnodes, as duas posições seguintes podem ser da mesma máquina, e aí as três cópias estariam num lugar só. Sistemas que levam isso a sério também pulam nós da mesma zona de disponibilidade.
+
+## Alternativas
+
+| Técnica | Ideia | Bom para | Limite |
+|---|---|---|---|
+| **Anel com vnodes** | Chave vai ao próximo nó no anel | Clusters que mudam de tamanho, réplicas por vizinhança | Precisa manter a tabela de posições |
+| **Rendezvous (HRW)** | Para cada chave, calcula `hash(chave, nó)` para todos os nós e escolhe o maior | Poucos nós, sem estado para guardar | Custo O(N) por chave |
+| **Jump hash** | Função que leva chave e N a um balde, sem tabela | Distribuição perfeita e muito rápida | Nós só entram ou saem no fim da lista |
+| **Diretório** | Tabela explícita chave ou faixa para nó | Mover clientes específicos | O diretório vira dependência crítica |
+
+## Onde aparece
+
+- **Caches distribuídos**: clientes de Memcached e Redis usam o anel para escolher o servidor sem um coordenador.
+- **Bancos sem líder**: Cassandra e o modelo do Dynamo usam o anel para decidir dono e réplicas.
+- **Balanceadores com afinidade**: mandam o mesmo usuário ao mesmo servidor mesmo quando o pool muda.
+
+<Pitfall title="Réplicas na mesma máquina">
+Com vnodes, os próximos pontos no anel podem pertencer ao mesmo servidor físico. Se a escolha de réplicas não pula posições repetidas, as três cópias de uma chave ficam numa máquina só, e uma falha perde todas. A regra é andar pelo anel até achar N máquinas distintas, de preferência em zonas distintas.
+</Pitfall>
+
+<Pitfall title="Chave quente continua quente">
+Hashing consistente espalha chaves, não acessos. Uma única chave muito lida (o perfil de uma celebridade, o produto em promoção) continua indo para o mesmo nó. Para isso valem cache local, réplicas extras só para essa chave ou salting.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Mudar o tamanho do cluster move só cerca de 1/N das chaves.',
+    'Qualquer cliente calcula o dono da chave sozinho, sem consultar um coordenador.',
+    'O mesmo anel define dono e réplicas de forma determinística.',
+  ]}
+  cons={[
+    'Sem nós virtuais, a carga fica desequilibrada.',
+    'Todos os clientes precisam ver a mesma lista de nós, ou mandam chaves para lugares diferentes.',
+    'Não resolve chaves quentes nem consultas por faixa.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Cache ou armazenamento chave-valor cujo número de nós muda com frequência.',
+    'Clientes que precisam rotear sem consultar um serviço central.',
+    'Bancos sem líder que distribuem réplicas por vizinhança.',
+  ]}
+  avoid={[
+    'Quando a consulta principal é por faixa de chaves (use particionamento por intervalo).',
+    'Clusters pequenos e fixos, em que `hash % N` ou um diretório é mais simples.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é hashing consistente?', a: 'Um esquema em que chaves e nós ocupam posições no mesmo anel de hash, e cada chave pertence ao primeiro nó no sentido horário. Mudar um nó só move as chaves do trecho vizinho.' },
+    { q: 'Por que usar nós virtuais?', a: 'Porque uma posição por nó gera trechos de tamanhos desiguais. Muitas posições por máquina equilibram a carga e espalham os dados de um nó que cai por vários vizinhos.' },
+    { q: 'Anel com vnodes ou rendezvous hashing?', a: 'O anel escala bem para muitos nós e facilita réplicas por vizinhança. O rendezvous é mais simples e não guarda estado, mas calcula um hash por nó para cada chave.' },
+    { q: 'O que acontece se dois clientes tiverem listas de nós diferentes?', a: 'Eles calculam donos diferentes para a mesma chave: um grava num nó e o outro lê de outro. A lista de membros precisa ser distribuída de forma consistente, por gossip ou por um serviço de configuração.' },
+  ]}
+/>
+
+<Related slugs={['data/sharding', 'data/replication', 'data/caching', 'architecture/load-balancing']} />
+
+## Para aprofundar
+
+- David Karger et al., *Consistent Hashing and Random Trees* (STOC, 1997).
+- David Thaler e Chinya Ravishankar, *Using Name-Based Mappings to Increase Hit Rates* (IEEE/ACM Transactions on Networking, 1998), a origem do rendezvous hashing.
+- John Lamping e Eric Veach, *A Fast, Minimal Memory, Consistent Hash Algorithm* (2014), o jump hash.

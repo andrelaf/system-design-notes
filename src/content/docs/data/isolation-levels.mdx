@@ -1,0 +1,118 @@
+---
+title: Níveis de isolamento
+description: O que cada nível de isolamento de transação permite e impede, com as anomalias que aparecem em produção quando o nível é fraco demais.
+level: intermediate
+sidebar:
+  order: 11
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O "I" do ACID não é tudo ou nada. Cada banco oferece **níveis de isolamento** que definem quais **anomalias** transações concorrentes podem ver: leitura suja, leitura não repetível, fantasma, atualização perdida e **write skew**. Níveis mais fortes impedem mais anomalias e custam mais bloqueios ou mais abortos. O padrão de muitos bancos (Read Committed) deixa passar anomalias que viram bugs de dinheiro e de estoque.
+</TLDR>
+
+## O problema
+
+Uma clínica exige que pelo menos um médico fique de plantão. Ana e Bruno estão escalados e, no mesmo segundo, os dois pedem para sair. Cada transação faz a mesma coisa: conta quantos médicos estão de plantão, vê 2, e remove o próprio nome. As duas confirmam. Resultado: zero médicos, e nenhuma transação fez nada errado sozinha.
+
+Esse é o **write skew**, e ele passa ileso em Read Committed e até em Snapshot Isolation. Entender os níveis é saber qual regra de negócio cada um protege.
+
+## As anomalias
+
+- **Leitura suja**: ler um dado que outra transação escreveu e ainda não confirmou. Se ela desfizer, você agiu sobre algo que nunca existiu.
+- **Leitura não repetível**: ler a mesma linha duas vezes na transação e ver valores diferentes, porque outra transação confirmou no meio.
+- **Fantasma**: repetir uma consulta por condição (`WHERE plantao = true`) e ver linhas novas ou sumidas.
+- **Atualização perdida**: duas transações leem o saldo 100, cada uma soma 10 e grava 110. Uma das somas desaparece.
+- **Write skew**: duas transações leem o mesmo conjunto, decidem com base nele e escrevem em linhas **diferentes**, violando juntas uma regra que cada uma respeitou.
+
+## Os níveis
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Os níveis
+    accDescr: Elementos: Read Uncommitted permite quase tudo, Read Committed sem leitura suja, Snapshot / Repeatable Read cada transação vê uma foto, Serializable equivale a uma fila.
+    RU["Read Uncommitted<br/>permite quase tudo"] --> RC["Read Committed<br/>sem leitura suja"]
+    RC --> SI["Snapshot / Repeatable Read<br/>cada transação vê uma foto"]
+    SI --> SR["Serializable<br/>equivale a uma fila"]
+```
+
+| Nível | Impede | Ainda permite | Como costuma ser implementado |
+|---|---|---|---|
+| **Read Uncommitted** | Quase nada | Todas as anomalias | Raramente usado |
+| **Read Committed** | Leitura suja | Não repetível, fantasma, atualização perdida, write skew | Cada comando lê a versão confirmada mais recente |
+| **Snapshot Isolation** | Leitura suja, não repetível, a maior parte dos fantasmas, atualização perdida (em muitos bancos) | Write skew | MVCC: a transação inteira lê de uma foto do início |
+| **Serializable** | Todas | Nada | Bloqueio em duas fases (2PL) ou SSI, que aborta transações em conflito |
+
+O padrão do PostgreSQL e do Oracle é Read Committed. O do MySQL InnoDB é Repeatable Read, que na prática se comporta como snapshot nas leituras simples. O nome do nível não garante o mesmo comportamento entre bancos: confira a documentação do seu.
+
+## Como corrigir sem ir para Serializable
+
+```sql
+-- Atualização perdida: deixe o banco somar, em vez de ler e gravar
+UPDATE contas SET saldo = saldo + 10 WHERE contaId = 7;
+
+-- Write skew: trave as linhas que a decisão leu
+BEGIN;
+SELECT medicoId FROM plantao WHERE turnoId = 12 AND ativo = true FOR UPDATE;
+-- conta, decide e só então remove o próprio nome
+UPDATE plantao SET ativo = false WHERE turnoId = 12 AND medicoId = 3;
+COMMIT;
+```
+
+- **Escrita atômica**: `saldo = saldo + 10` elimina a leitura que abria espaço para a perda.
+- **`SELECT ... FOR UPDATE`**: trava as linhas lidas, e a segunda transação espera a primeira.
+- **Versão otimista**: grave com `WHERE versao = 4` e trate zero linhas afetadas como conflito.
+- **Restrição no banco**: uma `UNIQUE` ou `CHECK` transforma a regra em algo que o banco garante sozinho.
+
+<Pitfall title="Confiar no nível padrão">
+Muitas equipes nunca mudaram o nível e assumem que "transação" significa "seguro". Em Read Committed, o padrão ler, calcular e gravar perde atualizações sob concorrência, e o bug só aparece em pico. Revise cada fluxo que lê para decidir e escreve depois.
+</Pitfall>
+
+<Pitfall title="Serializable sem retry">
+Em Serializable com SSI, o banco aborta uma das transações em conflito com um erro de serialização. Se a aplicação não repete a transação, o usuário vê falhas aleatórias. Subir o nível exige um laço de retry com limite em volta da transação inteira.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Níveis mais fortes eliminam classes inteiras de bugs de concorrência.',
+    'Snapshot Isolation dá leituras consistentes sem bloquear escritores.',
+    'Serializable deixa o código escrito como se não houvesse concorrência.',
+  ]}
+  cons={[
+    'Níveis mais fortes aumentam esperas por bloqueio ou abortos sob contenção.',
+    'O mesmo nome de nível se comporta diferente entre bancos.',
+    'Níveis fracos empurram para o código a responsabilidade de evitar anomalias.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Serializable para regras que dependem de várias linhas (escalas, reservas, limites de crédito).',
+    'Snapshot para relatórios e leituras longas que precisam de uma foto consistente.',
+    'Read Committed com escritas atômicas e travas explícitas no caminho quente.',
+  ]}
+  avoid={[
+    'Read Uncommitted em qualquer dado que influencie uma decisão.',
+    'Serializable em tabelas de altíssima contenção sem medir a taxa de abortos.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é write skew?', a: 'Duas transações leem o mesmo conjunto, decidem com base nele e escrevem em linhas diferentes, violando juntas uma regra que cada uma respeitou isoladamente.' },
+    { q: 'Por que Snapshot Isolation não impede write skew?', a: 'Porque ele só detecta conflito quando duas transações escrevem na mesma linha. No write skew as escritas são em linhas diferentes, então as duas confirmam.' },
+    { q: 'Escrita atômica ou SELECT FOR UPDATE?', a: 'Escrita atômica quando a operação cabe num único UPDATE, como somar a um saldo. FOR UPDATE quando a decisão depende de ler várias linhas antes de escrever.' },
+    { q: 'O que acontece ao subir para Serializable sem mudar a aplicação?', a: 'Transações em conflito começam a falhar com erro de serialização. Sem retry, isso vira erro para o usuário; com retry, a regra fica protegida.' },
+  ]}
+/>
+
+<Related slugs={['data/acid-base', 'data/consistency-models', 'foundations/concurrency', 'data-advanced/two-phase-commit']} />
+
+## Para aprofundar
+
+- Hal Berenson et al., *A Critique of ANSI SQL Isolation Levels* (SIGMOD, 1995).
+- Michael Cahill, Uwe Röhm e Alan Fekete, *Serializable Isolation for Snapshot Databases* (SIGMOD, 2008).
+- Documentação do PostgreSQL, capítulo *Transaction Isolation*.

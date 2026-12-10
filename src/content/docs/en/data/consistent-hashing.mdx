@@ -1,0 +1,124 @@
+---
+title: Consistent hashing
+description: How to spread keys across nodes so that adding or removing a node moves only a small fraction of the data.
+level: intermediate
+sidebar:
+  order: 10
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+With `hash(key) % N`, changing the number of nodes remaps almost every key. **Consistent hashing** puts keys and nodes on the same **ring** of hash values: each key belongs to the first node found after it, going clockwise. A node joining or leaving moves only the keys in its neighbouring slice. **Virtual nodes** balance the load, and the same ring decides where replicas live.
+</TLDR>
+
+## The problem
+
+A cache cluster of 8 nodes holds user sessions. On Black Friday the team adds a ninth node. With `hash(sessionId) % 8` becoming `% 9`, about 89% of sessions now point at a different node. For a cache that is close to a full flush: reads fall through to the database all at once, right at peak.
+
+What you want is the opposite: growing from 8 to 9 nodes should only move the slice the new node takes over, close to 1/9 of the keys.
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: How it works
+    accDescr: Elements: Key: session-42, hash of the key, Position 0x7A on the ring, Ring from 0 to 2^32, nodes at fixed positions, First node going clockwise, Node B, vnode B-3, replicas, The next 2, distinct nodes.
+    K["Key: session-42"] -->|"hash of the key"| P["Position 0x7A on the ring"]
+    A["Ring from 0 to 2^32<br/>nodes at fixed positions"] --> W
+    P --> W{"First node going<br/>clockwise"}
+    W --> B["Node B<br/>(vnode B-3)"]
+    B -.->|"replicas"| R["The next 2<br/>distinct nodes"]
+```
+
+1. **The ring** is the output space of the hash function (say 0 to 2³²) with its ends joined.
+2. **Each node** gets one or more positions on the ring, computed by hashing its identifier.
+3. **Each key** goes through the same hash and walks clockwise to the first node. That node owns it.
+4. **When a node joins**, it takes over only the slice between its position and the previous node. When it leaves, its slice passes to the next neighbour. The rest of the ring is untouched.
+
+<Formula
+  name="Fraction of keys moved when adding a node"
+  expr="hash % N: ≈ N/(N+1)   |   ring: ≈ 1/(N+1)"
+  terms={[
+    { sym: 'N', desc: 'number of nodes before the change' },
+  ]}
+/>
+
+## Virtual nodes
+
+With one position per node, ring slices come out very uneven, and one node can hold twice the keys of another. The fix is **virtual nodes** (vnodes): each physical machine takes tens or hundreds of positions (`B-1`, `B-2`, ...).
+
+- **Balance**: with 100 to 200 vnodes per machine, the load gap between nodes drops to a few percent.
+- **Uneven capacity**: a machine with twice the memory gets twice the vnodes.
+- **Gentle failure**: when a node dies, its slices spread across many neighbours instead of landing on one.
+
+## Replicas on the ring
+
+To keep 3 copies, the owner is the first node clockwise and the replicas are the **next distinct physical nodes** on the ring. "Distinct" matters: with vnodes, the next two positions may belong to the same machine, and then all three copies would sit in one place. Systems that take this seriously also skip nodes in the same availability zone.
+
+## Alternatives
+
+| Technique | Idea | Good for | Limit |
+|---|---|---|---|
+| **Ring with vnodes** | Key goes to the next node on the ring | Clusters that change size, neighbour-based replicas | Must keep the position table |
+| **Rendezvous (HRW)** | For each key, compute `hash(key, node)` for every node and pick the highest | Few nodes, nothing to store | O(N) cost per key |
+| **Jump hash** | A function mapping key and N to a bucket, no table | Perfect, very fast distribution | Nodes can only join or leave at the end of the list |
+| **Directory** | Explicit table from key or range to node | Moving specific customers | The directory becomes a critical dependency |
+
+## Where it shows up
+
+- **Distributed caches**: Memcached and Redis clients use the ring to pick a server without a coordinator.
+- **Leaderless databases**: Cassandra and the Dynamo model use the ring to decide owner and replicas.
+- **Load balancers with affinity**: send the same user to the same server even as the pool changes.
+
+<Pitfall title="Replicas on the same machine">
+With vnodes, the next points on the ring may belong to the same physical server. If replica selection does not skip repeats, all three copies of a key end up on one machine and a single failure loses them all. Walk the ring until you find N distinct machines, ideally in distinct zones.
+</Pitfall>
+
+<Pitfall title="A hot key stays hot">
+Consistent hashing spreads keys, not traffic. A single heavily read key (a celebrity profile, the product on sale) still goes to the same node. Handle that with a local cache, extra replicas for that key only, or salting.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Resizing the cluster moves only about 1/N of the keys.',
+    'Any client computes the owner of a key on its own, with no coordinator.',
+    'The same ring decides owner and replicas deterministically.',
+  ]}
+  cons={[
+    'Without virtual nodes, load is unbalanced.',
+    'Every client must see the same node list, or they send keys to different places.',
+    'Does not solve hot keys or range queries.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'A cache or key-value store whose node count changes often.',
+    'Clients that must route without asking a central service.',
+    'Leaderless databases that place replicas by neighbourhood.',
+  ]}
+  avoid={[
+    'When the main query is by key range (use range partitioning).',
+    'Small, fixed clusters, where `hash % N` or a directory is simpler.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is consistent hashing?', a: 'A scheme where keys and nodes take positions on the same hash ring, and each key belongs to the first node clockwise. Changing a node only moves keys in the neighbouring slice.' },
+    { q: 'Why use virtual nodes?', a: 'One position per node produces uneven slices. Many positions per machine balance the load and spread the data of a failed node across many neighbours.' },
+    { q: 'Ring with vnodes or rendezvous hashing?', a: 'The ring scales well to many nodes and makes neighbour-based replicas easy. Rendezvous is simpler and stateless, but computes one hash per node for every key.' },
+    { q: 'What happens if two clients have different node lists?', a: 'They compute different owners for the same key: one writes to a node and the other reads from another. Membership must be distributed consistently, via gossip or a configuration service.' },
+  ]}
+/>
+
+<Related slugs={['data/sharding', 'data/replication', 'data/caching', 'architecture/load-balancing']} />
+
+## Further reading
+
+- David Karger et al., *Consistent Hashing and Random Trees* (STOC, 1997).
+- David Thaler and Chinya Ravishankar, *Using Name-Based Mappings to Increase Hit Rates* (IEEE/ACM Transactions on Networking, 1998), the origin of rendezvous hashing.
+- John Lamping and Eric Veach, *A Fast, Minimal Memory, Consistent Hash Algorithm* (2014), the jump hash.

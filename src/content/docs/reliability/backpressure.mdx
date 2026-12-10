@@ -1,0 +1,117 @@
+---
+title: Backpressure e descarte de carga
+description: Como impedir que um produtor rápido afogue um consumidor lento, com filas limitadas, controle de fluxo, descarte de carga e filas de mensagens mortas.
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quando o produtor envia mais rápido do que o consumidor processa, a diferença vira fila, e uma fila sem limite cresce até acabar a memória ou até cada item esperar mais do que vale. **Backpressure** é o consumidor sinalizar "mais devagar" a quem envia. Quando não dá para desacelerar a origem, o sistema faz **descarte de carga**: recusa cedo o excesso, de preferência o menos importante. Mensagens que falham sempre vão para uma **fila de mensagens mortas** em vez de travar as outras.
+</TLDR>
+
+## O problema
+
+Um serviço de pagamentos recebe confirmações de um provedor via webhook e as grava numa fila em memória para processar. Numa sexta-feira, o banco fica lento por 10 minutos. O serviço continua aceitando 2 mil confirmações por segundo, processa 500, e a fila cresce 1.500 itens por segundo. Em 6 minutos, a memória acaba, o processo morre e leva consigo 540 mil confirmações que estavam só na memória.
+
+O erro não foi o banco ficar lento. Foi aceitar trabalho sem limite enquanto não havia como fazê-lo.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Produtor, Fila limitada (10 mil itens), Consumidor, cheia: espere ou receba 429/503, falhou 5 vezes, Fila de mensagens mortas.
+    P["Produtor"] --> Q[["Fila limitada<br/>(10 mil itens)"]]
+    Q --> C["Consumidor"]
+    Q -.->|"cheia: espere ou<br/>receba 429/503"| P
+    C -.->|"falhou 5 vezes"| D[["Fila de<br/>mensagens mortas"]]
+```
+
+1. **Limite tudo**: filas, pools de conexão, número de requisições em andamento. Um limite transforma "morrer devagar" em "recusar rápido".
+2. **Propague o sinal**: quando o limite enche, o produtor recebe um sinal claro. Pode ser bloquear (o produtor espera), recusar (`429` ou `503` com `Retry-After`) ou reduzir a janela de envio.
+3. **Descarte o que não vale mais**: um pedido cujo cliente já desistiu (timeout de 2 segundos passado) não deve ser processado.
+4. **Isole as mensagens venenosas**: uma mensagem que falha sempre vai para a fila de mensagens mortas, com o motivo, para análise e reprocessamento manual.
+
+<Formula
+  name="Lei de Little"
+  expr="itens na fila = taxa de chegada × tempo de espera"
+  terms={[
+    { sym: 'taxa de chegada', desc: 'itens por segundo que entram no sistema' },
+    { sym: 'tempo de espera', desc: 'quanto cada item fica até ser atendido' },
+  ]}
+/>
+
+A Lei de Little dá o tamanho certo do limite. Se o consumidor atende 500 por segundo e cada item pode esperar no máximo 2 segundos, a fila não precisa de mais de ~1.000 itens. Qualquer item além disso vai esperar mais do que o permitido.
+
+## Formas de sinalizar
+
+| Mecanismo | Como sinaliza | Onde aparece |
+|---|---|---|
+| **Fila bloqueante** | O produtor fica parado até haver espaço | Threads e canais em memória |
+| **Controle de fluxo por crédito** | O consumidor diz quantos itens aceita; o produtor não passa disso | Janela do TCP, HTTP/2, gRPC, Reactive Streams |
+| **Pull em vez de push** | O consumidor busca quando tem capacidade | Consumidores de Kafka, workers que puxam de filas |
+| **Recusa com código** | `429` ou `503` com `Retry-After` | APIs HTTP, gateways |
+| **Limite adaptativo** | O servidor ajusta o número de requisições simultâneas pela latência observada | Bibliotecas de limite de concorrência |
+
+## Descarte de carga com prioridade
+
+Quando é preciso recusar, recuse primeiro o que menos importa:
+
+- **Prioridade por tipo**: checkout e login passam; recomendações e telemetria são descartadas.
+- **Prioridade por idade**: pedidos que já esperaram mais que o timeout do cliente saem da fila sem processar.
+- **LIFO sob pressão**: em sobrecarga, atender os pedidos mais novos primeiro evita gastar tempo com pedidos cujo cliente já foi embora.
+
+<Pitfall title="Fila sem limite como amortecedor">
+Uma fila infinita parece absorver picos, mas só adia o problema e piora a latência de todos. Quando o pico passa, o sistema ainda vai levar minutos processando pedidos que ninguém espera mais. Defina um limite calculado pela Lei de Little e trate o excesso de forma explícita.
+</Pitfall>
+
+<Pitfall title="Retry automático sobre uma mensagem venenosa">
+Uma mensagem com formato inválido falha sempre. Com retry infinito, ela bloqueia a partição ou consome o worker para sempre, e as mensagens boas atrás dela param. Limite as tentativas, mova a mensagem para a fila de mensagens mortas e alerte quando essa fila crescer.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Mantém o sistema estável e a latência previsível sob sobrecarga.',
+    'Falhas ficam rápidas e explícitas, em vez de lentas e silenciosas.',
+    'Priorizar descarte protege as operações que mais importam.',
+  ]}
+  cons={[
+    'Parte do trabalho é recusada, e o produtor precisa saber lidar com isso.',
+    'Limites mal calibrados recusam carga que o sistema aguentaria.',
+    'A fila de mensagens mortas exige processo de análise e reprocessamento.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Qualquer fila ou pool entre componentes com capacidades diferentes.',
+    'APIs públicas sujeitas a picos que podem exceder a capacidade.',
+    'Pipelines de eventos em que um consumidor lento não pode derrubar o resto.',
+  ]}
+  avoid={[
+    'Descartar dados que não podem ser perdidos sem antes gravá-los em armazenamento durável.',
+    'Recusar silenciosamente: todo descarte precisa de métrica e de resposta clara.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é backpressure?', a: 'O mecanismo pelo qual um consumidor saturado sinaliza ao produtor para desacelerar, por bloqueio, crédito, pull ou recusa, em vez de acumular trabalho sem limite.' },
+    { q: 'Por que uma fila sem limite é perigosa?', a: 'Porque ela cresce até esgotar a memória ou até os itens esperarem mais do que vale processá-los. Ela transforma sobrecarga em falha lenta e total.' },
+    { q: 'Backpressure ou descarte de carga?', a: 'Backpressure quando dá para desacelerar a origem, como um produtor interno. Descarte de carga quando a origem não pode ser controlada, como usuários na internet.' },
+    { q: 'O que acontece com uma mensagem que falha sempre, sem fila de mensagens mortas?', a: 'Ela é repetida sem fim e bloqueia as mensagens seguintes da mesma partição ou ocupa um worker. A fila de mensagens mortas a isola para análise.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'communication/messaging', 'security/rate-limiting', 'reliability/bulkhead']} />
+
+## Para aprofundar
+
+- John D. C. Little, *A Proof for the Queuing Formula L = λW* (Operations Research, 1961).
+- Especificação *Reactive Streams* para a JVM, seção sobre demanda e backpressure.
+- RFC 9113, *HTTP/2*, seção sobre controle de fluxo.

@@ -1,0 +1,136 @@
+---
+title: Consensus and quorum
+description: How a group of nodes agrees on a value despite failures, why a majority is enough, and what it costs in latency.
+level: advanced
+sidebar:
+  order: 6
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Consensus** is getting several nodes to agree on a sequence of decisions, even while some crash or slow down. The core piece is the **quorum**: a set of nodes large enough that any two quorums always overlap. With a **majority**, a 5-node cluster accepts writes with 2 nodes down and never makes two conflicting decisions. Raft and Paxos use this to keep a **replicated log**; leaderless databases use tunable read and write quorums.
+</TLDR>
+
+## The problem
+
+Three replicas hold an account balance. A network partition cuts replica A off from replicas B and C. One client reaches A and debits 80; another reaches B and debits 50 from the same balance of 100. If each side accepts the write on its own, when the network heals there are two incompatible histories and no rule says which one wins.
+
+The way out is to require that every decision is approved by a group that **always overlaps** any other group able to decide. With 3 nodes, that is the majority: 2. The side holding only A cannot decide anything.
+
+## Why a majority
+
+<Formula
+  name="Quorum size and tolerated failures"
+  expr="quorum = ⌊N/2⌋ + 1     |     tolerated failures = N − quorum"
+  terms={[
+    { sym: 'N', desc: 'number of voting nodes in the cluster' },
+  ]}
+/>
+
+| Nodes | Quorum | Tolerated failures | Note |
+|---|---|---|---|
+| 1 | 1 | 0 | No tolerance |
+| 3 | 2 | 1 | The minimum for production |
+| 4 | 3 | 1 | Costs more than 3 and tolerates the same |
+| 5 | 3 | 2 | Allows maintenance with one failure at the same time |
+| 7 | 4 | 3 | Rare: every write waits for more nodes |
+
+Consensus clusters have an **odd** size because one more node on an even count does not raise tolerance, only latency.
+
+## Replicated log
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagram: Replicated log
+    accDescr: Participants: Client, Leader, Follower 1, Follower 2. Steps: Client → Leader: debit 80 from account 7, Leader → Follower 1: append entry 41 to the log, Leader → Follower 2: append entry 41 to the log, Follower 1 → Leader: written, 2 of 3 wrote it: entry 41 committed, Leader → Client: ok, Follower 2 → Leader: written (late, no problem).
+    participant C as Client
+    participant L as Leader
+    participant F1 as Follower 1
+    participant F2 as Follower 2
+    C->>L: debit 80 from account 7
+    L->>F1: append entry 41 to the log
+    L->>F2: append entry 41 to the log
+    F1-->>L: written
+    Note over L: 2 of 3 wrote it: entry 41 committed
+    L-->>C: ok
+    F2-->>L: written (late, no problem)
+```
+
+Instead of agreeing on each value in isolation, the nodes agree on the **order of a log** of commands. Each node applies the log in the same order to its copy of the state, and they all reach the same result. This is **state machine replication**.
+
+- **Commit**: an entry is committed only once a majority has written it to disk. The slow follower does not delay the answer.
+- **Terms**: each leader mandate has a number. Messages from an old term are refused, which stops an isolated leader from going on deciding.
+- **Reads**: reading from the leader without checking can return stale data if it already lost its role without knowing. Linearizable reads confirm leadership with a majority before answering, or rely on a **lease** with bounded clock drift.
+
+## Paxos in one sentence
+
+Paxos solves the same problem in two phases: a proposer asks a majority to promise to ignore older proposals (**prepare**) and then asks them to accept a value (**accept**), inheriting any value a member of that majority already accepted. Raft reorganizes these ideas around a strong leader and a log, which makes it easier to implement and explain.
+
+## Quorums in leaderless databases
+
+Dynamo-style databases have no leader. Each write goes to N replicas and waits for W answers; each read asks R replicas.
+
+<Formula
+  name="A read sees the latest committed write"
+  expr="R + W > N"
+  terms={[
+    { sym: 'N', desc: 'replicas of each key' },
+    { sym: 'W', desc: 'acknowledgements required on write' },
+    { sym: 'R', desc: 'answers required on read' },
+  ]}
+/>
+
+With N = 3, W = 2 and R = 2, every read overlaps at least one replica holding the latest write. With W = 1 and R = 1 everything is faster and more available, but reads may return stale data. Unlike Raft, this does not order concurrent writes: conflicts are settled with timestamps, vector clocks or CRDTs.
+
+<Pitfall title="A consensus cluster split across two regions">
+With 4 nodes, 2 in each region, a network failure between the regions leaves each side with 2 nodes and neither has a majority: the system stops accepting writes. Use an odd count spread over at least three locations (for example 2 + 2 + 1), so that losing a whole location still leaves a majority.
+</Pitfall>
+
+<Pitfall title="Consensus on the path of every request">
+Every committed write needs at least one round trip to a majority and a disk write. Across regions that adds tens of milliseconds. Use consensus for metadata, configuration, locks and the order of critical events, not as the database for all high-volume traffic.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Never accepts conflicting decisions, even during network partitions.',
+    'Keeps working as long as a majority is up.',
+    'The replicated log gives every replica the same order of events.',
+  ]}
+  cons={[
+    'Every write costs a round trip to the majority and a disk write.',
+    'Without a majority the system stops accepting writes (it picks consistency over availability).',
+    'Implementing it from scratch is very risky; use mature libraries and services.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Cluster metadata and configuration, service discovery and distributed locks.',
+    'Databases that need linearizable writes with fault tolerance.',
+    'Safely choosing a single leader or partition owner.',
+  ]}
+  avoid={[
+    'Data where losing the order between concurrent writes is acceptable and availability comes first.',
+    'Building your own protocol instead of using etcd, ZooKeeper or the database consensus layer.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a quorum?', a: 'A subset of nodes large enough that any two quorums share at least one node. With a majority, two conflicting decisions are never both approved.' },
+    { q: 'Why do consensus clusters have an odd size?', a: 'Adding a node to an odd count raises the quorum without raising tolerated failures. Four nodes tolerate one failure, like three, and write more slowly.' },
+    { q: 'Raft or R + W > N quorums?', a: 'Raft orders every write through a leader and gives linearizability. R + W > N, without a leader, makes a read see the latest committed write but does not order concurrent writes.' },
+    { q: 'What happens in a 5-node cluster if 3 nodes fail?', a: 'Two remain, below the quorum of 3. The cluster stops committing writes until a majority is back, preserving consistency.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/leader-election', 'data/replication', 'data/consistency-models', 'data/cap-pacelc']} />
+
+## Further reading
+
+- Leslie Lamport, *Paxos Made Simple* (ACM SIGACT News, 2001).
+- Diego Ongaro and John Ousterhout, *In Search of an Understandable Consensus Algorithm* (USENIX ATC, 2014).
+- Fred Schneider, *Implementing Fault-Tolerant Services Using the State Machine Approach* (ACM Computing Surveys, 1990).

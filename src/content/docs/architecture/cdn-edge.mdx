@@ -1,0 +1,119 @@
+---
+title: CDN e computação na borda
+description: Como uma CDN aproxima conteúdo do usuário, o que dá para cachear com segurança e o que mudou com código rodando na borda.
+level: fundamental
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma **CDN** é uma rede de servidores espalhados pelo mundo (os **pontos de presença**, ou PoPs) que guardam cópias do seu conteúdo perto do usuário. Ela corta latência, absorve picos e protege a **origem** (seus servidores). O controle é feito por **cabeçalhos de cache** e pela **chave de cache**. Com **computação na borda**, a CDN também roda código: redirecionamentos, autenticação simples e personalização sem ir até a origem.
+</TLDR>
+
+## O problema
+
+Uma loja hospedada em São Paulo lança uma campanha que viraliza em Portugal. Cada imagem de produto atravessa o Atlântico, com ~200 ms de ida e volta, e a página leva 4 segundos para carregar. Ao mesmo tempo, 40 mil pessoas pedem as mesmas imagens, e os servidores da origem passam o dia servindo bytes idênticos.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Usuário em Lisboa, DNS ou anycast, PoP de Lisboa, Está no cache e válido?, sim, não, Escudo de origem (cache regional), Origem em São Paulo.
+    U(["Usuário em Lisboa"]) -->|"DNS ou anycast"| E["PoP de Lisboa"]
+    E --> C{"Está no cache<br/>e válido?"}
+    C -->|"sim"| U
+    C -->|"não"| S["Escudo de origem<br/>(cache regional)"]
+    S --> O["Origem em São Paulo"]
+```
+
+1. **Roteamento**: o DNS da CDN ou o **anycast** (o mesmo IP anunciado em vários lugares) leva o usuário ao PoP mais próximo.
+2. **Acerto**: se o objeto está no cache e dentro da validade, o PoP responde em poucos milissegundos.
+3. **Falha**: o PoP pede ao **escudo de origem**, um cache intermediário que concentra os pedidos de vários PoPs. Só ele fala com a origem.
+4. **Armazenamento**: a resposta volta, é guardada conforme os cabeçalhos e serve os próximos usuários.
+
+## Controlando o cache
+
+| Cabeçalho ou conceito | O que faz | Exemplo |
+|---|---|---|
+| **Cache-Control: max-age** | Quanto tempo o navegador pode usar a cópia | `max-age=60` |
+| **s-maxage** | Quanto tempo a CDN pode usar a cópia, separado do navegador | `s-maxage=86400` |
+| **stale-while-revalidate** | Serve a cópia vencida enquanto busca a nova em segundo plano | `stale-while-revalidate=30` |
+| **ETag e If-None-Match** | Revalida sem baixar de novo, com resposta 304 | `ETag: "v7"` |
+| **Chave de cache** | O que diferencia duas cópias: URL, alguns cabeçalhos, cookies | URL + idioma |
+| **Purge** | Apaga cópias antes de vencerem | Por URL ou por tag |
+
+A estratégia mais robusta para arquivos estáticos é colocar um **hash do conteúdo no nome** (`app.3f9a1c.js`) e cachear por um ano. Uma nova versão tem outro nome, então nunca é preciso invalidar.
+
+## O que dá para cachear
+
+- **Estáticos versionados**: JavaScript, CSS, fontes e imagens. Cache longo, sem medo.
+- **Páginas públicas**: catálogo e artigos, com TTL curto e `stale-while-revalidate`.
+- **Respostas de API públicas**: listas de produtos, cotações com atraso aceitável.
+- **Vídeo**: segmentos de streaming são o maior volume de tráfego de muitas CDNs.
+- **Nunca sem cuidado**: respostas com dados do usuário. Ou não cacheie (`private`, `no-store`), ou inclua o que identifica o usuário na chave.
+
+## Computação na borda
+
+As CDNs modernas executam funções pequenas em cada PoP, com partida em milissegundos. Usos comuns:
+
+- **Redirecionamentos e reescrita de URL** sem passar pela origem.
+- **Teste A/B e flags**: escolher a variante na borda e cachear cada uma separadamente.
+- **Validação de token**: rejeitar pedidos sem JWT válido antes de chegarem à origem.
+- **Firewall de aplicação e limite de taxa**: barrar ataques perto da fonte.
+
+O limite é o estado: a função na borda vê pouco ou nenhum banco de dados local. Lógica que precisa de dados consistentes continua na origem.
+
+<Pitfall title="Cachear a página de outro usuário">
+Uma resposta com `Cache-Control: public` que inclui o nome ou o carrinho do usuário é guardada e servida para o próximo visitante. É um vazamento de dados clássico, causado por um cabeçalho padrão errado. Marque respostas personalizadas como `private` e revise a chave de cache sempre que adicionar personalização.
+</Pitfall>
+
+<Pitfall title="Chave de cache com cookies e query strings inúteis">
+Se a chave inclui todos os cookies ou parâmetros de rastreamento (`utm_source`), cada visitante gera uma entrada diferente e a taxa de acerto despenca. Normalize a chave: mantenha só os parâmetros que mudam a resposta.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Reduz a latência para usuários distantes da origem.',
+    'Absorve picos e grande parte do tráfego, reduzindo custo de origem e de banda.',
+    'Oferece proteção contra DDoS e um ponto para regras de segurança.',
+  ]}
+  cons={[
+    'Invalidação e chave de cache erradas causam conteúdo velho ou vazamento.',
+    'Depurar fica mais difícil: a resposta pode vir de várias camadas de cache.',
+    'A borda tem pouco estado, então nem toda lógica pode ir para lá.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Usuários espalhados por regiões distantes da origem.',
+    'Conteúdo estático ou público lido muito mais do que escrito.',
+    'Necessidade de absorver picos e ataques antes da origem.',
+  ]}
+  avoid={[
+    'Respostas altamente personalizadas sem uma chave de cache bem pensada.',
+    'Dados que precisam estar sempre atualizados, em que nem segundos de atraso são aceitos.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um escudo de origem?', a: 'Um cache intermediário entre os PoPs e a origem. Ele concentra as falhas de cache de muitos PoPs, de forma que a origem recebe um pedido em vez de dezenas.' },
+    { q: 'Por que colocar o hash do conteúdo no nome do arquivo?', a: 'Porque cada versão ganha um nome novo. Dá para cachear por um ano sem medo e nunca precisar invalidar.' },
+    { q: 'Diferença entre max-age e s-maxage?', a: 'max-age vale para qualquer cache, inclusive o navegador. s-maxage vale só para caches compartilhados, como a CDN, e permite cachear mais tempo na borda do que no navegador.' },
+    { q: 'O que acontece se uma página com o carrinho do usuário for marcada como public?', a: 'A CDN guarda a página e a entrega para outros visitantes, expondo dados pessoais. Respostas personalizadas precisam ser private ou ter o usuário na chave de cache.' },
+  ]}
+/>
+
+<Related slugs={['data/caching', 'architecture/load-balancing', 'foundations/networking', 'security/rate-limiting']} />
+
+## Para aprofundar
+
+- RFC 9111, *HTTP Caching*.
+- RFC 5861, *HTTP Cache-Control Extensions for Stale Content*.
+- Documentação da MDN, *HTTP caching*.

@@ -1,0 +1,136 @@
+---
+title: Consenso e quórum
+description: Como um grupo de nós concorda sobre um valor mesmo com falhas, por que a maioria basta e quanto isso custa em latência.
+level: advanced
+sidebar:
+  order: 6
+---
+
+import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Consenso** é fazer vários nós concordarem sobre uma sequência de decisões, mesmo com alguns caindo ou ficando lentos. A peça central é o **quórum**: um conjunto de nós grande o bastante para que dois quóruns quaisquer sempre se cruzem. Com **maioria**, um cluster de 5 nós aceita escritas com 2 fora do ar e nunca toma duas decisões conflitantes. Raft e Paxos usam isso para manter um **log replicado**; bancos sem líder usam quóruns de leitura e escrita ajustáveis.
+</TLDR>
+
+## O problema
+
+Três réplicas guardam o saldo de uma conta. Uma partição de rede separa a réplica A das réplicas B e C. Um cliente consegue falar com A e debita 80; outro fala com B e debita 50 do mesmo saldo de 100. Se cada lado aceita a escrita sozinho, quando a rede volta há duas histórias incompatíveis e nenhuma regra diz qual vale.
+
+A saída é exigir que toda decisão tenha o aval de um grupo que **sempre se sobrepõe** a qualquer outro grupo capaz de decidir. Com 3 nós, isso é a maioria: 2. O lado com só A não consegue decidir nada.
+
+## Por que a maioria
+
+<Formula
+  name="Tamanho de quórum e falhas toleradas"
+  expr="quórum = ⌊N/2⌋ + 1     |     falhas toleradas = N − quórum"
+  terms={[
+    { sym: 'N', desc: 'número de nós votantes no cluster' },
+  ]}
+/>
+
+| Nós | Quórum | Falhas toleradas | Observação |
+|---|---|---|---|
+| 1 | 1 | 0 | Sem tolerância |
+| 3 | 2 | 1 | O mínimo para produção |
+| 4 | 3 | 1 | Custa mais que 3 e tolera o mesmo |
+| 5 | 3 | 2 | Permite manutenção com uma falha ao mesmo tempo |
+| 7 | 4 | 3 | Raro: cada escrita espera mais nós |
+
+Clusters de consenso têm tamanho **ímpar** porque um nó a mais num número par não aumenta a tolerância, só a latência.
+
+## Log replicado
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagrama: Log replicado
+    accDescr: Participantes: Cliente, Líder, Seguidor 1, Seguidor 2. Passos: Cliente → Líder: debitar 80 da conta 7, Líder → Seguidor 1: anexar entrada 41 ao log, Líder → Seguidor 2: anexar entrada 41 ao log, Seguidor 1 → Líder: gravado, 2 de 3 gravaram: entrada 41 confirmada, Líder → Cliente: ok, Seguidor 2 → Líder: gravado (atrasado, sem problema).
+    participant C as Cliente
+    participant L as Líder
+    participant F1 as Seguidor 1
+    participant F2 as Seguidor 2
+    C->>L: debitar 80 da conta 7
+    L->>F1: anexar entrada 41 ao log
+    L->>F2: anexar entrada 41 ao log
+    F1-->>L: gravado
+    Note over L: 2 de 3 gravaram: entrada 41 confirmada
+    L-->>C: ok
+    F2-->>L: gravado (atrasado, sem problema)
+```
+
+Em vez de concordar sobre cada valor isolado, os nós concordam sobre a **ordem de um log** de comandos. Cada nó aplica o log na mesma ordem à sua cópia do estado, e todos chegam ao mesmo resultado. É a **replicação de máquina de estados**.
+
+- **Confirmação**: uma entrada só é confirmada quando a maioria a gravou em disco. O seguidor lento não atrasa a resposta.
+- **Termos**: cada mandato de líder tem um número. Mensagens de um termo antigo são recusadas, o que impede um líder isolado de continuar decidindo.
+- **Leituras**: ler do líder sem checar pode devolver dado velho se ele já perdeu o posto sem saber. Leituras linearizáveis confirmam a liderança com a maioria antes de responder, ou usam um **lease** com relógio limitado.
+
+## Paxos em uma frase
+
+Paxos resolve o mesmo problema em duas fases: um proponente pede a uma maioria a promessa de ignorar propostas mais antigas (**prepare**) e depois pede que aceitem o valor (**accept**), herdando qualquer valor que algum membro da maioria já tenha aceitado. Raft reorganiza essas ideias em torno de um líder forte e de um log, o que o torna mais fácil de implementar e explicar.
+
+## Quóruns em bancos sem líder
+
+Bancos no estilo Dynamo não têm líder. Cada escrita vai para N réplicas e espera W respostas; cada leitura consulta R réplicas.
+
+<Formula
+  name="Leitura vê a última escrita confirmada"
+  expr="R + W > N"
+  terms={[
+    { sym: 'N', desc: 'réplicas de cada chave' },
+    { sym: 'W', desc: 'confirmações exigidas na escrita' },
+    { sym: 'R', desc: 'respostas exigidas na leitura' },
+  ]}
+/>
+
+Com N = 3, W = 2 e R = 2, toda leitura cruza pelo menos uma réplica que tem a última escrita. Com W = 1 e R = 1, tudo fica mais rápido e mais disponível, mas leituras podem voltar dados velhos. Diferente do Raft, isso não ordena escritas concorrentes: conflitos são resolvidos por timestamps, relógios vetoriais ou CRDTs.
+
+<Pitfall title="Cluster de consenso espalhado por duas regiões">
+Com 4 nós, 2 em cada região, uma falha de rede entre as regiões deixa os dois lados com 2 nós, e nenhum tem maioria: o sistema para de aceitar escritas. Use um número ímpar distribuído em pelo menos três locais (por exemplo 2 + 2 + 1), para que a perda de um local inteiro ainda deixe a maioria.
+</Pitfall>
+
+<Pitfall title="Consenso no caminho de cada requisição">
+Cada escrita confirmada exige ao menos uma ida e volta até a maioria e uma gravação em disco. Entre regiões, isso soma dezenas de milissegundos. Use consenso para metadados, configuração, travas e ordem de eventos críticos, e não como banco para todo tráfego de alto volume.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Nunca aceita decisões conflitantes, nem durante partições de rede.',
+    'Continua funcionando enquanto a maioria estiver de pé.',
+    'O log replicado dá a mesma ordem de eventos a todas as réplicas.',
+  ]}
+  cons={[
+    'Cada escrita custa uma ida e volta até a maioria e uma gravação em disco.',
+    'Sem maioria, o sistema para de aceitar escritas (escolhe consistência a disponibilidade).',
+    'Implementar do zero é muito arriscado; use bibliotecas e serviços maduros.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Metadados e configuração de clusters, descoberta de serviços e travas distribuídas.',
+    'Bancos que precisam de escrita linearizável com tolerância a falhas.',
+    'Escolher um único líder ou dono de partição de forma segura.',
+  ]}
+  avoid={[
+    'Dados em que perder a ordem entre escritas concorrentes é aceitável e disponibilidade vem primeiro.',
+    'Implementar seu próprio protocolo em vez de usar etcd, ZooKeeper ou o consenso do banco.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um quórum?', a: 'Um subconjunto de nós grande o bastante para que dois quóruns quaisquer tenham ao menos um nó em comum. Com maioria, duas decisões conflitantes nunca são aprovadas.' },
+    { q: 'Por que clusters de consenso têm tamanho ímpar?', a: 'Porque adicionar um nó a um número ímpar aumenta o quórum sem aumentar as falhas toleradas. Quatro nós toleram uma falha, como três, e escrevem mais devagar.' },
+    { q: 'Raft ou quóruns R + W > N?', a: 'Raft ordena todas as escritas por um líder e dá linearizabilidade. R + W > N, sem líder, garante que a leitura veja a última escrita confirmada, mas não ordena escritas concorrentes.' },
+    { q: 'O que acontece num cluster de 5 nós se 3 caem?', a: 'Restam 2, abaixo do quórum de 3. O cluster para de confirmar escritas até que a maioria volte, preservando a consistência.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/leader-election', 'data/replication', 'data/consistency-models', 'data/cap-pacelc']} />
+
+## Para aprofundar
+
+- Leslie Lamport, *Paxos Made Simple* (ACM SIGACT News, 2001).
+- Diego Ongaro e John Ousterhout, *In Search of an Understandable Consensus Algorithm* (USENIX ATC, 2014).
+- Fred Schneider, *Implementing Fault-Tolerant Services Using the State Machine Approach* (ACM Computing Surveys, 1990).

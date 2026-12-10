@@ -1,0 +1,124 @@
+---
+title: Data modeling
+description: How to go from the questions a system must answer to tables, documents and keys, and when to normalize or duplicate.
+level: fundamental
+sidebar:
+  order: 12
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Data modeling is deciding **how data is stored** based on **how it is read and written**. Relational databases start from entities and **normalize** (each fact in one place), letting joins answer queries. Document and wide-column databases start from **access patterns** and **denormalize** (duplicate data so that each read touches one place). Good modeling starts by listing the questions, not the tables.
+</TLDR>
+
+## The problem
+
+An online store keeps orders in a document database, each order with the customer name and address embedded. It works until a customer moves and support needs "every unshipped order for this customer". The data is spread over thousands of documents, with no index by customer, each holding a different copy of the address.
+
+The model was not wrong in itself. It was designed for one question ("show this order") and ignored another ("orders for a customer").
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: How it works
+    accDescr: Elements: List the questions and how often each runs, Entities, relations and cardinalities, Is the data always read together?, yes, Embed or duplicate in one record, no, Normalize and relate by key, Indexes for each frequent question.
+    Q["List the questions<br/>and how often each runs"] --> E["Entities, relations<br/>and cardinalities"]
+    E --> D{"Is the data always<br/>read together?"}
+    D -->|"yes"| EM["Embed or duplicate<br/>in one record"]
+    D -->|"no"| N["Normalize and<br/>relate by key"]
+    EM --> I["Indexes for each<br/>frequent question"]
+    N --> I
+```
+
+1. **Questions first**: "order by id", "orders for a customer by date", "stock for a product". Write down how often each runs and the latency it needs.
+2. **Entities and cardinalities**: a customer has many orders (1:N), an order has many items (1:N), products and categories are N:N.
+3. **Together or apart**: what is always read together and changes together tends to live together. What changes independently or grows without bound lives apart.
+4. **Indexes**: every frequent question needs a direct access path.
+
+## Normalize or denormalize
+
+| Aspect | **Normalized** | **Denormalized** |
+|---|---|---|
+| Each fact appears | Once | Several times, where it is read |
+| Reads | May need joins | A single access |
+| Writes | Update one place | Update every copy |
+| New questions | Easy, with SQL | May need a new model or index |
+| Typical risk | Expensive joins at scale | Copies drifting apart |
+
+A useful rule: duplicate data that **almost never changes** or that must be **frozen at the time of the event**. The product price inside an order is a good example: it must stay as it was at purchase, even if the catalogue changes later.
+
+## Models by database type
+
+- **Relational**: normalized tables, foreign keys and joins. Good when questions change and integrity matters.
+- **Document**: one document per aggregate (the order with its items). Embed bounded children; reference what grows without limit, such as comments.
+- **Wide-column and key-value**: the partition key decides where data lives and the sort key decides the order inside it. You model one table per question, or several questions in one table with composite keys (`CUSTOMER#42`, `ORDER#2026-12-09#981`).
+
+```json
+{
+  "pk": "CUSTOMER#42",
+  "sk": "ORDER#2026-12-09#981",
+  "status": "awaiting_shipment",
+  "total": 189.90,
+  "items": [{ "productId": "p-17", "qty": 2, "unitPrice": 94.95 }]
+}
+```
+
+With that key, "orders for customer 42 in December" becomes a prefix read inside a single partition.
+
+## Evolving the model
+
+The model changes as the product changes. Safe changes follow **expand and contract**: add the new field, write both formats, migrate old data in batches, switch reads to the new field, and only then remove the old one. Each step is a separate, reversible deploy.
+
+<Pitfall title="An array that grows without bound">
+Embedding comments, events or followers inside a document feels handy until it hits the database size limit (16 MB in MongoDB, 400 KB per item in DynamoDB). Well before that, every read drags along data nobody asked for. Children with no upper bound get their own records, referenced by the parent key.
+</Pitfall>
+
+<Pitfall title="Modeling only for today's screen">
+A denormalized model that is perfect for the current screen can make the next question impossible. Also keep a normalized source or an event stream from which new projections can be rebuilt.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Starting from questions gives predictable reads and the right indexes.',
+    'Normalizing protects integrity and makes unforeseen questions easy.',
+    'Denormalizing brings frequent reads down to a single access.',
+  ]}
+  cons={[
+    'Access-driven models are expensive to change when the questions change.',
+    'Denormalized copies need a mechanism to stay current.',
+    'Extreme normalization creates expensive joins on the hottest queries.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Normalize by default in transactional systems with varied questions.',
+    'Denormalize the hottest read paths, measured rather than imagined.',
+    'Freeze in the record any data that must reflect the moment of the event.',
+  ]}
+  avoid={[
+    'Denormalizing data that changes often and is read in many places.',
+    'Choosing the database before listing the questions it must answer.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does it mean to normalize?', a: 'Organizing data so each fact is stored in a single place, linked to the rest by keys, avoiding copies that can drift apart.' },
+    { q: 'Why copy the product price into the order?', a: 'The order must reflect the price at the moment of purchase. If it pointed at the catalogue, a price change would rewrite old orders.' },
+    { q: 'Embed or reference in a document database?', a: 'Embed what is read together and has a bounded count, such as order items. Reference what grows without bound or changes on its own, such as comments.' },
+    { q: 'What happens when a question appears that the access-driven model did not plan for?', a: 'It becomes an expensive scan or needs a new index, table or projection. That is why it pays to keep a source from which new models can be rebuilt.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'data/sharding', 'distributed-patterns/cqrs', 'domains-teams/strategic-ddd']} />
+
+## Further reading
+
+- E. F. Codd, *A Relational Model of Data for Large Shared Data Banks* (Communications of the ACM, 1970).
+- AWS documentation, *Best practices for designing and architecting with DynamoDB*.
+- MongoDB documentation, *Data Modeling*.

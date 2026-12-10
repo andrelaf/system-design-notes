@@ -1,0 +1,106 @@
+---
+title: Multi-região ativo-ativo
+description: Como servir usuários de várias regiões ao mesmo tempo, onde cada escrita deve morar e o que acontece quando uma região inteira cai.
+level: advanced
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Rodar em **várias regiões ativas** reduz a latência para usuários distantes e permite sobreviver à perda de uma região inteira. A parte fácil é a aplicação sem estado; a difícil é o **dado**. Há três formas principais: **região de origem por usuário** (cada conta escreve numa região só), **escrita em qualquer região** com resolução de conflitos, e um **banco com consenso global**, que paga latência entre regiões a cada escrita. Em todas, cada região precisa ter **capacidade de sobra** para absorver o tráfego de uma região que caiu.
+</TLDR>
+
+## O problema
+
+Um app de finanças pessoais roda em São Paulo e ganha usuários na Europa. Cada tela faz 6 chamadas à API, e cada uma atravessa o oceano: ~200 ms de ida e volta, mais de 1 segundo por tela. Além disso, quando a região de São Paulo teve uma falha de 3 horas no ano passado, o app ficou fora do ar para todo mundo. A equipe quer as duas coisas: rapidez para quem está longe e sobrevivência à perda de uma região.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Usuário, DNS geográfico ou balanceador global, Aplicação América do Sul, Aplicação Europa, Banco América do Sul, Banco Europa, Replicação assíncrona entre as regiões.
+    U(["Usuário"]) --> G["DNS geográfico ou<br/>balanceador global"]
+    G --> A1["Aplicação<br/>América do Sul"]
+    G --> A2["Aplicação<br/>Europa"]
+    A1 --> D1[("Banco<br/>América do Sul")]
+    A2 --> D2[("Banco<br/>Europa")]
+    D1 <-.-> RP["Replicação assíncrona<br/>entre as regiões"]
+    D2 <-.-> RP
+```
+
+1. **Roteamento global**: DNS geográfico ou um balanceador com anycast manda cada usuário à região mais próxima e saudável.
+2. **Aplicação sem estado em cada região**: qualquer instância atende qualquer pedido, com dependências locais (cache, filas).
+3. **Dados replicados entre regiões**: a forma da replicação define quem pode escrever o quê, e onde.
+4. **Evacuação**: quando uma região falha, o roteamento a retira e as outras absorvem o tráfego.
+
+## Onde moram as escritas
+
+| Modelo | Como funciona | Latência de escrita | Conflitos | Exemplo de uso |
+|---|---|---|---|---|
+| **Região de origem** | Cada usuário ou tenant tem uma região dona; as outras têm réplicas de leitura | Local para quem está na sua região | Não há: só uma região escreve cada dado | SaaS, contas de usuário |
+| **Escrita em qualquer região** | Todas aceitam escrita e replicam umas para as outras | Sempre local | Sim: resolvidos por última escrita, CRDTs ou regras de negócio | Carrinho, presença, contadores |
+| **Consenso global** | Escritas confirmadas pela maioria de réplicas em várias regiões | Uma ida e volta entre regiões (dezenas de ms) | Não há: ordem única | Saldos, estoque, dados que não podem divergir |
+
+Na prática, um sistema mistura os modelos: perfil e preferências com região de origem, carrinho com escrita em qualquer região e o saldo com consenso.
+
+## Capacidade e failover
+
+- **Folga de capacidade**: com 2 regiões, cada uma precisa aguentar 100% do tráfego, ou seja, opera normalmente a no máximo 50%. Com 3 regiões, cada uma opera a até ~67% para absorver a perda de uma.
+- **Dados em trânsito**: com replicação assíncrona, as escritas dos últimos segundos da região que caiu podem não ter chegado às outras. Esse é o RPO do modelo, e ele precisa ser aceito pelo negócio.
+- **Volta da região**: antes de devolver tráfego, a região que voltou precisa reconciliar o que perdeu e aquecer caches.
+- **Exercícios**: evacuar uma região de propósito, com tráfego real, é a única forma de saber se o failover funciona.
+
+<Pitfall title="Dependência escondida numa única região">
+Tudo roda em duas regiões, exceto o serviço de autenticação, o registro de imagens de contêiner ou o DNS interno, que ficaram em uma só. Quando essa região cai, a outra também para. Liste as dependências de cada caminho crítico e confirme que cada uma existe em todas as regiões.
+</Pitfall>
+
+<Pitfall title="Escrita em qualquer região sem regra de conflito">
+Se duas regiões aceitam a mesma alteração ao mesmo tempo e a replicação usa "a última escrita vence" pelo relógio, uma das alterações some sem aviso. Para cada tipo de dado, decida o modelo: região de origem, CRDT ou consenso. Não deixe a escolha para o padrão do banco.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Latência baixa para usuários em várias partes do mundo.',
+    'Sobrevive à perda de uma região inteira com RTO de minutos.',
+    'A capacidade de cada região é testada todo dia pelo tráfego real.',
+  ]}
+  cons={[
+    'Custo de infraestrutura muito maior, com folga para absorver uma região.',
+    'Dados exigem escolher entre conflitos, latência de consenso ou região de origem.',
+    'Operação, deploys e observabilidade ficam bem mais complexos.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Usuários em continentes diferentes com exigência de latência baixa.',
+    'Disponibilidade exigida acima do que uma única região oferece.',
+    'Requisitos de residência de dados que obrigam a guardar cada cliente na sua região.',
+  ]}
+  avoid={[
+    'Sistemas que toleram horas de indisponibilidade: backup entre regiões e um plano de DR custam muito menos.',
+    'Antes de usar bem várias zonas de disponibilidade dentro de uma região.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é região de origem por usuário?', a: 'Um modelo em que cada usuário ou tenant tem uma única região que aceita suas escritas, enquanto as outras guardam réplicas de leitura. Evita conflitos sem consenso global.' },
+    { q: 'Por que cada região precisa de folga de capacidade?', a: 'Porque, quando uma região cai, as outras recebem o tráfego dela. Com 2 regiões, cada uma deve operar a no máximo cerca de 50% para absorver a outra.' },
+    { q: 'Escrita em qualquer região ou consenso global?', a: 'Escrita em qualquer região dá latência local mas gera conflitos, bom para dados que aceitam fusão. Consenso global evita conflitos ao custo de uma ida e volta entre regiões, bom para saldos e estoque.' },
+    { q: 'O que se perde quando uma região com replicação assíncrona cai?', a: 'As escritas confirmadas localmente que ainda não tinham chegado às outras regiões. Esse intervalo é o RPO do modelo.' },
+  ]}
+/>
+
+<Related slugs={['reliability/spof-disaster-recovery', 'reliability/cell-based-architecture', 'data/replication', 'data-advanced/crdts']} />
+
+## Para aprofundar
+
+- James C. Corbett et al., *Spanner: Google's Globally-Distributed Database* (OSDI, 2012).
+- AWS Well-Architected Framework, pilar *Reliability*, seção sobre estratégias de recuperação de desastres.
+- Marc Shapiro et al., *Conflict-free Replicated Data Types* (SSS, 2011).

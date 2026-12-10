@@ -1,0 +1,124 @@
+---
+title: Modelagem de dados
+description: Como sair das perguntas que o sistema precisa responder para tabelas, documentos e chaves, e quando normalizar ou duplicar.
+level: fundamental
+sidebar:
+  order: 12
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Modelar dados é decidir **como o dado é guardado** a partir de **como ele é lido e escrito**. Bancos relacionais partem das entidades e **normalizam** (cada fato num lugar só), deixando os joins resolverem as consultas. Bancos de documento e de colunas largas partem dos **padrões de acesso** e **desnormalizam** (duplicam dados para que cada leitura toque um lugar só). A boa modelagem começa listando as perguntas, não as tabelas.
+</TLDR>
+
+## O problema
+
+Um e-commerce guarda pedidos num banco de documentos, cada pedido com o nome e o endereço do cliente embutidos. Funciona bem até o dia em que um cliente muda de endereço e o suporte precisa saber "todos os pedidos ainda não enviados deste cliente". O dado está espalhado em milhares de documentos, sem índice por cliente, e cada um com uma cópia diferente do endereço.
+
+O modelo não estava errado em si. Ele foi desenhado para uma pergunta ("mostre este pedido") e ignorou outra ("pedidos de um cliente").
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Listar as perguntas e a frequência de cada uma, Entidades, relações e cardinalidades, Os dados são lidos sempre juntos?, sim, Embutir ou duplicar num mesmo registro, não, Normalizar e relacionar por chave, Índices para cada pergunta frequente.
+    Q["Listar as perguntas<br/>e a frequência de cada uma"] --> E["Entidades, relações<br/>e cardinalidades"]
+    E --> D{"Os dados são lidos<br/>sempre juntos?"}
+    D -->|"sim"| EM["Embutir ou duplicar<br/>num mesmo registro"]
+    D -->|"não"| N["Normalizar e<br/>relacionar por chave"]
+    EM --> I["Índices para cada<br/>pergunta frequente"]
+    N --> I
+```
+
+1. **Perguntas primeiro**: "pedido por id", "pedidos de um cliente por data", "estoque de um produto". Anote a frequência e a latência esperada de cada uma.
+2. **Entidades e cardinalidades**: um cliente tem muitos pedidos (1:N), um pedido tem muitos itens (1:N), produtos e categorias são N:N.
+3. **Juntar ou separar**: o que é lido sempre junto e muda junto tende a ficar junto. O que muda independentemente ou cresce sem limite fica separado.
+4. **Índices**: cada pergunta frequente precisa de um caminho de acesso direto.
+
+## Normalizar ou desnormalizar
+
+| Aspecto | **Normalizado** | **Desnormalizado** |
+|---|---|---|
+| Cada fato aparece | Uma vez | Várias vezes, onde é lido |
+| Leitura | Pode exigir joins | Um único acesso |
+| Escrita | Atualiza um lugar | Atualiza todas as cópias |
+| Novas perguntas | Fáceis, com SQL | Podem exigir um novo modelo ou índice |
+| Risco típico | Joins caros em escala | Cópias divergentes |
+
+Uma regra útil: duplique dados que **quase nunca mudam** ou que devem ser **congelados no momento do evento**. O preço do produto dentro do pedido é um bom exemplo: ele deve ficar como estava na compra, mesmo que o catálogo mude depois.
+
+## Modelos por tipo de banco
+
+- **Relacional**: tabelas normalizadas, chaves estrangeiras e joins. Bom quando as perguntas mudam e a integridade importa.
+- **Documento**: um documento por agregado (o pedido com seus itens). Embuta filhos limitados; referencie o que cresce sem limite, como comentários.
+- **Colunas largas e chave-valor**: a chave de partição define onde o dado mora e a chave de ordenação define a ordem dentro dela. Modela-se uma tabela por pergunta, ou várias perguntas numa tabela só com chaves compostas (`CLIENTE#42`, `PEDIDO#2026-12-09#981`).
+
+```json
+{
+  "pk": "CLIENTE#42",
+  "sk": "PEDIDO#2026-12-09#981",
+  "status": "aguardando_envio",
+  "total": 189.90,
+  "itens": [{ "produtoId": "p-17", "qtd": 2, "precoUnitario": 94.95 }]
+}
+```
+
+Com essa chave, "pedidos do cliente 42 em dezembro" vira uma leitura por prefixo dentro de uma única partição.
+
+## Evolução do modelo
+
+O modelo muda com o produto. Mudanças seguras seguem o padrão **expandir e contrair**: adicione o campo novo, escreva nos dois formatos, migre os dados antigos em lotes, passe a ler do novo e só então remova o antigo. Cada passo é um deploy separado e reversível.
+
+<Pitfall title="Array que cresce sem limite">
+Embutir comentários, eventos ou seguidores dentro de um documento parece prático até ele chegar ao limite de tamanho do banco (16 MB no MongoDB, 400 KB por item no DynamoDB). Antes disso, cada leitura já carrega dados que ninguém pediu. Filhos sem limite de quantidade ficam em registros próprios, referenciados pela chave do pai.
+</Pitfall>
+
+<Pitfall title="Modelar só para a tela de hoje">
+Um modelo desnormalizado perfeito para a tela atual pode tornar impossível a próxima pergunta. Guarde também uma fonte normalizada ou um fluxo de eventos de onde novas projeções possam ser reconstruídas.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Partir das perguntas produz leituras previsíveis e índices certos.',
+    'Normalizar protege a integridade e facilita perguntas que ninguém previu.',
+    'Desnormalizar leva leituras frequentes a um único acesso.',
+  ]}
+  cons={[
+    'Modelos guiados por acesso são caros de mudar quando as perguntas mudam.',
+    'Cópias desnormalizadas precisam de um mecanismo para ficarem em dia.',
+    'Normalização extrema gera joins caros nas consultas mais quentes.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Normalize por padrão em sistemas transacionais com perguntas variadas.',
+    'Desnormalize os caminhos de leitura mais quentes, medidos, não imaginados.',
+    'Congele no registro os dados que devem refletir o momento do evento.',
+  ]}
+  avoid={[
+    'Desnormalizar dados que mudam com frequência e são lidos em muitos lugares.',
+    'Escolher o banco antes de listar as perguntas que ele vai responder.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é normalizar?', a: 'Organizar os dados para que cada fato fique guardado num único lugar, ligado aos outros por chaves, evitando cópias que possam divergir.' },
+    { q: 'Por que copiar o preço do produto para dentro do pedido?', a: 'Porque o pedido deve refletir o preço do momento da compra. Se ele apontasse para o catálogo, uma mudança de preço alteraria pedidos antigos.' },
+    { q: 'Embutir ou referenciar num banco de documentos?', a: 'Embute-se o que é lido junto e tem quantidade limitada, como os itens de um pedido. Referencia-se o que cresce sem limite ou muda de forma independente, como comentários.' },
+    { q: 'O que acontece quando surge uma pergunta que o modelo por acesso não previu?', a: 'Ela vira uma varredura cara ou exige um novo índice, uma nova tabela ou uma projeção. Por isso vale manter uma fonte de onde novos modelos possam ser reconstruídos.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'data/sharding', 'distributed-patterns/cqrs', 'domains-teams/strategic-ddd']} />
+
+## Para aprofundar
+
+- E. F. Codd, *A Relational Model of Data for Large Shared Data Banks* (Communications of the ACM, 1970).
+- Documentação da AWS, *Best practices for designing and architecting with DynamoDB*.
+- Documentação do MongoDB, *Data Modeling*.
