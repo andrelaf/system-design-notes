@@ -28,7 +28,7 @@ Napkin estimates tell you **which order of magnitude** the system must handle: t
 
 1. **Users**: how many daily actives (DAU)? What share is concurrent at peak?
 2. **Actions**: how many reads and writes does each user do per day?
-3. **Traffic**: daily total ÷ 10⁵ = average per second. Multiply by a **peak factor** (2x to 10x, depending on usage patterns).
+3. **Traffic**: daily total ÷ 10⁵ = average per second (dividing by 10⁵ instead of 86,400 underestimates by ~15%, which does not change the order of magnitude). Multiply by a **peak factor** (2x to 10x, depending on usage patterns).
 4. **Storage**: writes per day × size of each × retention × replicas.
 5. **Bandwidth**: requests per second × response size.
 
@@ -41,19 +41,19 @@ Napkin estimates tell you **which order of magnitude** the system must handle: t
   ]}
 />
 
-## Example: a URL shortener
+## Example: product reviews
 
-Assumptions: 100 million new links per month, reads 100 times more frequent than writes, 500 bytes per record, 5-year retention.
+Assumptions: an online store with 20 million daily active users. Each one opens 30 product pages a day, and 2% of them write a review. Each review takes ~1 KB, each page shows 20 reviews and everything is kept for 3 years.
 
 | Quantity | Math | Result |
 |---|---|---|
-| Writes/s | 10⁸ ÷ 2.5 × 10⁶ | ≈ 40/s |
-| Reads/s | 40 × 100 | ≈ 4,000/s (~12 thousand/s peak with factor 3) |
-| Records in 5 years | 10⁸ × 12 × 5 | 6 billion |
-| Storage | 6 × 10⁹ × 500 B | 3 TB (9 TB with 3 replicas) |
-| Key space | 62⁷ (base62, 7 characters) | ≈ 3.5 trillion: plenty |
+| Reads/s | 2 × 10⁷ × 30 ÷ 10⁵ | ≈ 6,000/s (~18,000/s peak with factor 3) |
+| Writes/s | 2 × 10⁷ × 2% ÷ 10⁵ | ≈ 4/s |
+| Reviews in 3 years | 4 × 10⁵ per day × 365 × 3 | ≈ 440 million |
+| Storage | 4.4 × 10⁸ × 1 KB | ≈ 440 GB (≈ 1.3 TB with 3 replicas) |
+| Read bandwidth | 6,000/s × 20 KB | ≈ 120 MB/s |
 
-Conclusion: writes are small, reads dominate. A cache in front of the database solves most of it; 3 TB fits a single database, no sharding on day one.
+Conclusion: there are ~1,500 reads for every write. A cache in front of the database solves most of it; 1.3 TB fits a single database, with no sharding (splitting data across several databases) on day one.
 
 ## Calculator
 
@@ -75,7 +75,7 @@ Computing "3,472.8 req/s" from made-up assumptions gives an impression of rigor 
 <Flashcards
   cards={[
     { q: 'How many req/s is 1 billion requests per day?', a: 'About 12 thousand per second on average (10⁹ ÷ 86,400). At peak, multiply by a factor of 2 to 10.' },
-    { q: 'How much space do 1 billion 1 KB records take?', a: '1 TB of raw data, before indexes and replicas.' },
+    { q: 'To size servers, do you use the average or the peak?', a: 'The peak, because that is when the system falls over; the average is for estimating cost and storage. Short write peaks can be absorbed by queues.' },
     { q: 'Why estimate reads and writes separately?', a: 'They scale with different techniques: reads with caches and replicas; writes with partitioning and queues.' },
     { q: 'What is the goal of a napkin estimate?', a: 'Finding the order of magnitude to make architecture decisions, such as whether you need sharding, caching or a CDN.' },
   ]}

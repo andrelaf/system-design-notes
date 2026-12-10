@@ -9,13 +9,13 @@ sidebar:
 import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Um chat precisa entregar mensagens em **tempo real** a milhões de conexões abertas, manter a **ordem dentro de cada conversa**, guardar o histórico e sincronizar **vários dispositivos** do mesmo usuário. O desenho separa **gateways de conexão** (stateful, só mantêm WebSockets) de **serviços de mensagens** (stateless), usa um **número de sequência por conversa** para ordenar e sincronizar, e um banco **particionado por conversa** para o histórico.
+Um chat precisa entregar mensagens em **tempo real** a milhões de conexões abertas, manter a **ordem dentro de cada conversa**, guardar o histórico e sincronizar **vários dispositivos** do mesmo usuário. O desenho separa **gateways de conexão** (com estado: só mantêm os WebSockets, conexões persistentes nos dois sentidos) de **serviços de mensagens** (sem estado: qualquer instância atende qualquer mensagem), usa um **número de sequência por conversa** para ordenar e sincronizar, e um banco **particionado por conversa** para o histórico.
 </TLDR>
 
 ## Requisitos
 
 **Funcionais**
-- Conversas um a um e grupos de até 500 pessoas.
+- Conversas um a um, grupos de até 500 pessoas e canais abertos com milhares de membros.
 - Entrega em tempo real quando online; push quando offline.
 - Histórico persistente e sincronizado entre celular, web e desktop.
 - Confirmações de entrega e leitura, indicador de presença.
@@ -29,11 +29,11 @@ Um chat precisa entregar mensagens em **tempo real** a milhões de conexões abe
 
 | Item | Conta | Resultado |
 |---|---|---|
-| Mensagens por dia | 50 milhões de usuários × 40 | 2 bilhões |
-| Média | 2.000.000.000 ÷ 86.400 | ~23.000/s |
-| Pico (3×) | 23.000 × 3 | ~70.000/s |
-| Armazenamento | 2 bilhões × 200 bytes | ~400 GB por dia, ~146 TB por ano sem replicação |
-| Conexões simultâneas | ~20 milhões no pico, ~50 mil por gateway | ~400 gateways |
+| Mensagens por dia | 30 milhões de usuários ativos × 25 | 750 milhões |
+| Média | 750.000.000 ÷ 86.400 | ~8.700/s |
+| Pico (3×) | 8.700 × 3 | ~26.000/s |
+| Armazenamento | 750 milhões × 200 bytes | ~150 GB por dia, ~55 TB por ano sem replicação |
+| Conexões simultâneas | ~6 milhões no pico (20% dos usuários), ~50 mil por gateway | ~120 gateways |
 
 ## Arquitetura
 
@@ -59,7 +59,7 @@ flowchart LR
 
 ### Ordenação e sincronização
 
-Relógios de servidores diferentes não ordenam mensagens com confiança. Cada conversa tem um **contador monotônico** (`seq = 1, 2, 3…`), gerado pelo nó responsável por ela. Isso resolve duas coisas:
+Relógios de servidores diferentes não ordenam mensagens com confiança. Cada conversa tem um **contador monotônico** (`seq = 1, 2, 3…`), gerado por um único dono por conversa (por exemplo, um incremento atômico num Redis ou o líder da partição da conversa), para que dois servidores nunca deem o mesmo número. Isso resolve duas coisas:
 - **Ordem**: clientes exibem por `seq`.
 - **Sincronização**: cada dispositivo guarda o último `seq` visto por conversa e, ao reconectar, pede "tudo depois de 1.042". Lacunas indicam mensagens perdidas e disparam uma busca.
 
@@ -71,7 +71,7 @@ Relógios de servidores diferentes não ordenam mensagens com confiança. Cada c
 
 ### Grupos e fan-out
 
-Para grupos pequenos, a mensagem é gravada **uma vez** na conversa e o serviço faz **fan-out na entrega** para os membros online. Grupos muito grandes (canais com milhares de membros) não empurram para todos: clientes buscam ao abrir o canal (**fan-out na leitura**).
+**Fan-out** é copiar uma mensagem para muitos destinatários. Em grupos de até 500 pessoas, a mensagem é gravada **uma vez** na conversa e o serviço a empurra para os membros online no momento do envio (**fan-out na escrita**). Grupos muito grandes (canais com milhares de membros) não empurram para todos: clientes buscam ao abrir o canal (**fan-out na leitura**).
 
 ### Armazenamento
 
@@ -79,7 +79,7 @@ O padrão de acesso é "últimas N mensagens da conversa X", então um banco **w
 
 ### Presença
 
-Presença muda o tempo todo e tolera imprecisão. Os gateways enviam **heartbeats**; um store em memória guarda "online até" com expiração. Mudanças são publicadas só para quem tem a conversa aberta ou o contato na lista, nunca para todos.
+Presença muda o tempo todo e tolera imprecisão. Cada cliente envia um **heartbeat** (um sinal curto de "estou vivo") a cada poucos segundos pelo gateway; um armazenamento em memória guarda "online até" com expiração. Mudanças são publicadas só para quem tem a conversa aberta ou o contato na lista, nunca para todos.
 
 ### Queda de um gateway
 
@@ -108,8 +108,8 @@ Reiniciar todos os gateways de uma vez desconecta milhões de clientes, que tent
   cards={[
     { q: 'Por que usar um número de sequência por conversa?', a: 'Para ordenar mensagens sem depender de relógios e permitir que cada dispositivo peça tudo o que veio depois do último seq visto.' },
     { q: 'Como evitar mensagens duplicadas após reconexão?', a: 'O cliente gera um ID por mensagem; servidor e destinatários descartam repetições por esse ID.' },
-    { q: 'Como entregar a um usuário conectado em outro gateway?', a: 'Consultando o registro de sessões, que mapeia cada usuário ao gateway em que está conectado, e encaminhando para lá.' },
-    { q: 'Por que não fazer fan-out na escrita para canais enormes?', a: 'Porque empurrar cada mensagem para milhares de membros é caro; eles buscam as mensagens ao abrir o canal.' },
+    { q: 'O que é o registro de sessões?', a: 'Um armazenamento em memória que mapeia cada usuário ao gateway em que ele está conectado. O serviço de mensagens o consulta para saber para onde encaminhar cada mensagem.' },
+    { q: 'Fan-out na escrita ou na leitura?', a: 'Na escrita para grupos de até algumas centenas de pessoas, empurrando a mensagem aos membros online; na leitura para canais com milhares de membros, que buscam as mensagens ao abrir o canal.' },
   ]}
 />
 

@@ -65,9 +65,9 @@ Examples:
 
 ## How to earn nines
 
-- **Remove synchronous dependencies** from the critical path (queues, caching, degradation).
-- **Redundancy across failure domains**: zones, regions, vendors.
-- **Automatic detection and recovery**: MTTR dominates the math in mature systems.
+- **Remove synchronous dependencies** from the critical path: queues, caching and graceful degradation (serving less, for example without recommendations, instead of failing).
+- **Redundancy across failure domains** (parts that do not fail from the same cause): zones, regions, vendors.
+- **Automatic detection and recovery**: MTTR (mean time to recover, see the formula below) dominates the math in mature systems.
 - **Safe changes**: most outages come from deploys and configuration.
 
 <Formula
@@ -82,7 +82,7 @@ Examples:
 Cutting MTTR from 1 hour to 5 minutes improves availability as much as making failures 12 times rarer, and it is usually much cheaper.
 
 <Pitfall title="Replicas that fail together">
-Two replicas in the same zone, with the same configuration and updated in the same deploy, are not independent. The parallel formula promises 99.99%, but one bad config takes both down at once. Redundancy only counts with real isolation.
+Two replicas in the same zone, with the same configuration and updated in the same deploy, are not independent. The parallel formula promises 99.99%, but one bad config takes both down at once. Redundancy only counts with real isolation: spread replicas across zones and roll out deploys and config changes to one at a time.
 </Pitfall>
 
 ## Practice questions

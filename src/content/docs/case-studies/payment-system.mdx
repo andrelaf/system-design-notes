@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Em pagamentos, o volume costuma ser modesto e a **correção** é tudo: cobrar duas vezes ou perder um registro é inaceitável. O desenho gira em torno de quatro ideias: **idempotência** em toda chamada, uma **máquina de estados** explícita para cada pagamento, um **ledger imutável de partidas dobradas** como fonte da verdade financeira e **conciliação** diária com o que o provedor externo diz que aconteceu.
+Em pagamentos, o volume costuma ser modesto e a **correção** é tudo: cobrar duas vezes ou perder um registro é inaceitável. O desenho gira em torno de quatro ideias: **idempotência** em toda chamada, uma **máquina de estados** explícita para cada pagamento, um **ledger imutável de partidas dobradas** (livro-razão em que cada movimento debita uma conta e credita outra) como fonte da verdade financeira e **conciliação** diária com o que o provedor externo diz que aconteceu.
 </TLDR>
 
 ## Requisitos
@@ -35,7 +35,7 @@ Em pagamentos, o volume costuma ser modesto e a **correção** é tudo: cobrar d
 | Lançamentos no ledger | ~2 a 4 por pagamento | ~30 milhões por dia |
 | Armazenamento por ano | 30 milhões × 200 bytes × 365 | ~2,2 TB |
 
-Um banco relacional bem configurado atende esse volume. O que define o desenho são as garantias, não o throughput.
+Um banco relacional bem configurado atende esse volume. O que define o desenho são as garantias, não a vazão.
 
 ## Arquitetura
 
@@ -53,6 +53,11 @@ flowchart TB
     R --> REP["Relatórios do PSP"]
     L --> W["Repasses a vendedores"]
 ```
+
+1. O **checkout** envia o pedido com o cabeçalho `Idempotency-Key`; o **serviço de pagamentos** grava o pagamento no estado inicial.
+2. O serviço chama o **PSP**, que responde na hora ou depois, por **webhook** (uma chamada HTTP do PSP de volta ao nosso sistema).
+3. Cada mudança de estado grava também um evento na **outbox** (detalhada abaixo), que o **serviço de ledger** consome para registrar os lançamentos e calcular os **repasses a vendedores**.
+4. Uma vez por dia, a **conciliação** compara o ledger com os relatórios do PSP.
 
 ## Aprofundamentos
 
@@ -79,7 +84,7 @@ stateDiagram-v2
     Estornado --> [*]
 ```
 
-O estado **desconhecido** é o mais importante: quando a chamada ao PSP expira, não se sabe se a cobrança aconteceu. Nunca trate timeout como falha. Consulte o PSP pela chave de idempotência, ou aguarde o webhook, antes de decidir.
+No cartão, **autorizar** reserva o valor no limite do comprador e **capturar** efetiva a cobrança, em geral quando o pedido é confirmado ou enviado. O estado **desconhecido** é o mais importante: quando a chamada ao PSP expira, não se sabe se a cobrança aconteceu. Nunca trate timeout como falha. Consulte o PSP pela chave de idempotência, ou aguarde o webhook, antes de decidir.
 
 ### Ledger de partidas dobradas
 
@@ -97,7 +102,7 @@ Cada movimento gera lançamentos que **somam zero**: todo débito numa conta tem
 
 ### Consistência entre serviços
 
-O serviço de pagamentos grava o novo estado e um evento numa **outbox** na mesma transação; o ledger consome o evento de forma idempotente. Fluxos que envolvem vários passos (cobrar, reservar estoque, repassar) usam uma **saga** com compensações, como o estorno.
+O serviço de pagamentos grava o novo estado e um evento numa **outbox** (tabela de eventos no mesmo banco) na mesma transação. Um processo publica esses eventos depois, e o ledger os consome de forma idempotente; assim, nunca há estado salvo sem evento. Fluxos que envolvem vários passos (cobrar, reservar estoque, repassar) usam uma **saga**: uma sequência de passos locais em que cada um tem uma compensação, como o estorno, executada se um passo seguinte falhar.
 
 ### Conciliação
 
@@ -124,7 +129,7 @@ O PSP demora, a chamada expira, o sistema marca o pagamento como recusado e o cl
 
 <Flashcards
   cards={[
-    { q: 'Para que serve a chave de idempotência num pagamento?', a: 'Para que repetições da mesma intenção de pagamento retornem o resultado original em vez de gerar uma nova cobrança.' },
+    { q: 'Chave de idempotência gerada uma vez por intenção de pagamento ou a cada tentativa?', a: 'Uma vez por intenção, reutilizada em todas as tentativas. Uma chave nova a cada tentativa faz o servidor e o PSP verem cada retentativa como uma cobrança nova.' },
     { q: 'Como tratar um timeout na chamada ao provedor?', a: 'Como estado desconhecido: consultar o provedor ou aguardar o webhook antes de decidir, nunca assumir falha.' },
     { q: 'O que é um ledger de partidas dobradas?', a: 'Um registro imutável em que cada movimento gera débitos e créditos que somam zero, permitindo auditoria e detecção de erros.' },
     { q: 'Por que conciliar com o provedor todos os dias?', a: 'Para detectar divergências que escaparam das outras garantias, como pagamentos confirmados no provedor e ausentes no sistema.' },

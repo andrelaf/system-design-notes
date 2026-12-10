@@ -28,7 +28,7 @@ Estimativas de guardanapo servem para descobrir **qual ordem de grandeza** o sis
 
 1. **Usuários**: quantos ativos por dia (DAU)? Qual fração simultânea no pico?
 2. **Ações**: quantas leituras e escritas cada usuário faz por dia?
-3. **Tráfego**: total diário ÷ 10⁵ = média por segundo. Multiplique por um **fator de pico** (2x a 10x, conforme o padrão de uso).
+3. **Tráfego**: total diário ÷ 10⁵ = média por segundo (dividir por 10⁵ em vez de 86.400 subestima em ~15%, o que não muda a ordem de grandeza). Multiplique por um **fator de pico** (2x a 10x, conforme o padrão de uso).
 4. **Armazenamento**: escritas por dia × tamanho de cada uma × retenção × réplicas.
 5. **Banda**: requisições por segundo × tamanho da resposta.
 
@@ -41,19 +41,19 @@ Estimativas de guardanapo servem para descobrir **qual ordem de grandeza** o sis
   ]}
 />
 
-## Exemplo: um encurtador de links
+## Exemplo: avaliações de produtos
 
-Premissas: 100 milhões de links novos por mês, leituras 100 vezes mais frequentes que escritas, 500 bytes por registro, retenção de 5 anos.
+Premissas: um e-commerce com 20 milhões de usuários ativos por dia. Cada um abre 30 páginas de produto por dia, e 2% deles escrevem uma avaliação. Cada avaliação ocupa ~1 KB, cada página mostra 20 avaliações e tudo fica guardado por 3 anos.
 
 | Grandeza | Conta | Resultado |
 |---|---|---|
-| Escritas/s | 10⁸ ÷ 2,5 × 10⁶ | ≈ 40/s |
-| Leituras/s | 40 × 100 | ≈ 4.000/s (pico de ~12 mil/s com fator 3) |
-| Registros em 5 anos | 10⁸ × 12 × 5 | 6 bilhões |
-| Armazenamento | 6 × 10⁹ × 500 B | 3 TB (9 TB com 3 réplicas) |
-| Espaço de chaves | 62⁷ (base62, 7 caracteres) | ≈ 3,5 trilhões: sobra |
+| Leituras/s | 2 × 10⁷ × 30 ÷ 10⁵ | ≈ 6.000/s (pico de ~18 mil/s com fator 3) |
+| Escritas/s | 2 × 10⁷ × 2% ÷ 10⁵ | ≈ 4/s |
+| Avaliações em 3 anos | 4 × 10⁵ por dia × 365 × 3 | ≈ 440 milhões |
+| Armazenamento | 4,4 × 10⁸ × 1 KB | ≈ 440 GB (≈ 1,3 TB com 3 réplicas) |
+| Banda de leitura | 6.000/s × 20 KB | ≈ 120 MB/s |
 
-Conclusão: escrita é pequena, leitura domina. Cache na frente do banco resolve a maior parte; 3 TB cabem num banco único, sem sharding no primeiro dia.
+Conclusão: há ~1.500 leituras para cada escrita. Cache na frente do banco resolve a maior parte; 1,3 TB cabem num banco único, sem sharding (dividir os dados entre vários bancos) no primeiro dia.
 
 ## Calculadora
 
@@ -75,7 +75,7 @@ Calcular "3.472,8 req/s" com premissas inventadas dá uma impressão de rigor qu
 <Flashcards
   cards={[
     { q: 'Quantas req/s correspondem a 1 bilhão de requisições por dia?', a: 'Cerca de 12 mil por segundo em média (10⁹ ÷ 86.400). No pico, multiplique por um fator de 2 a 10.' },
-    { q: 'Quanto espaço ocupam 1 bilhão de registros de 1 KB?', a: '1 TB de dados brutos, antes de índices e réplicas.' },
+    { q: 'Para dimensionar servidores, use a média ou o pico?', a: 'O pico, porque é nele que o sistema cai; a média serve para estimar custo e armazenamento. Picos curtos de escrita podem ser absorvidos por filas.' },
     { q: 'Por que estimar leitura e escrita separadamente?', a: 'Porque escalam com técnicas diferentes: leitura com cache e réplicas; escrita com particionamento e filas.' },
     { q: 'Qual o objetivo de uma estimativa de guardanapo?', a: 'Encontrar a ordem de grandeza para tomar decisões de arquitetura, como precisar ou não de sharding, cache ou CDN.' },
   ]}

@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-A notification platform receives requests from many internal services ("order shipped", "password changed", "sale") and delivers them via **push, email and SMS**, respecting user **preferences**, **priorities** and the limits of **external providers**. The heart of the design is an **asynchronous pipeline** with queues split by channel and priority, **deduplication** and **state tracking** for every message.
+A notification platform receives requests from many internal services ("order shipped", "password changed", "sale") and delivers them via **push, email and SMS**, respecting user **preferences**, **priorities** and the limits of **external providers**. The heart of the design is an **asynchronous pipeline** with queues split by priority and workers (processes that consume the queues) split by channel, **deduplication** and **state tracking** for every message.
 </TLDR>
 
 ## Requirements
@@ -23,7 +23,7 @@ A notification platform receives requests from many internal services ("order sh
 
 **Non-functional**
 - Transactional messages delivered in seconds; marketing can take minutes or hours.
-- No duplicate notifications for the user.
+- A repeated request never triggers a second send; duplicates from a failure mid-send must be rare.
 - A marketing campaign must never delay a login code.
 
 ## Estimates
@@ -60,7 +60,7 @@ flowchart TB
     WS --> ST
 ```
 
-1. The **API** receives the request with an idempotency key, the recipient, the type and the variables.
+1. The **API** receives the request with the recipient, the type, the variables and an idempotency key (a unique request identifier that lets it recognize repeats).
 2. The **validation** step checks preferences, renders the template and drops what the user does not accept.
 3. Messages go to **queues split by priority**, consumed by **per-channel workers**.
 4. Each worker calls the external provider, records the result and handles delivery callbacks (provider webhooks).
@@ -69,17 +69,17 @@ flowchart TB
 
 ### Priority and isolation
 
-**Separate** queues and workers for transactional and marketing traffic ensure 20 million promotional emails never sit in front of a verification code. Marketing workers also have their own **throughput cap**, so they do not exhaust provider quotas.
+**Separate** queues for transactional and marketing traffic ensure 20 million promotional emails never sit in front of a verification code. Each channel's workers read both queues but always drain the transactional one first, and consumption from the marketing queue has its own **throughput cap**, so it does not exhaust provider quotas.
 
 ### Deduplication
 
 - The calling service sends an **idempotency key** (for example, `order-123:shipped`).
 - The API stores the key with an expiry; repeated requests return the original result.
-- Workers are idempotent too: a resend after failure checks the status before calling the provider.
+- Workers check the status before calling the provider, which prevents most resends. A window remains: if a worker crashes after the provider accepts and before it records the status, the message goes out again. So the guarantee is **at least once**; when the provider accepts an idempotency key, pass yours along to close that window.
 
 ### External providers
 
-- **Retries with backoff and jitter** for transient failures; permanent errors (invalid push token, nonexistent email) get their own handling, such as removing the token.
+- **Retries with backoff and jitter** (growing waits plus a random offset so workers do not all retry at the same instant) for transient failures; permanent errors (invalid push token, nonexistent email) get their own handling, such as removing the token.
 - A **circuit breaker** per provider and, for SMS and email, a **secondary provider** for failover.
 - **Provider rate limits** honored via a token bucket in the workers.
 
@@ -89,7 +89,7 @@ Preferences live in a fast-read store, cached. Non-urgent notifications falling 
 
 ### Tracking
 
-Each notification has a state lifecycle: `created → queued → sent → delivered / failed / opened`. A time-series or columnar store holds the events, feeding per-message status and per-campaign metrics.
+Each notification has a state lifecycle: `created → queued → sent → delivered → opened`, with an exit to `failed` at any sending step. A time-series or columnar store holds the events, feeding per-message status and per-campaign metrics.
 
 <Tradeoffs
   pros={[
@@ -113,9 +113,9 @@ Users uninstall apps and the tokens stay in the database. Without removing token
 <Flashcards
   cards={[
     { q: 'Why separate transactional and marketing queues?', a: 'So large campaigns never delay urgent messages such as login codes.' },
-    { q: 'How do you avoid duplicate notifications?', a: 'An idempotency key at the API and workers that check status before resending.' },
+    { q: 'What is the idempotency key of a notification?', a: 'A unique identifier the calling service sends with the request, such as order-123:shipped. The API stores it and, if the same request arrives again, returns the original result instead of sending twice.' },
     { q: 'What do you do with permanent provider errors?', a: 'Do not retry: fix the cause, such as removing invalid tokens or flagging the email as nonexistent.' },
-    { q: 'How do you handle quiet hours?', a: 'Schedule non-urgent notifications for the end of the period, in the user\'s time zone.' },
+    { q: 'One priority queue or separate queues per type?', a: 'Separate queues: marketing consumption gets its own cap and a 20 million message campaign never sits in front of a login code. In a single queue, the campaign competes for the same throughput as urgent messages.' },
   ]}
 />
 

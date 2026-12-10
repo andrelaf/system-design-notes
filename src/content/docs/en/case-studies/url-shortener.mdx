@@ -28,11 +28,11 @@ A shortener takes a long URL, returns a **short code** (`sdn.to/aZ3k9Qx`) and re
 
 | Item | Math | Result |
 |---|---|---|
-| Links created | 100 million per day ÷ 86,400 | ~1,200 per second |
-| Redirects | 10 reads per write | ~12,000 per second, ~36,000 at peak (3×) |
-| Storage | 100 million × 500 bytes | ~50 GB per day, ~18 TB per year without replication |
+| Links created | 40 million per day ÷ 86,400 | ~460 per second |
+| Redirects | 15 reads per write | ~7,000 per second, ~21,000 at peak (3×) |
+| Storage | 40 million × 400 bytes | ~16 GB per day, ~6 TB per year without replication |
 | Code space | 62⁷ (upper case, lower case and digits, 7 characters) | ~3.5 trillion codes |
-| Use over 10 years | 100 million × 365 × 10 | ~365 billion, about 10% of the space |
+| Use over 8 years | 40 million × 365 × 8 | ~117 billion, about 3% of the space |
 
 ## Architecture
 

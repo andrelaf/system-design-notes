@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Um bom design começa por **entender o problema**, não por desenhar caixas. O roteiro abaixo funciona em entrevistas de 45 minutos e em documentos de arquitetura: requisitos, números, interface, desenho de alto nível, aprofundamento nos pontos difíceis e, por fim, riscos e evolução. Em cada etapa, **declare as premissas e os trade-offs em voz alta.**
+Um bom design começa por **entender o problema**, não por desenhar caixas. O roteiro abaixo funciona em entrevistas de 45 minutos e em documentos de arquitetura: requisitos, números, interface, desenho de alto nível, aprofundamento nos pontos difíceis e, por fim, riscos e evolução. Em cada etapa, **declare em voz alta as premissas e o que cada escolha ganha e perde.**
 </TLDR>
 
 ## Os seis passos
@@ -35,13 +35,15 @@ flowchart TB
 | Requisito | Pergunta a fazer | Efeito típico |
 |---|---|---|
 | Consistência | O usuário pode ver dado antigo por alguns segundos? | Define réplicas, cache e sincronia |
-| Latência | Qual o p99 aceitável? | Cache, proximidade geográfica, trabalho assíncrono |
+| Latência | Qual o p99 aceitável (tempo em que 99% das requisições terminam)? | Cache, proximidade geográfica, trabalho assíncrono |
 | Disponibilidade | Quanto tempo fora é tolerável? | Redundância, multi-zona, multi-região |
 | Durabilidade | Perder um registro é aceitável? | Replicação síncrona, backups |
 | Escala | Qual o crescimento esperado? | Particionamento desde já ou depois |
-| Custo | Há limite de orçamento? | Simplicidade, serverless, tiers de armazenamento |
+| Custo | Há limite de orçamento? | Simplicidade, serverless, camadas de armazenamento (quente, fria, arquivo) |
 
 ## Pontos que costumam ser o "aprofundar"
+
+Cada técnica abaixo tem uma nota própria; o [glossário](../glossary/) traz a definição rápida de cada uma.
 
 - **Gargalo de escrita**: particionamento, filas, agregação em lote.
 - **Leitura muito quente**: cache em camadas, CDN, réplicas.
@@ -67,7 +69,7 @@ Responder "Kafka, Kubernetes e Cassandra" antes de saber o volume e os requisito
   cards={[
     { q: 'Qual o primeiro passo de qualquer problema de design?', a: 'Esclarecer requisitos funcionais e não funcionais e definir o que fica fora do escopo.' },
     { q: 'Por que fazer estimativas antes de desenhar?', a: 'Porque a ordem de grandeza decide a arquitetura: um banco único ou sharding, cache ou não, síncrono ou assíncrono.' },
-    { q: 'O que mostrar no desenho de alto nível?', a: 'Os componentes principais e o caminho completo de uma leitura e de uma escrita.' },
+    { q: 'No aprofundamento, cobrir todos os componentes ou um ou dois pontos difíceis?', a: 'Um ou dois pontos difíceis, como o gargalo ou a parte que exige consistência. Espalhar os 15 minutos por tudo mostra só a superfície.' },
     { q: 'Como encerrar uma discussão de design?', a: 'Apontando riscos, pontos únicos de falha, observabilidade e como o desenho evolui com mais escala.' },
   ]}
 />

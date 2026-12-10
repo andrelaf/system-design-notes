@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Não é preciso decorar valores exatos, e sim **a distância entre as camadas**: memória é cerca de mil vezes mais rápida que um SSD, que é muito mais rápido que uma viagem de ida e volta entre continentes. Com isso em mente, fica fácil ver qual etapa domina uma requisição e onde vale otimizar.
+Não é preciso decorar valores exatos, e sim **a distância entre as camadas**: a memória é de centenas a mil vezes mais rápida que um SSD, que é muito mais rápido que uma viagem de ida e volta entre continentes. Com isso em mente, fica fácil ver qual etapa domina uma requisição e onde vale otimizar.
 </TLDR>
 
 ## Referência rápida
@@ -39,15 +39,15 @@ Valores aproximados para hardware atual; servem como ordem de grandeza.
 
 ## O que tirar da tabela
 
-- **Rede entre regiões domina tudo.** Uma chamada intercontinental custa mais que milhares de consultas locais a cache. Evite conversas síncronas entre regiões.
+- **Rede entre regiões domina tudo.** Uma ida e volta intercontinental (~120 ms) custa o mesmo que centenas de consultas a um Redis na mesma zona. Evite conversas síncronas entre regiões.
 - **Memória contra disco**: dados quentes em memória (cache, buffer pool) mudam a latência em ordens de grandeza.
-- **Sequencial contra aleatório**: discos, inclusive SSDs, leem muito melhor em sequência. Por isso logs, LSM-trees e Kafka escrevem em append.
+- **Sequencial contra aleatório**: discos, inclusive SSDs, leem muito melhor em sequência. Por isso logs, LSM-trees (índices que só acrescentam dados em arquivos ordenados) e Kafka escrevem sempre no fim do arquivo (append).
 - **Conexões novas são caras**: reaproveite conexões e use pools.
 - **Chamadas em cadeia somam**: cinco serviços com 20 ms cada em série dão 100 ms, antes de contar a cauda.
 
 ## Orçamento de latência
 
-Divida a meta de latência entre as etapas, como num orçamento financeiro:
+Divida a meta de latência entre as etapas, como num orçamento financeiro. A meta abaixo vale para o **p99**: 99% das requisições precisam terminar dentro dela.
 
 ```mermaid
 flowchart LR
@@ -63,16 +63,16 @@ flowchart LR
 Se uma etapa estoura o orçamento, a discussão sobre onde otimizar fica objetiva.
 
 <Pitfall title="Média esconde a cauda">
-Um serviço com média de 10 ms pode ter p99 de 500 ms. Quando uma requisição faz chamadas a 50 serviços, a chance de pelo menos uma cair na cauda é alta. Projete e meça pelos percentis altos.
+Um serviço com média de 10 ms pode ter p99 de 500 ms. Quando uma requisição chama 50 serviços em paralelo, cada um com 1% de respostas lentas, cerca de 40% das requisições (1 − 0,99⁵⁰) esperam por pelo menos uma resposta lenta. Projete e meça pelos percentis altos.
 </Pitfall>
 
 ## Perguntas para treinar
 
 <Flashcards
   cards={[
-    { q: 'Quantas vezes, aproximadamente, a memória é mais rápida que uma leitura aleatória em SSD?', a: 'Cerca de mil vezes: 100 ns contra dezenas a centenas de microssegundos.' },
+    { q: 'Quantas vezes, aproximadamente, a memória é mais rápida que uma leitura aleatória em SSD?', a: 'De 200 a 1.000 vezes: 100 ns contra 20 a 100 µs.' },
     { q: 'Por que evitar chamadas síncronas entre regiões?', a: 'Porque cada ida e volta custa de 100 a 200 ms, mais que quase qualquer processamento local, e o custo se multiplica em cadeia.' },
-    { q: 'Por que sistemas como Kafka escrevem em append?', a: 'Porque escrita sequencial é muito mais rápida que escrita aleatória, em HDD e também em SSD.' },
+    { q: 'O que acontece com uma página que chama 50 serviços em paralelo, cada um com 1% de respostas lentas?', a: 'Cerca de 40% das páginas (1 − 0,99⁵⁰) esperam por pelo menos uma resposta lenta, então a cauda dos serviços vira a experiência comum da página.' },
     { q: 'O que é um orçamento de latência?', a: 'Dividir a meta de latência total entre as etapas da requisição, para saber quanto cada uma pode gastar e onde otimizar.' },
   ]}
 />

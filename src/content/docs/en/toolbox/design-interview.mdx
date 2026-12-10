@@ -35,13 +35,15 @@ flowchart TB
 | Requirement | Question to ask | Typical effect |
 |---|---|---|
 | Consistency | Can users see data a few seconds stale? | Drives replicas, caching and synchrony |
-| Latency | What p99 is acceptable? | Caching, geographic proximity, async work |
+| Latency | What p99 (the time within which 99% of requests finish) is acceptable? | Caching, geographic proximity, async work |
 | Availability | How much downtime is tolerable? | Redundancy, multi-zone, multi-region |
 | Durability | Is losing a record acceptable? | Synchronous replication, backups |
 | Scale | What growth is expected? | Partition now or later |
 | Cost | Is there a budget limit? | Simplicity, serverless, storage tiers |
 
 ## Usual deep-dive topics
+
+Each technique below has its own note; the [glossary](../glossary/) gives a quick definition of each.
 
 - **Write bottleneck**: partitioning, queues, batch aggregation.
 - **Very hot reads**: layered caches, CDN, replicas.
@@ -67,7 +69,7 @@ Answering "Kafka, Kubernetes and Cassandra" before knowing the volume and the co
   cards={[
     { q: 'What is the first step of any design problem?', a: 'Clarifying functional and non-functional requirements and defining what is out of scope.' },
     { q: 'Why estimate before drawing?', a: 'The order of magnitude decides the architecture: one database or sharding, caching or not, synchronous or asynchronous.' },
-    { q: 'What should the high-level diagram show?', a: 'The main components and the full path of one read and one write.' },
+    { q: 'In the deep dive, cover every component or one or two hard spots?', a: 'One or two hard spots, such as the bottleneck or the part that needs consistency. Spreading the 15 minutes over everything only shows the surface.' },
     { q: 'How do you close a design discussion?', a: 'By pointing out risks, single points of failure, observability and how the design evolves with more scale.' },
   ]}
 />

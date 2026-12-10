@@ -65,9 +65,9 @@ Exemplos:
 
 ## Como ganhar noves
 
-- **Remover dependências síncronas** do caminho crítico (filas, cache, degradação).
-- **Redundância em domínios de falha diferentes**: zonas, regiões, fornecedores.
-- **Detecção e recuperação automáticas**: o MTTR domina a conta em sistemas maduros.
+- **Remover dependências síncronas** do caminho crítico: filas, cache e degradação graciosa (responder com menos, por exemplo sem recomendações, em vez de falhar).
+- **Redundância em domínios de falha diferentes** (partes que não caem pela mesma causa): zonas, regiões, fornecedores.
+- **Detecção e recuperação automáticas**: o MTTR (tempo médio para recuperar, ver a fórmula abaixo) domina a conta em sistemas maduros.
 - **Mudanças seguras**: a maior parte das quedas vem de deploys e configurações.
 
 <Formula
@@ -82,7 +82,7 @@ Exemplos:
 Reduzir o MTTR de 1 hora para 5 minutos melhora a disponibilidade tanto quanto tornar as falhas 12 vezes mais raras, e costuma ser bem mais barato.
 
 <Pitfall title="Réplicas que falham juntas">
-Duas réplicas na mesma zona, com a mesma configuração e atualizadas no mesmo deploy, não são independentes. A fórmula do paralelo promete 99,99%, mas uma configuração errada derruba as duas ao mesmo tempo. Redundância só vale com isolamento real.
+Duas réplicas na mesma zona, com a mesma configuração e atualizadas no mesmo deploy, não são independentes. A fórmula do paralelo promete 99,99%, mas uma configuração errada derruba as duas ao mesmo tempo. Redundância só vale com isolamento real: espalhe as réplicas por zonas e aplique deploys e mudanças de configuração em uma de cada vez.
 </Pitfall>
 
 ## Perguntas para treinar

@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-O problema: limitar requisições de milhões de clientes de uma API pública, com regras por plano e por rota, **sem virar o gargalo** do caminho crítico. A solução típica combina **regras declarativas**, **contadores num Redis particionado** atualizados com scripts atômicos, uma **checagem local** como primeira barreira e uma decisão explícita sobre o que fazer quando o store falha. Os algoritmos em si estão em [Rate limiting e proteção de borda](../../security/rate-limiting/); aqui o foco é o sistema em volta deles.
+O problema: limitar requisições de milhões de clientes de uma API pública, com regras por plano e por rota, **sem virar o gargalo** do caminho crítico. A solução típica combina **regras declarativas**, **contadores num Redis particionado** atualizados com scripts atômicos, uma **checagem local** como primeira barreira e uma decisão explícita sobre o que fazer quando o Redis falha. Os algoritmos em si estão em [Rate limiting e proteção de borda](../../security/rate-limiting/); aqui o foco é o sistema em volta deles.
 </TLDR>
 
 ## Requisitos
@@ -21,7 +21,7 @@ O problema: limitar requisições de milhões de clientes de uma API pública, c
 - Alterar regras sem novo deploy.
 
 **Não funcionais**
-- Latência adicionada menor que **2 ms** no p99.
+- Latência adicionada menor que **2 ms** no p99 (99% das requisições pagam no máximo isso).
 - Disponibilidade maior que a da própria API: o limitador nunca pode derrubá-la.
 - Precisão "boa o suficiente": tolera-se ultrapassar o limite em poucos por cento.
 
@@ -52,18 +52,19 @@ flowchart LR
 ```
 
 1. O **gateway** identifica o cliente (chave de API ou token) e descobre quais regras se aplicam.
-2. Consulta o **Redis**, onde um script Lua aplica o algoritmo e devolve "permitido" ou "bloqueado" em uma única ida e volta.
-3. Regras ficam num **serviço de configuração**, distribuídas para os gateways por push e mantidas em memória.
+2. Antes de ir à rede, olha o **cache local de decisões**: se o cliente já está bloqueado até o próximo segundo, nega ali mesmo.
+3. Senão, consulta o **Redis**, onde um script Lua (código que o Redis executa inteiro, sem intercalar outros comandos) aplica o algoritmo e devolve "permitido" ou "bloqueado" em uma única ida e volta.
+4. Regras ficam num **serviço de configuração**, distribuídas para os gateways por push e mantidas em memória.
 
 ## Aprofundamentos
 
 ### Atomicidade no Redis
 
-Ler o contador, decidir e incrementar em três comandos separados cria uma condição de corrida: duas requisições simultâneas leem o mesmo valor e ambas passam. Um **script Lua** executa tudo atomicamente no servidor. Para o token bucket, o script guarda duas informações por chave (fichas restantes e horário da última reposição) e usa expiração automática para limpar chaves inativas.
+Ler o contador, decidir e incrementar em três comandos separados cria uma condição de corrida: duas requisições simultâneas leem o mesmo valor e ambas passam. Um **script Lua** executa tudo atomicamente no servidor. Para o token bucket (balde de fichas repostas a uma taxa fixa, em que cada requisição gasta uma), o script guarda duas informações por chave (fichas restantes e horário da última reposição) e usa expiração automática para limpar chaves inativas.
 
 ### Particionamento
 
-Contadores são independentes entre si, então particionar por **hash da chave do cliente** distribui a carga sem coordenação. Clientes gigantes podem concentrar tráfego num só nó: para eles, divida o limite em sub-chaves (`cliente:42:shard:0..7`) e some as frações.
+Contadores são independentes entre si, então particionar por **hash da chave do cliente** distribui a carga sem coordenação. Clientes gigantes podem concentrar tráfego num só nó: para eles, divida o limite em 8 sub-chaves (`cliente:42:shard:0..7`), cada uma com 1/8 do limite e em nós diferentes, e mande cada requisição para uma sub-chave sorteada.
 
 ### Reduzindo a latência
 
@@ -79,7 +80,7 @@ Contadores são independentes entre si, então particionar por **hash da chave d
 | **Falhar fechado** | Bloqueia tudo | Rotas caras ou sensíveis a abuso (login, envio de SMS) |
 | **Limite local de emergência** | Cada gateway aplica limite ÷ número de instâncias | Meio-termo recomendado |
 
-Proteja a chamada ao Redis com **timeout curto** (poucos milissegundos) e **circuit breaker**, para que lentidão no store não vire lentidão na API.
+Proteja a chamada ao Redis com **timeout curto** (poucos milissegundos) e um **circuit breaker** (que para de chamar o Redis depois de falhas seguidas e aplica direto o plano de falha), para que lentidão no Redis não vire lentidão na API.
 
 ### Várias regiões
 
@@ -107,9 +108,9 @@ Um limitador sem timeout e sem plano de falha transforma uma instabilidade do Re
 <Flashcards
   cards={[
     { q: 'Por que usar um script Lua no Redis?', a: 'Para ler, decidir e atualizar o contador numa só operação atômica, evitando que requisições simultâneas passem com o mesmo valor lido.' },
-    { q: 'Como evitar que o limitador vire gargalo de latência?', a: 'Com conexões persistentes, timeout curto, cache local de bloqueios e reserva de lotes de fichas em cada gateway.' },
-    { q: 'O que fazer quando o store de contadores falha?', a: 'Decidir antes por rota: falhar aberto, fechado ou aplicar um limite local de emergência, com circuit breaker na chamada.' },
-    { q: 'Como lidar com um cliente que concentra tráfego num nó?', a: 'Dividindo o limite dele em várias sub-chaves espalhadas pelo cluster e somando as frações.' },
+    { q: 'O que é a reserva de lotes de fichas num rate limiter distribuído?', a: 'Cada gateway pega do Redis um lote de fichas (por exemplo, 100) e as gasta localmente, trocando um pouco de precisão por bem menos idas à rede.' },
+    { q: 'Falhar aberto ou falhar fechado quando o Redis cai?', a: 'Aberto em rotas públicas em que a experiência importa mais; fechado em rotas caras ou sensíveis a abuso, como login e envio de SMS. O meio-termo é um limite local de emergência.' },
+    { q: 'O que acontece se um cliente gigante concentra o tráfego num só nó do Redis?', a: 'Esse nó vira gargalo. A saída é dividir o limite do cliente em várias sub-chaves, em nós diferentes, cada uma com uma fração do limite.' },
   ]}
 />
 

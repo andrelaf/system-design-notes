@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-In payments, volume is usually modest and **correctness** is everything: charging twice or losing a record is unacceptable. The design revolves around four ideas: **idempotency** on every call, an explicit **state machine** for each payment, an **immutable double-entry ledger** as the financial source of truth and daily **reconciliation** against what the external provider says happened.
+In payments, volume is usually modest and **correctness** is everything: charging twice or losing a record is unacceptable. The design revolves around four ideas: **idempotency** on every call, an explicit **state machine** for each payment, an **immutable double-entry ledger** (an accounting record where every movement debits one account and credits another) as the financial source of truth and daily **reconciliation** against what the external provider says happened.
 </TLDR>
 
 ## Requirements
@@ -54,6 +54,11 @@ flowchart TB
     L --> W["Seller payouts"]
 ```
 
+1. **Checkout** sends the request with an `Idempotency-Key` header; the **payment service** stores the payment in its initial state.
+2. The service calls the **PSP**, which answers right away or later via **webhook** (an HTTP call from the PSP back to our system).
+3. Every state change also writes an event to the **outbox** (detailed below), which the **ledger service** consumes to record entries and compute **seller payouts**.
+4. Once a day, **reconciliation** compares the ledger with the PSP reports.
+
 ## Deep dives
 
 ### Idempotency
@@ -79,7 +84,7 @@ stateDiagram-v2
     Refunded --> [*]
 ```
 
-The **unknown** state matters most: when the PSP call times out, you do not know whether the charge happened. Never treat a timeout as a failure. Query the PSP by idempotency key, or wait for the webhook, before deciding.
+With cards, **authorizing** holds the amount against the buyer's limit and **capturing** actually collects it, usually when the order is confirmed or shipped. The **unknown** state matters most: when the PSP call times out, you do not know whether the charge happened. Never treat a timeout as a failure. Query the PSP by idempotency key, or wait for the webhook, before deciding.
 
 ### Double-entry ledger
 
@@ -97,7 +102,7 @@ Every movement produces entries that **sum to zero**: each debit in one account 
 
 ### Consistency across services
 
-The payment service writes the new state and an event to an **outbox** in the same transaction; the ledger consumes the event idempotently. Multi-step flows (charge, reserve stock, pay out) use a **saga** with compensations, such as a refund.
+The payment service writes the new state and an event to an **outbox** (an events table in the same database) in the same transaction. A separate process publishes those events later, and the ledger consumes them idempotently, so no state is ever saved without its event. Multi-step flows (charge, reserve stock, pay out) use a **saga**: a sequence of local steps where each has a compensation, such as a refund, that runs if a later step fails.
 
 ### Reconciliation
 
@@ -124,7 +129,7 @@ The PSP is slow, the call times out, the system marks the payment as declined an
 
 <Flashcards
   cards={[
-    { q: 'What is an idempotency key for in a payment?', a: 'So repeats of the same payment intent return the original result instead of creating a new charge.' },
+    { q: 'Should the idempotency key be generated once per payment intent or on every attempt?', a: 'Once per intent, reused on every attempt. A fresh key per attempt makes the server and the PSP see each retry as a new charge.' },
     { q: 'How do you handle a timeout calling the provider?', a: 'As an unknown state: query the provider or wait for the webhook before deciding, never assume failure.' },
     { q: 'What is a double-entry ledger?', a: 'An immutable record where each movement produces debits and credits that sum to zero, enabling auditing and error detection.' },
     { q: 'Why reconcile with the provider every day?', a: 'To catch mismatches that slipped past other guarantees, such as payments confirmed at the provider but missing from the system.' },

@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-You do not need exact values, but **the distance between layers**: memory is roughly a thousand times faster than an SSD, which is far faster than a round trip between continents. With that in mind it is easy to see which step dominates a request and where optimizing pays off.
+You do not need exact values, but **the distance between layers**: memory is hundreds to a thousand times faster than an SSD, which is far faster than a round trip between continents. With that in mind it is easy to see which step dominates a request and where optimizing pays off.
 </TLDR>
 
 ## Quick reference
@@ -39,15 +39,15 @@ Approximate values for current hardware; use them as orders of magnitude.
 
 ## What to take from the table
 
-- **Cross-region network dominates everything.** One intercontinental call costs more than thousands of local cache lookups. Avoid synchronous chatter between regions.
+- **Cross-region network dominates everything.** One intercontinental round trip (~120 ms) costs as much as hundreds of Redis lookups in the same zone. Avoid synchronous chatter between regions.
 - **Memory versus disk**: hot data in memory (cache, buffer pool) changes latency by orders of magnitude.
-- **Sequential versus random**: disks, SSDs included, read much better sequentially. That is why logs, LSM-trees and Kafka write in append mode.
+- **Sequential versus random**: disks, SSDs included, read much better sequentially. That is why logs, LSM-trees (indexes that only append data to sorted files) and Kafka are append-only.
 - **New connections are expensive**: reuse connections and use pools.
 - **Chained calls add up**: five services at 20 ms each in series give 100 ms, before counting the tail.
 
 ## Latency budget
 
-Split the latency target across stages, like a financial budget:
+Split the latency target across stages, like a financial budget. The target below is for the **p99**: 99% of requests must finish within it.
 
 ```mermaid
 flowchart LR
@@ -63,16 +63,16 @@ flowchart LR
 When a stage overspends, the conversation about where to optimize becomes objective.
 
 <Pitfall title="The average hides the tail">
-A service with a 10 ms mean can have a 500 ms p99. When one request fans out to 50 services, the odds that at least one lands in the tail are high. Design and measure by high percentiles.
+A service with a 10 ms mean can have a 500 ms p99. When one request calls 50 services in parallel, each with 1% slow responses, about 40% of requests (1 − 0.99⁵⁰) wait on at least one slow response. Design and measure by high percentiles.
 </Pitfall>
 
 ## Practice questions
 
 <Flashcards
   cards={[
-    { q: 'Roughly how many times faster is memory than an SSD random read?', a: 'About a thousand times: 100 ns versus tens to hundreds of microseconds.' },
+    { q: 'Roughly how many times faster is memory than an SSD random read?', a: 'Between 200 and 1,000 times: 100 ns versus 20 to 100 µs.' },
     { q: 'Why avoid synchronous calls between regions?', a: 'Each round trip costs 100 to 200 ms, more than almost any local processing, and the cost multiplies in chains.' },
-    { q: 'Why do systems like Kafka write in append mode?', a: 'Sequential writes are much faster than random writes, on HDDs and SSDs alike.' },
+    { q: 'What happens to a page that calls 50 services in parallel, each with 1% slow responses?', a: 'About 40% of page loads (1 − 0.99⁵⁰) wait on at least one slow response, so the services\' tail becomes the common page experience.' },
     { q: 'What is a latency budget?', a: 'Splitting the total latency target across the request\'s stages, to know how much each may spend and where to optimize.' },
   ]}
 />
