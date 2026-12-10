@@ -32,19 +32,19 @@ The common middle ground: a **short access token** (5 to 15 minutes) with a long
 ```mermaid
 sequenceDiagram
     accTitle: Diagram: OAuth 2.0 and OpenID Connect
-    accDescr: Participants: User, Application, Identity provider, API. Steps: User → Application: sign in, Application → Identity provider: redirect (authorization code + PKCE), User → Identity provider: login and consent, Identity provider → Application: authorization code, Application → Identity provider: exchange code for tokens, Identity provider → Application: id_token + access_token + refresh_token, Application → API: request with access_token, API → API: validate signature, issuer, audience and expiry.
+    accDescr: Participants: User, Application, Identity provider, API. Steps: User → Application: sign in, Application → Identity provider: redirect (code + PKCE), User → Identity provider: login and consent, Identity provider → Application: authorization code, Application → Identity provider: exchange code for tokens, Identity provider → Application: id, access and refresh tokens, Application → API: request with access_token, API → API: validate signature, issuer, audience and expiry.
     participant U as User
     participant A as Application
-    participant I as Identity provider
+    participant I as Identity<br/>provider
     participant API as API
     U->>A: sign in
-    A->>I: redirect (authorization code + PKCE)
+    A->>I: redirect<br/>(code + PKCE)
     U->>I: login and consent
     I-->>A: authorization code
     A->>I: exchange code for tokens
-    I-->>A: id_token + access_token + refresh_token
+    I-->>A: id, access and<br/>refresh tokens
     A->>API: request with access_token
-    API->>API: validate signature, issuer, audience and expiry
+    API->>API: validate signature, issuer,<br/>audience and expiry
 ```
 
 Recommended flows today:

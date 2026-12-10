@@ -40,7 +40,7 @@ A well-tuned relational database handles this volume. The guarantees, not the th
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagram: Architecture
     accDescr: Elements: Checkout, Idempotency-Key, Payment service, Payments state machine, Payment provider, webhook, outbox, Ledger service, Ledger double entry, Daily reconciliation, PSP reports, Seller payouts.
     C["Checkout"] -->|"Idempotency-Key"| PS["Payment service"]

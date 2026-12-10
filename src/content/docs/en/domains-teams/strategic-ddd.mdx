@@ -40,7 +40,7 @@ A **bounded context** is a boundary inside which each term has a single meaning.
 | **Separate Ways** | No integration; each solves it their own way | When integrating costs more than duplicating |
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagram: Context mapping patterns
     accDescr: Elements: Sales (core), Customer/Supplier order events, Logistics (supporting), Conformist, Identity (generic, SaaS), Anti-Corruption Layer, Carrier (external system), Payments, Open Host Service + Published Language, Billing.
     V["Sales<br/>(core)"] -->|"Customer/Supplier<br/>order events"| L["Logistics<br/>(supporting)"]

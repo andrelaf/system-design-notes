@@ -40,7 +40,7 @@ The price is that writing or updating a single row touches many files. That is w
 ## From transactional to analytical
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagram: From transactional to analytical
     accDescr: Elements: Order service, Orders database, Customer service, Customers database, CDC or extract, Data lake raw files, SQL transforms, Columnar warehouse, Dashboards and BI, Data science.
     S1["Order service"] --> O1[("Orders database")]

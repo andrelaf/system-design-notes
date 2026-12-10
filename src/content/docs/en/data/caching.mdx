@@ -31,7 +31,7 @@ With a 1 ms cache, a 40 ms database and a 90% hit ratio: T = 0.9 × 1 + 0.1 × 4
 ## Where the cache lives
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagram: Where the cache lives
     accDescr: Elements: Browser, CDN / edge, Gateway, Application local cache, Distributed cache Redis, Memcached, Database.
     U["Browser"] --> CDN["CDN / edge"] --> GW["Gateway"] --> APP["Application<br/>local cache"] --> DC["Distributed cache<br/>Redis, Memcached"] --> DB[("Database")]

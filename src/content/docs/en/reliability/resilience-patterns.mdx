@@ -46,10 +46,12 @@ Every network call needs a limit. Without one, a stuck dependency holds threads 
 Transient failures (a lost packet, a restarting replica) vanish on a second attempt. But naive retries multiply load exactly when the dependency is weak.
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagram: Retries with backoff and jitter
-    accDescr: Elements: Attempt 1, failed, wait ~100 ms, Attempt 2, wait ~200 ms, Attempt 3, Give up and propagate the error.
-    T1["Attempt 1"] -->|"failed"| W1["wait ~100 ms"] --> T2["Attempt 2"] -->|"failed"| W2["wait ~200 ms"] --> T3["Attempt 3"] -->|"failed"| F["Give up and propagate the error"]
+    accDescr: Elements: Attempt 1, failed: wait ~100 ms, Attempt 2, failed: wait ~200 ms, Attempt 3, failed, Give up and propagate the error.
+    T1["Attempt 1"] -->|"failed: wait ~100 ms"| T2["Attempt 2"]
+    T2 -->|"failed: wait ~200 ms"| T3["Attempt 3"]
+    T3 -->|"failed"| F["Give up and propagate the error"]
 ```
 
 - **Exponential backoff**: each wait doubles.

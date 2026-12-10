@@ -31,7 +31,7 @@ Com cache de 1 ms, banco de 40 ms e 90% de acerto: T = 0,9 × 1 + 0,1 × 40 = **
 ## Onde fica o cache
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagrama: Onde fica o cache
     accDescr: Elementos: Navegador, CDN / borda, Gateway, Aplicação cache local, Cache distribuído Redis, Memcached, Banco.
     U["Navegador"] --> CDN["CDN / borda"] --> GW["Gateway"] --> APP["Aplicação<br/>cache local"] --> DC["Cache distribuído<br/>Redis, Memcached"] --> DB[("Banco")]

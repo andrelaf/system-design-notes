@@ -27,14 +27,16 @@ Most incidents start with a change. Deployment strategies control **how many use
 ## Canary in practice
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagram: Canary in practice
-    accDescr: Elements: Deploy v2, 1% of traffic, Metrics ok?, yes, 10%, 50%, 100%, no, Automatic rollback.
-    D["Deploy v2"] --> C1["1% of traffic"] --> A1{"Metrics ok?"}
-    A1 -->|"yes"| C2["10%"] --> A2{"Metrics ok?"}
-    A2 -->|"yes"| C3["50%"] --> C4["100%"]
+    accDescr: Elements: Deploy v2, 1% of traffic: metrics ok?, yes, 10%: metrics ok?, 50%: metrics ok?, 100%, no, Automatic rollback.
+    D["Deploy v2"] --> A1{"1% of traffic:<br/>metrics ok?"}
+    A1 -->|"yes"| A2{"10%:<br/>metrics ok?"}
+    A2 -->|"yes"| A3{"50%:<br/>metrics ok?"}
+    A3 -->|"yes"| C4["100%"]
     A1 -->|"no"| R["Automatic rollback"]
     A2 -->|"no"| R
+    A3 -->|"no"| R
 ```
 
 - Compare canary and current version **side by side** over the same period: error rate, p99 latency, business metrics (conversion, approved payments).

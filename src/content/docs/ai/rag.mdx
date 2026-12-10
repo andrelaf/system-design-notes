@@ -15,15 +15,13 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 ## Arquitetura
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagrama: Arquitetura
     accDescr: Elementos: Indexação (offline), Documentos, Divisão em trechos, Embeddings, Índice vetorial + índice textual, Consulta (online), Pergunta, Busca híbrida, Reranking, Prompt com trechos, LLM, Resposta com fontes.
     subgraph IDX["Indexação (offline)"]
-        direction LR
         D["Documentos"] --> CH["Divisão em trechos"] --> EM["Embeddings"] --> VS[("Índice vetorial<br/>+ índice textual")]
     end
     subgraph QRY["Consulta (online)"]
-        direction LR
         Q["Pergunta"] --> R["Busca híbrida"] --> RR["Reranking"] --> P["Prompt com trechos"] --> L["LLM"] --> A["Resposta com fontes"]
     end
     VS -.-> R

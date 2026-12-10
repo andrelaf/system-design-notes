@@ -32,19 +32,19 @@ O meio-termo comum: **access token curto** (5 a 15 minutos) com **refresh token*
 ```mermaid
 sequenceDiagram
     accTitle: Diagrama: OAuth 2.0 e OpenID Connect
-    accDescr: Participantes: Usuário, Aplicação, Provedor de identidade, API. Passos: Usuário → Aplicação: entrar, Aplicação → Provedor de identidade: redireciona (authorization code + PKCE), Usuário → Provedor de identidade: login e consentimento, Provedor de identidade → Aplicação: código de autorização, Aplicação → Provedor de identidade: troca código por tokens, Provedor de identidade → Aplicação: id_token + access_token + refresh_token, Aplicação → API: requisição com access_token, API → API: valida assinatura, emissor, audiência e validade.
+    accDescr: Participantes: Usuário, Aplicação, Provedor de identidade, API. Passos: Usuário → Aplicação: entrar, Aplicação → Provedor de identidade: redireciona (code + PKCE), Usuário → Provedor de identidade: login e consentimento, Provedor de identidade → Aplicação: código de autorização, Aplicação → Provedor de identidade: troca o código por tokens, Provedor de identidade → Aplicação: id, access e refresh tokens, Aplicação → API: requisição com access_token, API → API: valida assinatura, emissor, audiência e validade.
     participant U as Usuário
     participant A as Aplicação
-    participant I as Provedor de identidade
+    participant I as Provedor de<br/>identidade
     participant API as API
     U->>A: entrar
-    A->>I: redireciona (authorization code + PKCE)
+    A->>I: redireciona<br/>(code + PKCE)
     U->>I: login e consentimento
     I-->>A: código de autorização
-    A->>I: troca código por tokens
-    I-->>A: id_token + access_token + refresh_token
+    A->>I: troca o código por tokens
+    I-->>A: id, access e<br/>refresh tokens
     A->>API: requisição com access_token
-    API->>API: valida assinatura, emissor, audiência e validade
+    API->>API: valida assinatura, emissor,<br/>audiência e validade
 ```
 
 Fluxos recomendados hoje:

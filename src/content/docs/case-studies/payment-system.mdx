@@ -40,7 +40,7 @@ Um banco relacional bem configurado atende esse volume. O que define o desenho s
 ## Arquitetura
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagrama: Arquitetura
     accDescr: Elementos: Checkout, Idempotency-Key, Serviço de pagamentos, Pagamentos máquina de estados, Provedor de pagamentos, webhook, outbox, Serviço de ledger, Ledger partidas dobradas, Conciliação diária, Relatórios do PSP, Repasses a vendedores.
     C["Checkout"] -->|"Idempotency-Key"| PS["Serviço de pagamentos"]

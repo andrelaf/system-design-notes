@@ -40,7 +40,7 @@ Um **bounded context** é uma fronteira dentro da qual cada termo tem um signifi
 | **Separate Ways** | Sem integração; cada um resolve do seu jeito | Quando integrar custa mais que duplicar |
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagrama: Padrões de context mapping
     accDescr: Elementos: Vendas (núcleo), Customer/Supplier eventos de pedido, Logística (suporte), Conformist, Identidade (genérico, SaaS), Anti-Corruption Layer, Transportadora (sistema externo), Pagamentos, Open Host Service + Published Language, Faturamento.
     V["Vendas<br/>(núcleo)"] -->|"Customer/Supplier<br/>eventos de pedido"| L["Logística<br/>(suporte)"]

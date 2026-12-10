@@ -27,14 +27,16 @@ A maior parte dos incidentes começa com uma mudança. Estratégias de deploy co
 ## Canary na prática
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagrama: Canary na prática
-    accDescr: Elementos: Deploy v2, 1% do tráfego, Métricas ok?, sim, 10%, 50%, 100%, não, Rollback automático.
-    D["Deploy v2"] --> C1["1% do tráfego"] --> A1{"Métricas ok?"}
-    A1 -->|"sim"| C2["10%"] --> A2{"Métricas ok?"}
-    A2 -->|"sim"| C3["50%"] --> C4["100%"]
+    accDescr: Elementos: Deploy v2, 1% do tráfego: métricas ok?, sim, 10%: métricas ok?, 50%: métricas ok?, 100%, não, Rollback automático.
+    D["Deploy v2"] --> A1{"1% do tráfego:<br/>métricas ok?"}
+    A1 -->|"sim"| A2{"10%:<br/>métricas ok?"}
+    A2 -->|"sim"| A3{"50%:<br/>métricas ok?"}
+    A3 -->|"sim"| C4["100%"]
     A1 -->|"não"| R["Rollback automático"]
     A2 -->|"não"| R
+    A3 -->|"não"| R
 ```
 
 - Compare canary e versão atual **lado a lado** no mesmo período: taxa de erro, latência p99, métricas de negócio (conversão, pagamentos aprovados).

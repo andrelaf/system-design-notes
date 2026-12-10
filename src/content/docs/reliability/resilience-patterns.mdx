@@ -46,10 +46,12 @@ Toda chamada de rede precisa de um limite. Sem ele, uma dependência travada seg
 Falhas transitórias (um pacote perdido, uma réplica reiniciando) somem numa segunda tentativa. Mas retries ingênuos multiplicam a carga justamente quando a dependência está fraca.
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagrama: Retries com backoff e jitter
-    accDescr: Elementos: Tentativa 1, falhou, espera ~100 ms, Tentativa 2, espera ~200 ms, Tentativa 3, Desiste e propaga o erro.
-    T1["Tentativa 1"] -->|"falhou"| W1["espera ~100 ms"] --> T2["Tentativa 2"] -->|"falhou"| W2["espera ~200 ms"] --> T3["Tentativa 3"] -->|"falhou"| F["Desiste e propaga o erro"]
+    accDescr: Elementos: Tentativa 1, falhou: espera ~100 ms, Tentativa 2, falhou: espera ~200 ms, Tentativa 3, falhou, Desiste e propaga o erro.
+    T1["Tentativa 1"] -->|"falhou: espera ~100 ms"| T2["Tentativa 2"]
+    T2 -->|"falhou: espera ~200 ms"| T3["Tentativa 3"]
+    T3 -->|"falhou"| F["Desiste e propaga o erro"]
 ```
 
 - **Backoff exponencial**: cada espera dobra.

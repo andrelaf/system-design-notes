@@ -24,7 +24,7 @@ Forcing both into one model produces seven-join queries, ORMs loading huge objec
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagram: How it works
     accDescr: Elements: Client, command: ConfirmOrder, Command side rules and validation, Write model, events or CDC, Projector, Read model denormalized, query: MyOrders, Query side.
     UI["Client"] -->|"command: ConfirmOrder"| CMD["Command side<br/>rules and validation"]

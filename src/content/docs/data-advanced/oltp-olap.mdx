@@ -40,7 +40,7 @@ O preço é que gravar ou atualizar uma linha toca vários arquivos. Por isso ba
 ## Do transacional ao analítico
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Diagrama: Do transacional ao analítico
     accDescr: Elementos: Serviço de pedidos, Banco de pedidos, Serviço de clientes, Banco de clientes, CDC ou extração, Data lake arquivos brutos, transformação SQL, Warehouse colunar, Dashboards e BI, Ciência de dados.
     S1["Serviço de pedidos"] --> O1[("Banco de pedidos")]
