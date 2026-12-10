@@ -12,9 +12,13 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 In architecture, almost every answer starts with "it depends". The job is to make explicit **what it depends on**: compare alternatives against the prioritized quality attributes, assess the **cost of reversing** each choice and decide at the **last responsible moment**. For infrastructure components, the recurring question is **build, buy or use a managed service**, and the answer depends on how much that piece differentiates the business.
 </TLDR>
 
+## The problem
+
+The orders team needs messaging to publish events such as `OrderCreated`. After two weeks of meetings, half the team backs Kafka, half backs RabbitMQ, and each side repeats the same arguments. Nobody has written down what matters most: peak throughput, cost to operate, the ability to replay old events. The discussion also skips two questions: how expensive this choice would be to undo, and whether running the tool in-house is worth it compared with a managed service.
+
 ## Weighted decision matrix
 
-| Criterion (weight) | Option A: managed Kafka | Option B: self-run RabbitMQ | Option C: cloud queue |
+| Criterion (weight) | Option A: managed Kafka | Option B: self-run RabbitMQ (classic queues) | Option C: cloud queue |
 |---|---|---|---|
 | Peak throughput (3) | 5 | 3 | 4 |
 | Operational cost (3) | 4 | 2 | 5 |
@@ -22,7 +26,7 @@ In architecture, almost every answer starts with "it depends". The job is to mak
 | Team experience (1) | 2 | 5 | 4 |
 | **Weighted total** | **39** | **22** | **35** |
 
-The matrix does not decide on its own, but it forces the conversation about **criteria and weights** before personal preference. If the result looks wrong, the problem is usually in the weights, and that discussion is the point.
+Each option gets a score from 1 to 5 per criterion, with 5 always the best; for operational cost, 5 means the cheapest to run. The total is the sum of score × weight: for option A, 5×3 + 4×3 + 5×2 + 2×1 = 39. The matrix does not decide on its own, but it forces the conversation about **criteria and weights** before personal preference. If the result looks wrong, the problem is usually in the weights, and that discussion is the point.
 
 ## Reversibility
 
@@ -41,7 +45,7 @@ Delay a decision until the point where **not deciding** would start to cost a lo
 
 Two ideas from ATAM (Architecture Tradeoff Analysis Method) are useful even outside the full method:
 - **Sensitivity point**: a decision that strongly affects one attribute. Example: connection pool size affects latency.
-- **Trade-off point**: a decision that affects several attributes in opposite directions. Example: the replication level increases availability and worsens write latency and cost.
+- **Trade-off point**: a decision that affects several attributes in opposite directions. Example: replicating every write synchronously to another zone increases availability, but worsens write latency and cost.
 
 ## Build, buy or managed service
 
@@ -97,8 +101,8 @@ Picking a technology because it is interesting to learn, not because it solves t
 
 <Flashcards
   cards={[
-    { q: 'What is a one-way door decision?', a: 'A decision that is expensive or impossible to reverse, deserving careful analysis, a prototype and a record.' },
-    { q: 'What does deciding at the last responsible moment mean?', a: 'Delaying the decision until not deciding would start to cost a lot, gaining information without causing delay.' },
+    { q: 'The team opened a three-week analysis to switch CI tools. What is wrong with that?', a: 'A CI tool is a two-way door: cheap to undo. Such decisions should be quick and made by those close to the problem; long analysis is for one-way doors, such as the primary database.' },
+    { q: 'Why delay a decision until the last responsible moment instead of deciding right away?', a: 'Because until then every week brings information that lowers the risk of a wrong call, at no cost in delay. Past that point, indecision starts blocking the work.' },
     { q: 'What is a trade-off point?', a: 'A decision that improves one quality attribute and worsens another, like replication raising availability and write latency.' },
     { q: 'When should you build rather than buy?', a: 'When the component differentiates the business or no ready-made option meets the essential requirements.' },
   ]}

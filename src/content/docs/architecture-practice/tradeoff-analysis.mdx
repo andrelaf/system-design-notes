@@ -12,17 +12,21 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Em arquitetura, quase toda resposta começa com "depende". O trabalho é tornar explícito **do que depende**: comparar alternativas contra os atributos de qualidade priorizados, avaliar o **custo de reverter** cada escolha e decidir no **último momento responsável**. Para componentes de infraestrutura, a pergunta recorrente é **construir, comprar ou usar um serviço gerenciado**, e a resposta depende de quanto aquilo diferencia o negócio.
 </TLDR>
 
+## O problema
+
+O time de pedidos precisa de mensageria para publicar eventos como `PedidoCriado`. Depois de duas semanas de reuniões, metade do time defende Kafka, metade defende RabbitMQ, e cada lado repete os mesmos argumentos. Ninguém escreveu o que importa mais: vazão no pico, custo de operar, poder reprocessar eventos antigos. A discussão também ignora duas perguntas: quanto custaria desfazer essa escolha, e se vale operar a ferramenta dentro de casa em vez de usar um serviço gerenciado.
+
 ## Matriz de decisão ponderada
 
-| Critério (peso) | Opção A: Kafka gerenciado | Opção B: RabbitMQ próprio | Opção C: fila da nuvem |
+| Critério (peso) | Opção A: Kafka gerenciado | Opção B: RabbitMQ próprio (filas clássicas) | Opção C: fila da nuvem |
 |---|---|---|---|
-| Throughput no pico (3) | 5 | 3 | 4 |
+| Vazão no pico (3) | 5 | 3 | 4 |
 | Custo operacional (3) | 4 | 2 | 5 |
 | Reprocessamento de eventos (2) | 5 | 1 | 2 |
 | Experiência do time (1) | 2 | 5 | 4 |
 | **Total ponderado** | **39** | **22** | **35** |
 
-A matriz não decide sozinha, mas força a conversa sobre **critérios e pesos** antes da preferência pessoal. Se o resultado parecer errado, o problema costuma estar nos pesos, e essa discussão é o objetivo.
+Cada opção recebe nota de 1 a 5 por critério, sempre com 5 como a melhor; em custo operacional, 5 significa o mais barato de operar. O total é a soma de nota × peso: para a opção A, 5×3 + 4×3 + 5×2 + 2×1 = 39. A matriz não decide sozinha, mas força a conversa sobre **critérios e pesos** antes da preferência pessoal. Se o resultado parecer errado, o problema costuma estar nos pesos, e essa discussão é o objetivo.
 
 ## Reversibilidade
 
@@ -41,7 +45,7 @@ Adiar uma decisão até o ponto em que **não decidir** começaria a custar caro
 
 Do método ATAM (Architecture Tradeoff Analysis Method) vêm dois conceitos úteis mesmo fora do método completo:
 - **Ponto de sensibilidade**: uma decisão que afeta fortemente um atributo. Exemplo: o tamanho do pool de conexões afeta a latência.
-- **Ponto de trade-off**: uma decisão que afeta vários atributos em sentidos opostos. Exemplo: o nível de replicação aumenta a disponibilidade e piora a latência de escrita e o custo.
+- **Ponto de trade-off**: uma decisão que afeta vários atributos em sentidos opostos. Exemplo: replicar cada escrita de forma síncrona para outra zona aumenta a disponibilidade, mas piora a latência de escrita e o custo.
 
 ## Construir, comprar ou serviço gerenciado
 
@@ -97,8 +101,8 @@ Escolher uma tecnologia porque é interessante de aprender, e não porque resolv
 
 <Flashcards
   cards={[
-    { q: 'O que é uma porta de mão única?', a: 'Uma decisão cara ou impossível de reverter, que merece análise cuidadosa, protótipo e registro.' },
-    { q: 'O que significa decidir no último momento responsável?', a: 'Adiar a decisão até o ponto em que não decidir passaria a custar caro, ganhando informação sem gerar atraso.' },
+    { q: 'O time abriu uma análise de três semanas para trocar a ferramenta de CI. O que há de errado?', a: 'Ferramenta de CI é porta de mão dupla: barata de desfazer. Decisões assim são rápidas e ficam com quem está perto do problema; análise longa se justifica em portas de mão única, como o banco principal.' },
+    { q: 'Por que adiar uma decisão até o último momento responsável, em vez de decidir logo?', a: 'Porque até esse ponto cada semana traz informação que reduz o risco de errar, sem custo de atraso. Depois dele, a indecisão passa a travar o trabalho.' },
     { q: 'O que é um ponto de trade-off?', a: 'Uma decisão que melhora um atributo de qualidade e piora outro, como replicação que aumenta disponibilidade e a latência de escrita.' },
     { q: 'Quando construir em vez de comprar?', a: 'Quando o componente diferencia o negócio ou nenhuma opção pronta atende aos requisitos essenciais.' },
   ]}

@@ -12,18 +12,22 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **Technical debt** is the future cost of shortcuts taken now: every change in that area becomes slower and riskier (the **interest**) until someone refactors (repays the **principal**). Not all debt is bad: sometimes it is a conscious loan to reach the market sooner. The problem is **invisible, unplanned** debt. Managing it well means knowing where it is, what it costs and paying first where the interest is highest.
 </TLDR>
 
+## The problem
+
+Two years ago, to launch checkout before Black Friday, the team copied the shipping rule into three places and promised to merge them later. Nobody did. Today every shipping change takes a week instead of a day, because all three copies must be found and tested, and two regressions reached production last quarter. Product asks why delivery got slow, and the team has no numbers to explain it.
+
 ## The four quadrants
 
 | | **Reckless** | **Prudent** |
 |---|---|---|
-| **Deliberate** | "We do not have time for design." | "We ship now and refactor right after, knowing what we owe." |
-| **Inadvertent** | "What is layering?" | "Now we understand how we should have modeled this." |
+| **Deliberate** | "Just copy the shipping rule and ship it; we'll sort it out later." | "We ship with the duplicated shipping rule for Black Friday and merge it in the first week of December; it's in the debt register." |
+| **Inadvertent** | "Why not query the database straight from the checkout page?" | "Only after launching the marketplace did we learn that shipping is per seller, not per order." |
 
 Prudent, inadvertent debt is unavoidable: understanding of the domain only matures over time. Deliberate, reckless debt does the most damage.
 
 ## Where debt hurts: hotspots
 
-Bad code nobody touches costs little. What matters is debt in **areas that change often**.
+Bad code nobody touches costs little: interest is only charged when someone changes it. What matters is debt in **areas that change often**. A **hotspot** is exactly that: code that is complex and, at the same time, changes a lot.
 
 ```mermaid
 quadrantChart
@@ -50,7 +54,7 @@ Git history shows which files change most; analysis tools show complexity. Cross
 - **Reserve ongoing capacity** (for example, 15 to 20% of each cycle) instead of waiting for a "refactoring project" that never gets approved.
 - **Pay alongside features**: refactor the area you are about to change, before changing it.
 - **Boy scout rule**: leave the code a little better than you found it.
-- **For large debts**, replace gradually (Strangler Fig) instead of rewriting everything.
+- **For large debts**, replace gradually instead of rewriting everything: the [Strangler Fig](../../architecture/strangler-fig/) pattern routes one feature at a time from the old code to the new.
 
 <Tradeoffs
   pros={[
@@ -86,8 +90,8 @@ When debt becomes unbearable, the idea of rewriting from scratch appears. The ne
   cards={[
     { q: 'What is the interest on technical debt?', a: 'The extra effort every change in the affected area requires while the debt is not paid.' },
     { q: 'What separates prudent from reckless debt?', a: 'Prudent debt is taken on or recognized with awareness of its consequences and a plan; reckless debt ignores the cost.' },
-    { q: 'How do you prioritize which debts to pay?', a: 'By crossing change frequency and complexity: pay first where the code is complex and changes often.' },
-    { q: 'How do you convince the business to invest in paying debt?', a: 'By showing the cost in business terms such as lead time, incidents and risk, not code quality.' },
+    { q: 'The legacy reports module is very complex, but nobody has touched it in two years. Should you refactor it now?', a: 'Almost never. Debt in code that does not change charges almost no interest; the effort pays off more in hotspots, complex areas that change every week, such as checkout.' },
+    { q: 'Why talk about business cost, not code quality, when asking for time to pay down debt?', a: 'Because the people who prioritize work decide on lead time, incidents and risk. "Every shipping change takes an extra week" is something the business can weigh; "the code is ugly" is not.' },
   ]}
 />
 

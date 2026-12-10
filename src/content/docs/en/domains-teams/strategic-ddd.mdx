@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 The **strategic** side of Domain-Driven Design answers where to invest and where to draw boundaries. First, it classifies the business into **subdomains** (core, supporting and generic) to find the competitive advantage. Then it splits the software into **bounded contexts**, each with its own model and language. Finally, a **context map** makes explicit how contexts relate, and that relationship is as political as it is technical: who depends on whom and who owns the contract.
 </TLDR>
 
+## The problem
+
+A marketplace with 12 teams has decided to leave its monolith. The `orders` table has 140 columns: cart and coupon for Sales, weight and address for Logistics, invoice data for Billing. Every change to it means aligning five teams, and the word "order" means something different in every meeting. Meanwhile, the best engineers spend the quarter rewriting login while pricing, the thing that attracts sellers, stands still. Nobody has decided where to invest or where to draw the boundaries.
+
 ## Subdomains
 
 | Type | What it is | Marketplace example | Strategy |
@@ -27,6 +31,8 @@ This classification ties directly into the [build vs buy](../../architecture-pra
 A **bounded context** is a boundary inside which each term has a single meaning. "Order" in the Sales context is a purchase intent with a cart and a coupon; in Logistics it is a parcel with weight and address. Trying to build one "Order" model for the whole company produces a giant entity nobody understands. Inside each context, code, conversations and documentation use the same **ubiquitous language**.
 
 ## Context mapping patterns
+
+Almost every relationship has an **upstream** side (who supplies the model or the data, like the source of a river) and a **downstream** side (who consumes it and absorbs the changes coming from above).
 
 | Pattern | Relationship | When it shows up |
 |---|---|---|
@@ -44,13 +50,15 @@ flowchart TB
     accTitle: Diagram: Context mapping patterns
     accDescr: Elements: Sales (core), Customer/Supplier order events, Logistics (supporting), Conformist, Identity (generic, SaaS), Anti-Corruption Layer, Carrier (external system), Payments, Open Host Service + Published Language, Billing.
     V["Sales<br/>(core)"] -->|"Customer/Supplier<br/>order events"| L["Logistics<br/>(supporting)"]
-    V -->|"Conformist"| ID["Identity<br/>(generic, SaaS)"]
-    L -->|"Anti-Corruption Layer"| T["Carrier<br/>(external system)"]
+    ID["Identity<br/>(generic, SaaS)"] -->|"Conformist"| V
+    T["Carrier<br/>(external system)"] -->|"Anti-Corruption Layer"| L
     P["Payments"] -->|"Open Host Service<br/>+ Published Language"| V
     P --> F["Billing"]
 ```
 
-Reading the map reveals risks: a **core** context conforming to a weak supplier is a strategic problem; many contexts depending on a single upstream show where the organizational bottleneck is.
+Arrows always point from upstream to downstream. Sales supplies order events to Logistics; Payments exposes a public API with a documented format, used by Sales and Billing; Sales adopts the identity provider's model without translation; Logistics translates the carrier's model in an ACL.
+
+Reading the map reveals risks. Conforming to a generic service such as identity is usually fine. A **core** context conforming to a weak supplier, however, is a strategic problem, and many contexts depending on a single upstream show where the organizational bottleneck is.
 
 ## From map to architecture
 
@@ -91,10 +99,10 @@ The temptation to create "the company Customer model" yields an entity with hund
 
 <Flashcards
   cards={[
-    { q: 'What are the three kinds of subdomain?', a: 'Core, which differentiates the business; supporting, specific but not differentiating; and generic, solved the same way at any company.' },
+    { q: 'A marketplace wants to build its own login system from scratch. What would strategic DDD say?', a: 'Authentication is a generic subdomain, solved the same way at any company: use an off-the-shelf service. In-house effort pays off more in the core, such as pricing, which differentiates the business.' },
     { q: 'What is a bounded context?', a: 'A boundary inside which a model and its terms have a single, consistent meaning.' },
-    { q: 'When should you use an Anti-Corruption Layer?', a: 'When an upstream system model is poor or unstable and you do not want it to contaminate your own model.' },
-    { q: 'What does a conformist relationship mean?', a: 'The downstream adopts the upstream model without translation, usually because it has no power to influence it.' },
+    { q: 'Why should Order have different models in Sales and in Logistics?', a: 'Because each area uses the term with a different meaning and different data: cart and coupon in Sales, weight and address in Logistics. A single model becomes a giant entity no team can change on its own.' },
+    { q: 'Conformist or Anti-Corruption Layer: which one when integrating with another department\'s legacy ERP?', a: 'Conformist when the ERP model is acceptable and translating does not pay off: you adopt it as is. ACL when it is poor or unstable and would contaminate your model, especially in a core context.' },
   ]}
 />
 

@@ -12,9 +12,13 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **Conway's law** says systems end up mirroring the communication structure of the organizations that build them. **Team Topologies** uses that deliberately: instead of designing the architecture and then distributing teams, it designs the teams to produce the desired architecture (the **inverse Conway maneuver**). The model offers **four team types**, **three interaction modes** and one central criterion: the **cognitive load** each team can carry.
 </TLDR>
 
+## The problem
+
+A fintech split its monolith into 15 microservices by domain but kept its teams as they were: one front-end team, one back-end team and one database team. Adding a field to the account statement means the three teams must align priorities, and the change takes three sprints and three coordinated deploys. The back-end team owns all 15 services, and nobody on it knows them all. The architecture changed, but the organization keeps producing the old system.
+
 ## Conway's law in practice
 
-- Three teams working on a compiler tend to produce a three-pass compiler.
+- If a messaging app has an Android team, an iOS team and a web team, each tends to implement its own sending logic, and one bug fix becomes three.
 - If front end, back end and database are separate teams, every feature crosses three queues and the system grows coupled layers.
 - If two services belong to teams that barely talk, the integration between them will be the most fragile part of the system.
 
@@ -86,7 +90,7 @@ Each team makes explicit how it interacts with others: what it offers (services,
 />
 
 <Pitfall title="Microservices with teams organized by layer">
-Splitting the system into services by domain while keeping front-end, back-end and database teams makes every change cross three teams and coordinate several deploys. The architecture becomes distributed and the coupling remains, now in the organization.
+Splitting the system into services by domain while keeping front-end, back-end and database teams makes every change cross three teams and coordinate several deploys. The architecture becomes distributed and the coupling remains, now in the organization. To avoid it, reorganize teams by domain alongside the service split, each owning its service end to end.
 </Pitfall>
 
 ## Practice questions
@@ -94,8 +98,8 @@ Splitting the system into services by domain while keeping front-end, back-end a
 <Flashcards
   cards={[
     { q: 'What does Conway\'s law state?', a: 'That system design tends to copy the communication structure of the organization that builds it.' },
-    { q: 'What is the inverse Conway maneuver?', a: 'Designing the team structure according to the desired architecture, so the system evolves in that direction.' },
-    { q: 'What are the four team types?', a: 'Stream-aligned, platform, enabling and complicated-subsystem.' },
+    { q: 'A company splits its monolith into services by domain but keeps front-end, back-end and database teams. What happens?', a: 'Every change crosses three teams and several deploys, and the coupling moves into the organization. The inverse Conway maneuver fixes it: teams per domain, each owning its service end to end.' },
+    { q: 'Enabling team or platform team: what is the difference?', a: 'An enabling team teaches and leaves: it helps another team master a capability for a limited time. A platform stays: it provides an ongoing internal service, consumed as X-as-a-Service.' },
     { q: 'Why should collaboration between teams be time-boxed?', a: 'It is expensive in communication; it serves discovery and should evolve into X-as-a-Service once the boundary stabilizes.' },
   ]}
 />

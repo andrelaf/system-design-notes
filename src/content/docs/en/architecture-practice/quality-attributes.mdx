@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Features say **what** the system does; **quality attributes** say **how well**: performance, availability, security, ease of change, cost. They are what shape the architecture. The architect's job is to turn vague wishes ("it has to be fast") into **measurable scenarios** and to **prioritize**, because attributes compete with each other.
 </TLDR>
 
+## The problem
+
+The requirements document for the new checkout says: "the system must be fast, scalable and highly available". The team picks the architecture by preference, staging tests pass and, on the first Black Friday, checkout latency goes past 3 s at 15,000 orders per minute. Nobody can say whether that is a failure: the target was never written down in numbers, and neither was the expected load. A decision that would have been cheap at the start, such as a cache or a queue, now becomes a scramble in production.
+
 ## The most common attributes
 
 | Attribute | Question | Typical tactics |
@@ -35,12 +39,12 @@ The **ISO/IEC 25010** standard provides a full taxonomy, useful as a checklist s
 |---|---|
 | **Source** | Customers during Black Friday |
 | **Stimulus** | 20 thousand orders per minute |
-| **Environment** | Normal operation, one availability zone down |
+| **Environment** | Peak load, with one availability zone (one data center in the region) down |
 | **Artifact** | Checkout service |
 | **Response** | Processes orders without loss |
 | **Measure** | p99 under 800 ms and error rate under 0.1% |
 
-The requirement then becomes something verifiable in a load test or an SLO.
+The measure "p99 under 800 ms" means 99% of requests respond in under 800 ms. The requirement then becomes something verifiable in a load test or an SLO (the service target the team commits to).
 
 ## Prioritizing with a utility tree
 
@@ -56,7 +60,7 @@ flowchart LR
     M --> M1["New payment method in 2 weeks<br/>(Medium, Low)"]
 ```
 
-Each scenario gets two ratings: **business importance** and **technical difficulty**. Scenarios rated high on both drive architecture decisions and deserve early prototypes and tests.
+The root, **utility**, stands for the system's overall value to the business; below it come the attributes and, at the leaves, concrete scenarios. Each scenario gets two ratings, in this order: **business importance** and **technical difficulty**. Scenarios rated high on both drive architecture decisions and deserve early prototypes and tests.
 
 ## Conflicting attributes
 
@@ -102,8 +106,8 @@ When nobody defines acceptable latency or expected volume, the architecture is c
 <Flashcards
   cards={[
     { q: 'What are the six parts of a quality scenario?', a: 'Source, stimulus, environment, artifact, response and response measure.' },
-    { q: 'What is a utility tree for?', a: 'To organize quality scenarios and prioritize them by business importance and technical difficulty.' },
-    { q: 'Give an example of conflicting attributes.', a: 'Availability and consistency during network partitions, or security and performance with encryption and extra checks.' },
+    { q: 'What happens if the checkout requirement is just "it has to handle Black Friday"?', a: 'Nobody knows what load to test or when the system has passed, and the architecture gets chosen by taste. The real limits show up at the first peak, in production.' },
+    { q: 'Availability or cost: what do you trade when you go active-active multi-region?', a: 'You gain availability, because the system survives losing a whole region, and you pay in cost, because infrastructure is duplicated and operations get more complex.' },
     { q: 'Why is "the system must be fast" a bad requirement?', a: 'It is not measurable: it lacks load, environment, percentile and a time limit.' },
   ]}
 />

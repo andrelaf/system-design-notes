@@ -12,18 +12,22 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **Dívida técnica** é o custo futuro de atalhos no presente: cada mudança naquela área fica mais lenta e arriscada (os **juros**) até alguém refatorar (pagar o **principal**). Nem toda dívida é ruim: às vezes é um empréstimo consciente para chegar antes ao mercado. O problema é a dívida **invisível e sem plano**. Gerenciar bem é saber onde ela está, quanto custa e pagar primeiro onde os juros são mais altos.
 </TLDR>
 
+## O problema
+
+Há dois anos, para lançar o checkout antes da Black Friday, o time copiou a regra de frete em três lugares e prometeu juntar depois. Ninguém juntou. Hoje cada mudança de frete leva uma semana em vez de um dia, porque é preciso achar e testar as três cópias, e duas regressões chegaram à produção no último trimestre. O produto pergunta por que as entregas ficaram lentas, e o time não tem números para explicar.
+
 ## Os quatro quadrantes
 
 | | **Imprudente** | **Prudente** |
 |---|---|---|
-| **Deliberada** | "Não temos tempo para design." | "Vamos lançar agora e refatorar logo depois, sabendo o que estamos devendo." |
-| **Inadvertida** | "O que é separação em camadas?" | "Agora entendemos como deveríamos ter modelado isso." |
+| **Deliberada** | "Copia a regra de frete e sobe; depois a gente vê." | "Lançamos com o frete duplicado até a Black Friday e unificamos na primeira semana de dezembro; está no registro de dívidas." |
+| **Inadvertida** | "Por que não chamar o banco direto da tela de checkout?" | "Só depois do marketplace entendemos que o frete é por vendedor, não por pedido." |
 
 A dívida prudente e inadvertida é inevitável: o entendimento do domínio só amadurece com o tempo. A deliberada e imprudente é a que mais causa estrago.
 
 ## Onde a dívida dói: hotspots
 
-Código ruim que ninguém altera custa pouco. O que importa é a dívida em **áreas que mudam com frequência**.
+Código ruim que ninguém altera custa pouco: os juros só são cobrados quando alguém mexe nele. O que importa é a dívida em **áreas que mudam com frequência**. Um **hotspot** é justamente isso: um trecho de código que é complexo e, ao mesmo tempo, muda muito.
 
 ```mermaid
 quadrantChart
@@ -50,7 +54,7 @@ O histórico do Git mostra quais arquivos mudam mais; ferramentas de análise mo
 - **Reserve capacidade contínua** (por exemplo, 15 a 20% de cada ciclo) em vez de esperar um "projeto de refatoração" que nunca é aprovado.
 - **Pague junto com a funcionalidade**: refatore a área que você vai mudar, antes de mudá-la.
 - **Regra do escoteiro**: deixe o código um pouco melhor do que encontrou.
-- **Para dívidas grandes**, substitua aos poucos (Strangler Fig) em vez de reescrever tudo.
+- **Para dívidas grandes**, substitua aos poucos em vez de reescrever tudo: o padrão [Strangler Fig](../../architecture/strangler-fig/) desvia uma funcionalidade por vez do código antigo para o novo.
 
 <Tradeoffs
   pros={[
@@ -86,8 +90,8 @@ Quando a dívida fica insuportável, surge a ideia de reescrever do zero. A vers
   cards={[
     { q: 'O que são os juros da dívida técnica?', a: 'O esforço extra que cada mudança na área afetada passa a exigir enquanto a dívida não é paga.' },
     { q: 'O que diferencia dívida prudente de imprudente?', a: 'A prudente é assumida ou reconhecida com consciência das consequências e um plano; a imprudente ignora o custo.' },
-    { q: 'Como priorizar quais dívidas pagar?', a: 'Cruzando frequência de mudança e complexidade: pagar primeiro onde o código é complexo e muda muito.' },
-    { q: 'Como convencer o negócio a investir em pagar dívida?', a: 'Mostrando o custo em termos de negócio, como tempo de entrega, incidentes e risco, não em qualidade de código.' },
+    { q: 'O módulo de relatórios antigos é muito complexo, mas ninguém mexe nele há dois anos. Vale refatorar agora?', a: 'Quase nunca. Dívida em código que não muda quase não cobra juros; o esforço rende mais em hotspots, áreas complexas que mudam toda semana, como o checkout.' },
+    { q: 'Por que falar em custo de negócio, e não em qualidade de código, ao pedir tempo para pagar dívida?', a: 'Porque quem prioriza o trabalho decide por prazo, incidentes e risco. "Cada mudança no frete leva uma semana a mais" é um argumento que o negócio consegue pesar; "o código está feio", não.' },
   ]}
 />
 

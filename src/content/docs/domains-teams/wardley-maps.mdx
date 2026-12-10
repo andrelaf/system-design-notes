@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Um **Wardley Map** posiciona os componentes de uma solução em dois eixos: **visibilidade para o usuário** (vertical) e **evolução** (horizontal), de algo novo e incerto até commodity. O mapa mostra **onde inovar, onde padronizar e onde comprar**, e como o cenário vai mudar, porque tudo tende a se mover para a direita com o tempo. É a ponte entre a estratégia do negócio e as decisões de arquitetura.
 </TLDR>
 
+## O problema
+
+Uma loja online tem 20 engenheiros. Seis mantêm um sistema de filas próprio e um cluster de banco de dados instalado à mão; quatro cuidam do motor de recomendações, que é o que faz os clientes voltarem. O CTO precisa decidir para onde vão as próximas contratações, e cada diretor chama o seu componente de "estratégico". Sem um jeito de comparar quão madura é cada peça e quanto o cliente a percebe, a discussão vira opinião contra opinião.
+
 ## Os dois eixos
 
 **Vertical, cadeia de valor**: no topo, a necessidade do usuário; abaixo, os componentes de que ela depende, cada vez menos visíveis.
@@ -34,7 +38,7 @@ quadrantChart
     x-axis Gênese --> Commodity
     y-axis Invisível --> Visível ao usuário
     Experiência de compra: [0.45, 0.92]
-    Recomendações: [0.25, 0.7]
+    Recomendações: [0.35, 0.7]
     Checkout: [0.55, 0.75]
     Pagamentos: [0.72, 0.55]
     Busca: [0.58, 0.4]
@@ -42,13 +46,13 @@ quadrantChart
     Computação: [0.93, 0.1]
 ```
 
-Num mapa completo, linhas ligam cada componente aos que ele depende, e setas mostram para onde cada um está evoluindo.
+O gráfico só aproxima um mapa: as linhas que o dividem ao meio vêm do tipo de gráfico e não têm significado, e o eixo horizontal deve ser lido nos quatro estágios da tabela acima (gênese até ~0,25, customizado até ~0,5, produto até ~0,75, commodity depois). Num mapa completo, linhas ligam cada componente àqueles de que ele depende, e setas mostram para onde cada um está evoluindo.
 
 ## O que o mapa ensina
 
 - **Método conforme a evolução**: gênese pede experimentação e times pequenos; commodity pede eficiência e terceirização. Usar o mesmo método em tudo é um erro comum.
 - **Build vs buy visível**: construir algo que já é commodity desperdiça esforço; terceirizar o que é diferencial entrega a vantagem.
-- **Inércia**: componentes customizados que o mercado já transformou em produto ou serviço são candidatos a migração.
+- **Inércia**: a resistência da organização a abandonar o que já construiu, mesmo quando o mercado passou a oferecer aquilo como produto ou serviço. Componentes customizados nessa situação são candidatos a migração.
 - **Antecipação**: o que hoje é customizado tende a virar produto; vale desenhar fronteiras que permitam trocar a implementação depois.
 
 ## Relação com arquitetura
@@ -85,7 +89,7 @@ Num mapa completo, linhas ligam cada componente aos que ele depende, e setas mos
 />
 
 <Pitfall title="Tratar commodity como diferencial">
-Times que mantêm o próprio sistema de filas, de autenticação ou de deploy porque "o nosso é especial" gastam esforço que poderia ir para o núcleo do negócio. O mapa ajuda a perguntar: isso diferencia o que o usuário percebe?
+Times que mantêm o próprio sistema de filas, de autenticação ou de deploy porque "o nosso é especial" gastam esforço que poderia ir para o núcleo do negócio. O mapa ajuda a perguntar: isso diferencia o que o usuário percebe? Se a resposta for não, planeje a migração para um serviço do mercado e leve as pessoas para o núcleo.
 </Pitfall>
 
 ## Perguntas para treinar
@@ -93,7 +97,7 @@ Times que mantêm o próprio sistema de filas, de autenticação ou de deploy po
 <Flashcards
   cards={[
     { q: 'Quais são os eixos de um Wardley Map?', a: 'Visibilidade para o usuário, na vertical, e evolução, de gênese a commodity, na horizontal.' },
-    { q: 'Quais são os quatro estágios de evolução?', a: 'Gênese, customizado, produto e commodity.' },
+    { q: 'Produto ou commodity: qual a diferença no mapa?', a: 'Produto tem várias opções comparáveis que ainda competem por recursos. Commodity é padronizada, previsível e cobrada por uso, e a escolha entre fornecedores vira questão de preço.' },
     { q: 'Por que usar métodos diferentes por estágio?', a: 'Porque gênese exige experimentação e tolerância à incerteza, enquanto commodity exige eficiência e previsibilidade.' },
     { q: 'O que o mapa sugere sobre um componente commodity construído internamente?', a: 'Que é candidato a ser substituído por um serviço ou produto do mercado, liberando esforço para o núcleo.' },
   ]}

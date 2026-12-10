@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Funcionalidades dizem **o que** o sistema faz; **atributos de qualidade** dizem **quão bem**: desempenho, disponibilidade, segurança, facilidade de mudança, custo. São eles que moldam a arquitetura. O trabalho do arquiteto é transformar desejos vagos ("tem que ser rápido") em **cenários mensuráveis** e **priorizar**, porque atributos competem entre si.
 </TLDR>
 
+## O problema
+
+O documento de requisitos do novo checkout diz: "o sistema deve ser rápido, escalável e altamente disponível". O time escolhe a arquitetura por preferência, a homologação passa e, na primeira Black Friday, o checkout passa de 3 s de latência com 15 mil pedidos por minuto. Ninguém sabe dizer se isso é uma falha: a meta nunca foi escrita em números, nem a carga esperada. Uma decisão que custaria pouco no início, como um cache ou uma fila, agora vira correria em produção.
+
 ## Os atributos mais comuns
 
 | Atributo | Pergunta | Táticas típicas |
@@ -35,12 +39,12 @@ A norma **ISO/IEC 25010** traz uma taxonomia completa, útil como checklist para
 |---|---|
 | **Fonte** | Clientes durante a Black Friday |
 | **Estímulo** | 20 mil pedidos por minuto |
-| **Ambiente** | Operação normal, uma zona de disponibilidade fora |
+| **Ambiente** | Pico de carga, com uma zona de disponibilidade (um datacenter da região) fora do ar |
 | **Artefato** | Serviço de checkout |
 | **Resposta** | Processa os pedidos sem perda |
 | **Medida** | p99 abaixo de 800 ms e erro abaixo de 0,1% |
 
-Assim o requisito vira algo verificável num teste de carga ou num SLO.
+A medida "p99 abaixo de 800 ms" quer dizer que 99% das requisições respondem em menos de 800 ms. Assim o requisito vira algo verificável num teste de carga ou num SLO (a meta de serviço que o time se compromete a cumprir).
 
 ## Priorização com árvore de utilidade
 
@@ -56,7 +60,7 @@ flowchart LR
     M --> M1["Novo meio de pagamento em 2 semanas<br/>(Média, Baixa)"]
 ```
 
-Cada cenário recebe duas notas: **importância para o negócio** e **dificuldade técnica**. Os cenários com nota alta nas duas guiam as decisões de arquitetura e merecem protótipos e testes cedo.
+A raiz, **utilidade**, representa o valor total do sistema para o negócio; abaixo dela vêm os atributos e, nas folhas, cenários concretos. Cada cenário recebe duas notas, nesta ordem: **importância para o negócio** e **dificuldade técnica**. Os cenários com nota alta nas duas guiam as decisões de arquitetura e merecem protótipos e testes cedo.
 
 ## Atributos em conflito
 
@@ -102,8 +106,8 @@ Quando ninguém define a latência aceitável ou o volume esperado, a arquitetur
 <Flashcards
   cards={[
     { q: 'Quais são as seis partes de um cenário de qualidade?', a: 'Fonte, estímulo, ambiente, artefato, resposta e medida da resposta.' },
-    { q: 'Para que serve a árvore de utilidade?', a: 'Para organizar cenários de qualidade e priorizá-los por importância para o negócio e dificuldade técnica.' },
-    { q: 'Dê um exemplo de atributos em conflito.', a: 'Disponibilidade e consistência durante partições de rede, ou segurança e desempenho com criptografia e verificações extras.' },
+    { q: 'O que acontece se o requisito do checkout for só "tem que aguentar a Black Friday"?', a: 'Ninguém sabe que carga testar nem quando o sistema passou no teste, e a arquitetura é escolhida por gosto. Os limites reais aparecem no primeiro pico, em produção.' },
+    { q: 'Disponibilidade ou custo: o que se troca ao adotar multi-região ativo-ativo?', a: 'Ganha-se disponibilidade, porque o sistema sobrevive à perda de uma região inteira, e paga-se em custo, porque a infraestrutura é duplicada e a operação fica mais complexa.' },
     { q: 'Por que "o sistema deve ser rápido" é um requisito ruim?', a: 'Porque não é mensurável: falta carga, ambiente, percentil e limite de tempo.' },
   ]}
 />

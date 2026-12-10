@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 O **modelo C4** organiza diagramas de arquitetura em quatro níveis de zoom, como um mapa: **Contexto**, **Contêineres**, **Componentes** e **Código**. Cada nível responde a perguntas de um público diferente, de executivos a desenvolvedores. A notação é simples (caixas com nome, tipo, tecnologia e responsabilidade; setas com intenção), e o que mais importa é a **consistência** entre os níveis.
 </TLDR>
 
+## O problema
+
+Uma dev nova entra no time da loja online e recebe o diagrama da arquitetura: um único desenho com 40 caixas, onde a SPA, o Kafka, a classe `PedidoService` e a tabela `pedidos` aparecem lado a lado, ligados por setas sem rótulo. Ela não sabe o que roda separado, o que é módulo interno nem quem chama quem. Na mesma semana, o diretor pede uma visão do sistema para a reunião de orçamento, e o mesmo desenho não serve para esse público. Falta um jeito de mostrar o sistema em níveis de detalhe diferentes para públicos diferentes.
+
 ## Os quatro níveis
 
 | Nível | Mostra | Público | Pergunta respondida |
@@ -19,9 +23,9 @@ O **modelo C4** organiza diagramas de arquitetura em quatro níveis de zoom, com
 | **1. Contexto** | O sistema como uma caixa, seus usuários e sistemas externos | Todos, inclusive não técnicos | O que é e com quem conversa? |
 | **2. Contêineres** | Aplicações e armazenamentos que rodam separadamente (API, SPA, banco, fila) | Arquitetos, devs, operação | Quais peças executáveis existem e como se comunicam? |
 | **3. Componentes** | Módulos dentro de um contêiner | Desenvolvedores do contêiner | Como este serviço está organizado por dentro? |
-| **4. Código** | Classes e tabelas | Raramente necessário | Gerado por ferramentas, se for útil |
+| **4. Código** | Classes e tabelas de um componente | Desenvolvedores, raramente; de preferência gerado por ferramentas | Como este componente é implementado? |
 
-Na prática, os níveis 1 e 2 entregam a maior parte do valor. O nível 4 quase nunca vale o esforço de manter à mão.
+Atenção ao nome: no C4, **contêiner** é qualquer coisa que roda ou guarda dados de forma separada (uma API, uma SPA, isto é, uma aplicação web de página única, um banco, uma fila), não um contêiner Docker. Na prática, os níveis 1 e 2 entregam a maior parte do valor. O nível 4 quase nunca vale o esforço de manter à mão.
 
 ## Exemplo: nível de contêineres
 
@@ -43,6 +47,8 @@ flowchart TB
     A -->|"publica PedidoCriado"| Q
     A -->|"cobra<br/>HTTPS"| P
 ```
+
+O diagrama mostra o nível 2 da loja online. O cliente usa a web app, que chama a API de pedidos; a API grava no banco, publica o evento `PedidoCriado` no Kafka e cobra no provedor de pagamentos, que fica fora da fronteira do sistema. Cada caixa traz o tipo e a tecnologia entre colchetes, e cada seta diz o que é feito e por qual protocolo.
 
 ## Regras de notação
 
@@ -96,9 +102,9 @@ Um único desenho com usuários, microsserviços, classes, tabelas e servidores 
 
 <Flashcards
   cards={[
-    { q: 'Quais são os quatro níveis do C4?', a: 'Contexto, contêineres, componentes e código.' },
+    { q: 'Contêiner ou componente: qual a diferença no C4?', a: 'Contêiner roda ou guarda dados separadamente e é implantado sozinho, como uma API ou um banco. Componente é um módulo dentro de um contêiner e roda no mesmo processo que ele.' },
     { q: 'O que é um contêiner no C4?', a: 'Uma unidade que executa ou armazena dados separadamente, como uma API, uma SPA, um banco ou uma fila. Não é necessariamente um contêiner Docker.' },
-    { q: 'O que toda seta de um diagrama C4 deve indicar?', a: 'A intenção da interação e, quando relevante, o protocolo ou a tecnologia.' },
+    { q: 'Um diretor pede uma visão da loja online para a reunião de orçamento. Que nível do C4 você mostra?', a: 'O de contexto: o sistema como uma caixa, seus usuários e os sistemas externos. Contêineres e componentes trazem detalhes que esse público não usa.' },
     { q: 'Por que usar diagramas como código?', a: 'Para versionar, revisar e gerar várias visões consistentes a partir de um só modelo.' },
   ]}
 />

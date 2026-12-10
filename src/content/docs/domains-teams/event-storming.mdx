@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **Event Storming** é uma oficina em que especialistas do negócio e engenheiros mapeiam um processo colando post-its numa parede longa, a partir dos **eventos de domínio**: fatos no passado, como "Pedido confirmado". Em poucas horas, aparecem o fluxo real, as divergências entre áreas, os gargalos e as fronteiras naturais entre contextos. É uma das formas mais rápidas de alinhar entendimento antes de desenhar sistemas.
 </TLDR>
 
+## O problema
+
+A loja online quer separar o monólito, e o time de engenharia pergunta como funciona o cancelamento de um pedido. O atendimento diz que cancela até o envio; a logística diz que pedido já separado no estoque não pode ser cancelado; o financeiro diz que o estorno só sai depois da devolução. Cada área conhece um pedaço, ninguém conhece o fluxo inteiro, e os documentos existentes descrevem telas, não o negócio. Desenhar serviços sobre esse entendimento levaria as contradições direto para o código.
+
 ## Os três níveis
 
 | Nível | Objetivo | Participantes | Resultado |
@@ -27,7 +31,7 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 | Laranja | **Evento de domínio** (passado) | Pagamento aprovado |
 | Azul | **Comando** (intenção) | Aprovar pagamento |
 | Amarelo pequeno | **Ator** (quem decide) | Analista de crédito |
-| Amarelo grande | **Agregado** (quem garante a regra) | Pedido |
+| Amarelo grande | **Agregado** (o conjunto de dados que aceita ou recusa o comando e garante as regras, como "pedido pago não volta a rascunho") | Pedido |
 | Lilás | **Política** ("sempre que X, faça Y") | Sempre que o pagamento for aprovado, reservar estoque |
 | Rosa grande | **Sistema externo** | Gateway de pagamento |
 | Verde | **Modelo de leitura** (informação para decidir) | Limite de crédito disponível |
@@ -49,7 +53,7 @@ flowchart TB
     P --> C2["Próximo comando"]
 ```
 
-Ler essa sequência na parede é ler o processo: alguém, olhando certa informação, toma uma decisão, que gera um fato, que dispara uma regra automática, que gera a próxima decisão.
+Ler essa sequência na parede é ler o processo. Um ator consulta um modelo de leitura e emite um comando; o agregado ou o sistema externo o executa e registra um evento; o evento dispara uma política, que emite o próximo comando.
 
 ## Roteiro de uma sessão Big Picture
 
@@ -58,7 +62,7 @@ Ler essa sequência na parede é ler o processo: alguém, olhando certa informa�
 3. **Marcos e fases**: eventos que separam etapas do negócio ("pedido entregue").
 4. **Hotspots**: conflitos e dúvidas viram post-its vermelhos; ninguém resolve na hora.
 5. **Atores e sistemas**: quem participa de cada trecho.
-6. **Fronteiras**: grupos de eventos com linguagem e donos próprios sugerem **bounded contexts**.
+6. **Fronteiras**: grupos de eventos com linguagem e donos próprios sugerem **bounded contexts**, partes do negócio dentro das quais cada termo tem um significado só (veja [DDD estratégico](../strategic-ddd/)).
 
 ## Dicas de facilitação
 
@@ -102,8 +106,8 @@ Quando a oficina descreve telas e tabelas em vez de fatos do negócio, o resulta
   cards={[
     { q: 'O que é um evento de domínio?', a: 'Um fato relevante para o negócio que já aconteceu, escrito no passado, como Pagamento aprovado.' },
     { q: 'Qual a diferença entre comando e política?', a: 'O comando é uma intenção disparada por um ator; a política é uma regra automática do tipo sempre que X, faça Y.' },
-    { q: 'O que é um hotspot no Event Storming?', a: 'Um ponto de dúvida, conflito ou problema registrado para ser tratado depois, sem travar a sessão.' },
-    { q: 'Como o Event Storming ajuda a definir bounded contexts?', a: 'Grupos de eventos com linguagem, atores e donos próprios indicam fronteiras naturais entre contextos.' },
+    { q: 'O que acontece se a sessão Big Picture para para resolver cada conflito que aparece?', a: 'O grupo perde energia e não termina a linha do tempo. O conflito deve virar um hotspot, um post-it vermelho tratado depois com as pessoas certas.' },
+    { q: 'Por que grupos de eventos ajudam a achar bounded contexts?', a: 'Porque eventos que compartilham linguagem, atores e donos descrevem uma parte coesa do negócio. Onde a linguagem ou o dono muda, há uma fronteira natural entre contextos.' },
   ]}
 />
 

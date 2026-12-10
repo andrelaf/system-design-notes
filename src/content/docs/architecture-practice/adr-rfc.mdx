@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Código mostra **o que** foi decidido, mas quase nunca **por quê**. Um **ADR** (Architecture Decision Record) é um documento curto que registra uma decisão, o contexto em que foi tomada, as alternativas e as consequências. Uma **RFC** (ou design doc) é a proposta discutida **antes** da decisão, quando ela afeta vários times. Juntos, criam uma memória da arquitetura que sobrevive à rotatividade das pessoas.
+Código mostra **o que** foi decidido, mas quase nunca **por quê**. Um **ADR** (Architecture Decision Record) é um documento curto que registra uma decisão, o contexto em que foi tomada, as alternativas e as consequências. Uma **RFC** (Request for Comments, pedido de comentários), também chamada de design doc, é a proposta discutida **antes** da decisão, quando ela afeta vários times. Juntos, criam uma memória da arquitetura que sobrevive à rotatividade das pessoas.
 </TLDR>
 
 ## O problema
@@ -31,7 +31,7 @@ O Estoque não precisa responder em tempo real para o pedido ser criado.
 Pedidos publica o evento PedidoCriado; Estoque consome de forma assíncrona.
 
 ## Alternativas consideradas
-- Chamada síncrona com circuit breaker: protege o checkout, mas perde reservas.
+- Chamada síncrona com circuit breaker (que corta as chamadas ao Estoque enquanto ele falha): protege o checkout, mas os pedidos feitos com o circuito aberto ficam sem reserva.
 - Escalar o Estoque para o pico: custo alto o ano inteiro.
 
 ## Consequências
@@ -41,9 +41,9 @@ Pedidos publica o evento PedidoCriado; Estoque consome de forma assíncrona.
 
 Boas práticas:
 - **Curto**: uma ou duas páginas. Se precisa de mais, é uma RFC.
-- **Imutável**: decisões mudam por meio de um **novo ADR** que substitui o anterior, nunca editando o antigo.
+- **Imutável**: decisões mudam por meio de um **novo ADR** que substitui o anterior. No antigo, só o status muda ("substituído por ADR N"); o texto fica como estava.
 - **Perto do código**: em `docs/adr/` no repositório, revisado por pull request.
-- **Numerado e com status**: proposto, aceito, rejeitado, substituído por ADR N.
+- **Numerado e com status**: proposto, aceito, rejeitado, depreciado, substituído por ADR N.
 
 ## Ciclo de vida
 
@@ -56,6 +56,8 @@ flowchart LR
     A --> D["Depreciado"]
     A --> S["Substituído<br/>por um novo ADR"]
 ```
+
+Um ADR nasce **Proposto** e, depois da revisão, vira **Aceito** ou **Rejeitado**. Um ADR aceito sai de vigor de duas formas: **Substituído**, quando um novo ADR toma outra decisão e aponta para ele, ou **Depreciado**, quando a decisão deixa de valer sem substituta (por exemplo, o sistema que ela regia foi desligado).
 
 ## RFCs e design docs
 
@@ -95,7 +97,7 @@ Uma seção que costuma faltar e faz muita diferença: **não objetivos**, o que
 />
 
 <Pitfall title="O ADR escrito depois para justificar">
-Registros escritos meses depois tendem a racionalizar a escolha e omitir as alternativas e os riscos reais. O valor está em capturar o contexto do momento, inclusive o que não se sabia.
+Registros escritos meses depois tendem a racionalizar a escolha e omitir as alternativas e os riscos reais. O valor está em capturar o contexto do momento, inclusive o que não se sabia. Para evitar, abra o ADR como Proposto no mesmo pull request da mudança e marque-o como Aceito quando o PR for aprovado.
 </Pitfall>
 
 ## Perguntas para treinar
@@ -103,7 +105,7 @@ Registros escritos meses depois tendem a racionalizar a escolha e omitir as alte
 <Flashcards
   cards={[
     { q: 'O que um ADR registra?', a: 'Uma decisão de arquitetura, o contexto em que foi tomada, as alternativas consideradas e as consequências aceitas.' },
-    { q: 'Como mudar uma decisão já registrada?', a: 'Com um novo ADR que substitui o anterior, marcando o antigo como substituído, sem reescrevê-lo.' },
+    { q: 'O que acontece se o time reescreve o ADR antigo quando muda de ideia, em vez de criar um novo?', a: 'Perde-se o histórico: ninguém sabe mais o que valia antes nem por que mudou. O certo é um novo ADR que substitui o anterior; o antigo só ganha o status substituído.' },
     { q: 'Qual a diferença entre RFC e ADR?', a: 'A RFC é a proposta discutida antes da decisão; o ADR é o registro curto da decisão tomada.' },
     { q: 'Por que incluir não objetivos numa proposta?', a: 'Para delimitar o escopo e evitar que a discussão se perca em problemas que a proposta não pretende resolver.' },
   ]}

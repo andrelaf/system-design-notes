@@ -12,19 +12,25 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Arquiteturas se degradam aos poucos: um atalho aqui, uma dependência proibida ali. **Arquitetura evolutiva** aceita que o sistema vai mudar e foca em proteger o que importa. A ferramenta central é a **fitness function**: uma verificação automática, normalmente no pipeline, que mede se uma característica da arquitetura continua dentro do limite aceito. É o equivalente a testes unitários, só que para atributos de qualidade e regras estruturais.
 </TLDR>
 
+## O problema
+
+O serviço de pedidos nasceu com uma regra clara: o domínio não conhece o banco nem o framework. Dezoito meses e quatro times depois, alguém fez a classe `Pedido` chamar o repositório do banco direto para cumprir um prazo, outros copiaram o padrão, e hoje trocar o banco exige mexer em regras de negócio. A rota de checkout, que respondia em 200 ms, chegou a 900 ms aos poucos, uma consulta extra por vez. Nenhuma mudança isolada parecia grave, e a revisão de código não pegou nenhuma delas.
+
 ## Exemplos de fitness functions
 
 | Protege | Verificação | Quando roda |
 |---|---|---|
 | Camadas e dependências | "O domínio não importa nada da infraestrutura" (ArchUnit, dependency-cruiser) | Em todo build |
 | Acoplamento entre serviços | Nenhum serviço lê o banco de outro | Em todo build, via análise de configuração |
-| Desempenho | p95 de rotas críticas abaixo do limite num teste de carga | Antes de cada release |
+| Desempenho | p95 (tempo dentro do qual 95% das requisições respondem) das rotas críticas abaixo do limite num teste de carga | Antes de cada release |
 | Segurança | Sem dependências com vulnerabilidade crítica | Em todo build e diariamente |
 | Contratos | Mudanças de API compatíveis com consumidores | Em todo pull request |
-| Disponibilidade | Experimentos de caos com o SLO preservado | Periodicamente em produção |
+| Disponibilidade | Experimentos de caos (falhas injetadas de propósito) mantendo o SLO, a meta de disponibilidade combinada | Periodicamente em produção |
 | Custo | Custo por requisição abaixo do orçamento | Diariamente |
 
 ## Um exemplo em código
+
+O teste abaixo usa o ArchUnit, biblioteca Java que verifica regras de dependência entre pacotes e roda junto com os testes unitários.
 
 ```java
 @ArchTest
@@ -38,10 +44,10 @@ Se alguém fizer o domínio depender do framework, o build falha com uma mensage
 
 ## Tipos
 
-- **Atômica**: verifica um aspecto isolado (uma regra de dependência).
-- **Holística**: verifica a combinação de vários (desempenho com segurança ativada).
-- **Disparada**: roda em eventos, como build ou deploy.
-- **Contínua**: roda o tempo todo em produção, como monitoração de SLOs.
+Duas perguntas classificam uma verificação:
+
+- **O que ela olha?** Um aspecto só (**atômica**), como "`Pedido` não importa nada de `infraestrutura`", ou vários juntos (**holística**), como "o checkout fica abaixo de 300 ms com TLS e antifraude ligados". As holísticas pegam efeitos que as atômicas não veem, mas custam mais para rodar.
+- **Quando ela roda?** Num evento, como build ou deploy (**disparada**), ou o tempo todo em produção (**contínua**), como um alarme que dispara quando a taxa de erro do checkout passa de 0,5% por 10 minutos.
 
 ## Princípios da arquitetura evolutiva
 
@@ -55,10 +61,12 @@ flowchart LR
     A --> M
 ```
 
+O ciclo do diagrama é o motor da arquitetura evolutiva: cada mudança pequena passa pelas fitness functions, o comportamento em produção é observado, e o que se aprende ajusta tanto a arquitetura quanto os próprios limites das verificações. Quatro princípios sustentam esse ciclo:
+
 - **Mudança incremental**: entrega contínua e deploys pequenos tornam a evolução segura.
 - **Acoplamento apropriado**: limites claros permitem mudar uma parte sem reescrever o resto.
 - **Arquitetura sacrificial**: aceitar que a primeira versão será substituída quando a escala ou o entendimento mudarem.
-- **Decisões adiadas**: manter opções abertas até o último momento responsável.
+- **Decisões adiadas**: manter opções abertas até o último momento responsável, o ponto em que não decidir passaria a custar caro (veja [análise de trade-offs](../../architecture-practice/tradeoff-analysis/)).
 
 <Tradeoffs
   pros={[
@@ -94,9 +102,9 @@ Uma verificação que falha com frequência por motivos irrelevantes acaba marca
 <Flashcards
   cards={[
     { q: 'O que é uma fitness function?', a: 'Uma verificação automática que mede se uma característica da arquitetura continua dentro de um limite aceitável.' },
-    { q: 'Dê um exemplo de fitness function estrutural.', a: 'Uma regra no build que impede o pacote de domínio de depender da infraestrutura ou do framework.' },
+    { q: 'O que acontece se uma fitness function falha toda semana por motivos irrelevantes?', a: 'O time a marca como permitido falhar e ela deixa de proteger qualquer coisa. Calibre o limite ou remova a regra: poucas regras levadas a sério valem mais que muitas ignoradas.' },
     { q: 'Qual a diferença entre fitness function disparada e contínua?', a: 'A disparada roda em eventos como build e deploy; a contínua monitora a característica o tempo todo em produção.' },
-    { q: 'O que é arquitetura sacrificial?', a: 'Aceitar desde o início que uma versão do sistema será substituída quando a escala ou o entendimento do problema mudarem.' },
+    { q: 'Por que verificar regras de arquitetura no build, e não só na revisão de código?', a: 'Porque a degradação chega aos poucos e revisores cansados deixam atalhos passar. O build aplica o mesmo critério a toda mudança e falha antes do merge.' },
   ]}
 />
 

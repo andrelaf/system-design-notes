@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 O lado **estratégico** do Domain-Driven Design responde onde investir e onde traçar fronteiras. Primeiro, classifica o negócio em **subdomínios** (núcleo, suporte e genérico) para saber onde está a vantagem competitiva. Depois, divide o software em **bounded contexts**, cada um com seu modelo e sua linguagem. Por fim, um **context map** explicita como os contextos se relacionam, e esse relacionamento é tanto técnico quanto político: quem depende de quem e quem manda no contrato.
 </TLDR>
 
+## O problema
+
+Um marketplace com 12 times decidiu sair do monólito. A tabela `pedidos` tem 140 colunas: carrinho e cupom para Vendas, peso e endereço para Logística, dados de nota fiscal para Faturamento. Cada mudança nela exige alinhar cinco times, e a palavra "pedido" significa uma coisa diferente em cada reunião. Enquanto isso, os melhores engenheiros passam o trimestre reescrevendo o login, e a precificação, que é o que atrai vendedores, fica parada. Ninguém decidiu onde investir nem onde traçar as fronteiras.
+
 ## Subdomínios
 
 | Tipo | O que é | Exemplo num marketplace | Estratégia |
@@ -27,6 +31,8 @@ Essa classificação conversa diretamente com a decisão de [build vs buy](../..
 Um **bounded context** é uma fronteira dentro da qual cada termo tem um significado só. "Pedido" no contexto de Vendas é uma intenção de compra com carrinho e cupom; em Logística é um volume com peso e endereço. Tentar um modelo único de "Pedido" para toda a empresa gera uma entidade gigante que ninguém entende. Dentro de cada contexto, código, conversas e documentação usam a mesma **linguagem ubíqua**.
 
 ## Padrões de context mapping
+
+Quase todo relacionamento tem um lado **upstream** (quem fornece o modelo ou o dado, como a nascente de um rio) e um **downstream** (quem consome e absorve as mudanças vindas de cima).
 
 | Padrão | Relação | Quando aparece |
 |---|---|---|
@@ -44,13 +50,15 @@ flowchart TB
     accTitle: Diagrama: Padrões de context mapping
     accDescr: Elementos: Vendas (núcleo), Customer/Supplier eventos de pedido, Logística (suporte), Conformist, Identidade (genérico, SaaS), Anti-Corruption Layer, Transportadora (sistema externo), Pagamentos, Open Host Service + Published Language, Faturamento.
     V["Vendas<br/>(núcleo)"] -->|"Customer/Supplier<br/>eventos de pedido"| L["Logística<br/>(suporte)"]
-    V -->|"Conformist"| ID["Identidade<br/>(genérico, SaaS)"]
-    L -->|"Anti-Corruption Layer"| T["Transportadora<br/>(sistema externo)"]
+    ID["Identidade<br/>(genérico, SaaS)"] -->|"Conformist"| V
+    T["Transportadora<br/>(sistema externo)"] -->|"Anti-Corruption Layer"| L
     P["Pagamentos"] -->|"Open Host Service<br/>+ Published Language"| V
     P --> F["Faturamento"]
 ```
 
-Ler o mapa revela riscos: um contexto **núcleo** conformista a um fornecedor fraco é um problema estratégico; muitos contextos dependentes de um único upstream mostram onde está o gargalo organizacional.
+As setas vão sempre do upstream para o downstream. Vendas fornece eventos de pedido à Logística; Pagamentos expõe uma API pública com formato documentado, usada por Vendas e Faturamento; Vendas adota sem tradução o modelo do provedor de identidade; Logística traduz o modelo da transportadora numa ACL.
+
+Ler o mapa revela riscos. Ser conformista a um serviço genérico, como a identidade, costuma ser aceitável. Já um contexto **núcleo** conformista a um fornecedor fraco é um problema estratégico, e muitos contextos dependentes de um único upstream mostram onde está o gargalo organizacional.
 
 ## Do mapa à arquitetura
 
@@ -91,10 +99,10 @@ A tentação de criar "o modelo de Cliente da empresa" gera uma entidade com cen
 
 <Flashcards
   cards={[
-    { q: 'Quais são os três tipos de subdomínio?', a: 'Núcleo, que diferencia o negócio; suporte, específico mas não diferencial; e genérico, resolvido igual em qualquer empresa.' },
+    { q: 'Um marketplace quer construir do zero seu próprio sistema de login. O que o DDD estratégico diria?', a: 'Autenticação é subdomínio genérico, resolvido igual em qualquer empresa: use um serviço pronto. O esforço próprio rende mais no núcleo, como a precificação, que diferencia o negócio.' },
     { q: 'O que é um bounded context?', a: 'Uma fronteira dentro da qual um modelo e seus termos têm significado único e consistente.' },
-    { q: 'Quando usar uma Anti-Corruption Layer?', a: 'Quando o modelo de um sistema upstream é ruim ou instável e não se quer que ele contamine o modelo próprio.' },
-    { q: 'O que significa uma relação conformista?', a: 'O downstream adota o modelo do upstream sem tradução, normalmente porque não tem poder para influenciá-lo.' },
+    { q: 'Por que Pedido deve ter modelos diferentes em Vendas e em Logística?', a: 'Porque cada área usa o termo com outro significado e outros dados: carrinho e cupom em Vendas, peso e endereço em Logística. Um modelo único vira uma entidade gigante que nenhum time consegue mudar sozinho.' },
+    { q: 'Conformist ou Anti-Corruption Layer: qual usar ao integrar com o ERP legado de outra área?', a: 'Conformist quando o modelo do ERP é aceitável e traduzir não compensa: você o adota como está. ACL quando ele é ruim ou instável e contaminaria o seu modelo, sobretudo num contexto núcleo.' },
   ]}
 />
 

@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-Code shows **what** was decided, but almost never **why**. An **ADR** (Architecture Decision Record) is a short document recording a decision, the context in which it was made, the alternatives and the consequences. An **RFC** (or design doc) is the proposal discussed **before** the decision, when it affects several teams. Together they build an architectural memory that survives people turnover.
+Code shows **what** was decided, but almost never **why**. An **ADR** (Architecture Decision Record) is a short document recording a decision, the context in which it was made, the alternatives and the consequences. An **RFC** (Request for Comments), also called a design doc, is the proposal discussed **before** the decision, when it affects several teams. Together they build an architectural memory that survives people turnover.
 </TLDR>
 
 ## The problem
@@ -24,14 +24,14 @@ Two years later, someone asks: "why do we use queues here instead of direct call
 Status: Accepted (2026-03-10)
 
 ## Context
-Black Friday peaks take down Inventory and, in cascade, checkout.
+Black Friday peaks take down Inventory, which in turn takes down checkout.
 Inventory does not need to answer in real time for the order to be created.
 
 ## Decision
 Orders publishes the OrderCreated event; Inventory consumes it asynchronously.
 
 ## Alternatives considered
-- Synchronous call with a circuit breaker: protects checkout but loses reservations.
+- Synchronous call with a circuit breaker (which stops calling Inventory while it is failing): protects checkout, but orders placed while the circuit is open get no reservation.
 - Scale Inventory for the peak: high cost all year.
 
 ## Consequences
@@ -41,9 +41,9 @@ Orders publishes the OrderCreated event; Inventory consumes it asynchronously.
 
 Good practices:
 - **Short**: one or two pages. If it needs more, it is an RFC.
-- **Immutable**: decisions change through a **new ADR** that supersedes the previous one, never by editing the old one.
+- **Immutable**: decisions change through a **new ADR** that supersedes the previous one. On the old one, only the status changes ("superseded by ADR N"); the text stays as it was.
 - **Close to the code**: in `docs/adr/` in the repository, reviewed via pull request.
-- **Numbered with a status**: proposed, accepted, rejected, superseded by ADR N.
+- **Numbered with a status**: proposed, accepted, rejected, deprecated, superseded by ADR N.
 
 ## Lifecycle
 
@@ -56,6 +56,8 @@ flowchart LR
     A --> D["Deprecated"]
     A --> S["Superseded<br/>by a new ADR"]
 ```
+
+An ADR starts as **Proposed** and, after review, becomes **Accepted** or **Rejected**. An accepted ADR leaves force in one of two ways: **Superseded**, when a new ADR makes a different decision and points to it, or **Deprecated**, when the decision stops applying with no replacement (for example, the system it governed was shut down).
 
 ## RFCs and design docs
 
@@ -95,7 +97,7 @@ A section often missing that makes a big difference: **non-goals**, what the pro
 />
 
 <Pitfall title="The ADR written afterwards to justify">
-Records written months later tend to rationalize the choice and leave out the real alternatives and risks. The value lies in capturing the context of the moment, including what was not known.
+Records written months later tend to rationalize the choice and leave out the real alternatives and risks. The value lies in capturing the context of the moment, including what was not known. To avoid it, open the ADR as Proposed in the same pull request as the change and mark it Accepted when the PR is approved.
 </Pitfall>
 
 ## Practice questions
@@ -103,7 +105,7 @@ Records written months later tend to rationalize the choice and leave out the re
 <Flashcards
   cards={[
     { q: 'What does an ADR record?', a: 'An architecture decision, the context in which it was made, the alternatives considered and the accepted consequences.' },
-    { q: 'How do you change a decision already recorded?', a: 'With a new ADR that supersedes the old one, marking the old one as superseded without rewriting it.' },
+    { q: 'What happens if the team rewrites the old ADR when it changes its mind, instead of creating a new one?', a: 'The history is lost: nobody can tell what applied before or why it changed. The fix is a new ADR that supersedes the old one, which only gets its status changed to superseded.' },
     { q: 'What is the difference between an RFC and an ADR?', a: 'The RFC is the proposal discussed before the decision; the ADR is the short record of the decision made.' },
     { q: 'Why include non-goals in a proposal?', a: 'To bound the scope and keep the discussion from drifting into problems the proposal does not intend to solve.' },
   ]}

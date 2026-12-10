@@ -12,9 +12,13 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 A **Lei de Conway** diz que sistemas acabam espelhando a estrutura de comunicação das organizações que os constroem. **Team Topologies** usa isso a favor: em vez de desenhar a arquitetura e depois distribuir times, desenha os times para produzir a arquitetura desejada (a **manobra inversa de Conway**). O modelo propõe **quatro tipos de time**, **três modos de interação** e um critério central: a **carga cognitiva** que cada time consegue suportar.
 </TLDR>
 
+## O problema
+
+Uma fintech dividiu o monólito em 15 microsserviços por domínio, mas manteve os times como estavam: um de front-end, um de back-end e um de banco de dados. Para adicionar um campo ao extrato, os três times precisam combinar prioridades, e a mudança leva três sprints e três deploys coordenados. O time de back-end cuida dos 15 serviços, e ninguém lá conhece todos. A arquitetura mudou, mas a organização continua produzindo o sistema antigo.
+
 ## A Lei de Conway na prática
 
-- Três times trabalhando num compilador tendem a produzir um compilador de três passes.
+- Se o app de mensagens tem um time de Android, um de iOS e um de web, cada um tende a implementar sua própria regra de envio, e uma correção vira três.
 - Se front-end, back-end e banco são times separados, cada funcionalidade atravessa três filas e o sistema ganha camadas acopladas.
 - Se dois serviços pertencem a times que mal conversam, a integração entre eles será a parte mais frágil do sistema.
 
@@ -29,7 +33,7 @@ A **manobra inversa** parte da arquitetura alvo: quer serviços independentes po
 | **Enabling** | Ajudar outros times a adquirir capacidades, por tempo limitado | Especialistas em testes, segurança ou performance |
 | **Complicated-subsystem** | Cuidar de uma parte que exige conhecimento muito especializado | Motor de precificação, processamento de vídeo |
 
-A maioria dos times deve ser **stream-aligned**; os outros três existem para que esses fluam mais rápido.
+A maioria dos times deve ser **stream-aligned** (alinhada a um fluxo de negócio); os outros três existem para que esses fluam mais rápido.
 
 ## Os três modos de interação
 
@@ -86,7 +90,7 @@ Cada time deixa explícito como interage com os outros: o que oferece (serviços
 />
 
 <Pitfall title="Microsserviços com times organizados por camada">
-Dividir o sistema em serviços por domínio, mas manter times de front-end, back-end e banco, faz cada mudança atravessar três times e coordenar vários deploys. A arquitetura fica distribuída e o acoplamento continua, agora na organização.
+Dividir o sistema em serviços por domínio, mas manter times de front-end, back-end e banco, faz cada mudança atravessar três times e coordenar vários deploys. A arquitetura fica distribuída e o acoplamento continua, agora na organização. Para evitar, reorganize os times por domínio junto com a divisão dos serviços, cada um dono do seu serviço de ponta a ponta.
 </Pitfall>
 
 ## Perguntas para treinar
@@ -94,8 +98,8 @@ Dividir o sistema em serviços por domínio, mas manter times de front-end, back
 <Flashcards
   cards={[
     { q: 'O que diz a Lei de Conway?', a: 'Que o design dos sistemas tende a copiar a estrutura de comunicação da organização que os constrói.' },
-    { q: 'O que é a manobra inversa de Conway?', a: 'Desenhar a estrutura dos times de acordo com a arquitetura desejada, para que o sistema evolua nessa direção.' },
-    { q: 'Quais são os quatro tipos de time?', a: 'Stream-aligned, platform, enabling e complicated-subsystem.' },
+    { q: 'A empresa divide o monólito em serviços por domínio, mas mantém times de front-end, back-end e banco. O que acontece?', a: 'Cada mudança atravessa três times e vários deploys, e o acoplamento migra para a organização. A manobra inversa de Conway resolve isso: times por domínio, donos do serviço de ponta a ponta.' },
+    { q: 'Time enabling ou time de plataforma: qual a diferença?', a: 'O enabling ensina e sai: ajuda outro time a dominar uma capacidade por tempo limitado. A plataforma fica: oferece um serviço interno contínuo, consumido como X-as-a-Service.' },
     { q: 'Por que a colaboração entre times deve ter prazo?', a: 'Porque é cara em comunicação; serve para descoberta e deve evoluir para X-as-a-Service quando a fronteira estabilizar.' },
   ]}
 />

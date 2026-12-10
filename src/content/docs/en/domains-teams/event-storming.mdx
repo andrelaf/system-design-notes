@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **Event Storming** is a workshop where domain experts and engineers map a process by sticking notes on a long wall, starting from **domain events**: facts in the past tense, such as "Order confirmed". Within a few hours, the real flow, disagreements between areas, bottlenecks and natural boundaries between contexts emerge. It is one of the fastest ways to align understanding before designing systems.
 </TLDR>
 
+## The problem
+
+The online store wants to break up its monolith, and engineering asks how order cancellation works. Customer service says orders can be canceled until shipping; logistics says an order already picked in the warehouse cannot be canceled; finance says the refund only goes out after the return. Each area knows one piece, nobody knows the whole flow, and the existing documents describe screens, not the business. Designing services on top of that understanding would carry the contradictions straight into the code.
+
 ## The three levels
 
 | Level | Goal | Participants | Outcome |
@@ -27,7 +31,7 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 | Orange | **Domain event** (past tense) | Payment approved |
 | Blue | **Command** (intent) | Approve payment |
 | Small yellow | **Actor** (who decides) | Credit analyst |
-| Large yellow | **Aggregate** (who enforces the rule) | Order |
+| Large yellow | **Aggregate** (the cluster of data that accepts or rejects the command and enforces the rules, such as "a paid order never goes back to draft") | Order |
 | Lilac | **Policy** ("whenever X, do Y") | Whenever a payment is approved, reserve stock |
 | Large pink | **External system** | Payment gateway |
 | Green | **Read model** (information for deciding) | Available credit limit |
@@ -49,7 +53,7 @@ flowchart TB
     P --> C2["Next command"]
 ```
 
-Reading this sequence on the wall is reading the process: someone, looking at some information, makes a decision, which produces a fact, which triggers an automatic rule, which produces the next decision.
+Reading this sequence on the wall is reading the process. An actor checks a read model and issues a command; the aggregate or external system executes it and records an event; the event triggers a policy, which issues the next command.
 
 ## A Big Picture session script
 
@@ -58,7 +62,7 @@ Reading this sequence on the wall is reading the process: someone, looking at so
 3. **Milestones and phases**: events that separate business stages ("order delivered").
 4. **Hotspots**: conflicts and questions become red notes; nobody resolves them on the spot.
 5. **Actors and systems**: who takes part in each stretch.
-6. **Boundaries**: clusters of events with their own language and owners suggest **bounded contexts**.
+6. **Boundaries**: clusters of events with their own language and owners suggest **bounded contexts**, parts of the business inside which each term has a single meaning (see [strategic DDD](../strategic-ddd/)).
 
 ## Facilitation tips
 
@@ -102,8 +106,8 @@ When the workshop describes screens and tables instead of business facts, the re
   cards={[
     { q: 'What is a domain event?', a: 'A business-relevant fact that has already happened, written in the past tense, such as Payment approved.' },
     { q: 'What is the difference between a command and a policy?', a: 'A command is an intent triggered by an actor; a policy is an automatic rule of the form whenever X, do Y.' },
-    { q: 'What is a hotspot in Event Storming?', a: 'A point of doubt, conflict or problem recorded to be handled later, without blocking the session.' },
-    { q: 'How does Event Storming help define bounded contexts?', a: 'Clusters of events with their own language, actors and owners indicate natural boundaries between contexts.' },
+    { q: 'What happens if a Big Picture session stops to resolve every conflict that comes up?', a: 'The group loses energy and never finishes the timeline. The conflict should become a hotspot, a red note handled later with the right people.' },
+    { q: 'Why do clusters of events help find bounded contexts?', a: 'Because events that share language, actors and owners describe a cohesive part of the business. Where the language or the owner changes, there is a natural boundary between contexts.' },
   ]}
 />
 

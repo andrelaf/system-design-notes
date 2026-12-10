@@ -12,19 +12,25 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Architectures degrade gradually: a shortcut here, a forbidden dependency there. **Evolutionary architecture** accepts that the system will change and focuses on protecting what matters. The central tool is the **fitness function**: an automated check, usually in the pipeline, that measures whether an architectural characteristic stays within the accepted limit. It is the equivalent of unit tests, but for quality attributes and structural rules.
 </TLDR>
 
+## The problem
+
+The orders service started with a clear rule: the domain knows nothing about the database or the framework. Eighteen months and four teams later, someone made the `Order` class call the database repository directly to hit a deadline, others copied the pattern, and swapping the database now means touching business rules. The checkout route, which answered in 200 ms, drifted to 900 ms one extra query at a time. No single change looked serious, and code review caught none of them.
+
 ## Examples of fitness functions
 
 | Protects | Check | When it runs |
 |---|---|---|
 | Layers and dependencies | "The domain imports nothing from infrastructure" (ArchUnit, dependency-cruiser) | Every build |
 | Coupling between services | No service reads another service's database | Every build, via config analysis |
-| Performance | p95 of critical routes under the limit in a load test | Before every release |
+| Performance | p95 (the time within which 95% of requests respond) of critical routes under the limit in a load test | Before every release |
 | Security | No dependencies with critical vulnerabilities | Every build and daily |
 | Contracts | API changes compatible with consumers | Every pull request |
-| Availability | Chaos experiments with the SLO preserved | Periodically in production |
+| Availability | Chaos experiments (failures injected on purpose) that keep the SLO, the agreed availability target | Periodically in production |
 | Cost | Cost per request under budget | Daily |
 
 ## An example in code
+
+The test below uses ArchUnit, a Java library that checks dependency rules between packages and runs alongside the unit tests.
 
 ```java
 @ArchTest
@@ -38,10 +44,10 @@ If someone makes the domain depend on the framework, the build fails with a clea
 
 ## Kinds
 
-- **Atomic**: checks one isolated aspect (a dependency rule).
-- **Holistic**: checks a combination (performance with security turned on).
-- **Triggered**: runs on events such as build or deploy.
-- **Continuous**: runs all the time in production, such as SLO monitoring.
+Two questions classify a check:
+
+- **What does it look at?** A single aspect (**atomic**), such as "`Order` imports nothing from `infrastructure`", or several together (**holistic**), such as "checkout stays under 300 ms with TLS and fraud checks on". Holistic checks catch effects atomic ones miss, but cost more to run.
+- **When does it run?** On an event such as a build or deploy (**triggered**), or all the time in production (**continuous**), such as an alert that fires when the checkout error rate stays above 0.5% for 10 minutes.
 
 ## Principles of evolutionary architecture
 
@@ -55,10 +61,12 @@ flowchart LR
     A --> M
 ```
 
+The cycle in the diagram drives evolutionary architecture: each small change goes through the fitness functions, production behavior is observed, and what the team learns adjusts both the architecture and the thresholds of the checks themselves. Four principles support that cycle:
+
 - **Incremental change**: continuous delivery and small deploys make evolution safe.
 - **Appropriate coupling**: clear boundaries let you change one part without rewriting the rest.
 - **Sacrificial architecture**: accept that the first version will be replaced when scale or understanding changes.
-- **Deferred decisions**: keep options open until the last responsible moment.
+- **Deferred decisions**: keep options open until the last responsible moment, the point where not deciding would start to cost a lot (see [trade-off analysis](../../architecture-practice/tradeoff-analysis/)).
 
 <Tradeoffs
   pros={[
@@ -94,9 +102,9 @@ A check that fails often for irrelevant reasons ends up marked "allowed to fail"
 <Flashcards
   cards={[
     { q: 'What is a fitness function?', a: 'An automated check that measures whether an architectural characteristic stays within an acceptable limit.' },
-    { q: 'Give an example of a structural fitness function.', a: 'A build rule that prevents the domain package from depending on infrastructure or the framework.' },
+    { q: 'What happens if a fitness function fails every week for irrelevant reasons?', a: 'The team marks it as allowed to fail and it stops protecting anything. Tune the threshold or remove the rule: a few rules taken seriously beat many ignored ones.' },
     { q: 'What is the difference between triggered and continuous fitness functions?', a: 'Triggered ones run on events such as build and deploy; continuous ones monitor the characteristic all the time in production.' },
-    { q: 'What is sacrificial architecture?', a: 'Accepting from the start that a version of the system will be replaced when scale or understanding of the problem changes.' },
+    { q: 'Why check architecture rules in the build instead of only in code review?', a: 'Because degradation creeps in gradually and tired reviewers let shortcuts through. The build applies the same check to every change and fails before the merge.' },
   ]}
 />
 
