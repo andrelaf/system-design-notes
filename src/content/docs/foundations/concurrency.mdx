@@ -12,12 +12,16 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **Concorrência** é lidar com várias tarefas ao mesmo tempo, intercalando-as; **paralelismo** é executá-las literalmente ao mesmo tempo, em núcleos diferentes. Concorrência é sobre estrutura, paralelismo é sobre execução. O desafio comum é o **estado compartilhado**: sem coordenação, aparecem condições de corrida; com coordenação demais, aparecem deadlocks e contenção.
 </TLDR>
 
+## O problema
+
+Duas requisições de saque chegam ao mesmo tempo para uma conta com R$ 500. As duas threads leem 500, subtraem 100 e gravam 400: o banco pagou R$ 200 e registrou só R$ 100. Nada falhou, e mesmo assim o saldo está errado. Esta nota trata de como rodar muitas tarefas ao mesmo tempo sem esse tipo de erro.
+
 ## Processo, thread e corrotina
 
 | | Processo | Thread do SO | Thread leve / corrotina |
 |---|---|---|---|
 | Memória | Isolada | Compartilhada com o processo | Compartilhada |
-| Custo de criação | Alto | Médio (pilha de ~1 MB) | Baixo (KB) |
+| Custo de criação | Alto | Médio (reserva de 1 a 8 MB de pilha) | Baixo (KB) |
 | Troca de contexto | Cara (kernel) | Média (kernel) | Barata (runtime) |
 | Falha | Isolada | Pode derrubar o processo | Pode derrubar o processo |
 | Exemplos | Workers do Gunicorn, processos do PostgreSQL | Threads Java, pthreads | Goroutines, virtual threads Java, async/await |
@@ -57,7 +61,7 @@ flowchart LR
 | **Condição de corrida** | O resultado depende da ordem de execução | Duas threads fazem `saldo = saldo - 100` e uma das subtrações se perde |
 | **Deadlock** | Duas tarefas esperam uma pela outra para sempre | A trava X e espera Y; B trava Y e espera X |
 | **Starvation** | Uma tarefa nunca consegue o recurso | Prioridades que sempre favorecem outras tarefas |
-| **Livelock** | Tarefas reagem uma à outra sem progredir | Duas pessoas desviando para o mesmo lado no corredor |
+| **Livelock** | Tarefas reagem uma à outra sem progredir | Dois workers detectam conflito no mesmo pedido, desistem e tentam de novo após o mesmo atraso fixo, sem fim |
 | **Contenção** | Muitas tarefas disputando a mesma trava | Um contador global atualizado por todas as threads |
 
 ## Ferramentas
@@ -70,11 +74,11 @@ flowchart LR
 - **Troca de mensagens**: em vez de compartilhar memória, tarefas se comunicam por canais (modelo de atores, canais do Go).
 - **Confinamento**: cada dado pertence a uma única thread ou partição (o modelo do Kafka e do Redis).
 
-Para evitar deadlocks: adquira travas **sempre na mesma ordem**, use timeouts na aquisição e prefira estruturas sem trava quando possível.
+Um deadlock só acontece quando quatro condições valem juntas: **exclusão mútua** (o recurso tem um dono por vez), **posse e espera** (quem tem uma trava pede outra), **sem preempção** (ninguém tira a trava à força) e **espera circular**. Basta quebrar uma delas. Na prática: adquira travas **sempre na mesma ordem**, use timeouts na aquisição e prefira estruturas sem trava quando possível.
 
 ## Os mesmos problemas, em escala distribuída
 
-Condições de corrida também acontecem entre serviços: duas instâncias leem o mesmo registro, decidem e escrevem. As ferramentas equivalentes são **controle otimista de versão**, **updates condicionais**, **locks distribuídos com lease** e **particionar** o trabalho por chave para que só um consumidor processe cada entidade.
+Condições de corrida também acontecem entre serviços: duas instâncias leem o mesmo registro, decidem e escrevem. As ferramentas equivalentes são **controle otimista de versão** (gravar só se a versão lida ainda for a atual), **updates condicionais** (`UPDATE contas SET saldo = 400 WHERE id = 7 AND saldo = 500`), **locks distribuídos com lease** (a trava expira sozinha após um prazo, caso o dono morra) e **particionar** o trabalho por chave, para que só um consumidor processe cada entidade.
 
 <Tradeoffs
   pros={[
@@ -103,7 +107,7 @@ Condições de corrida também acontecem entre serviços: duas instâncias leem 
 />
 
 <Pitfall title="Bloquear o event loop">
-Em modelos assíncronos (Node.js, asyncio), uma única operação síncrona pesada, como parsing de um JSON enorme ou criptografia, trava todas as conexões atendidas por aquele loop. Mova o trabalho de CPU para workers separados.
+Em modelos assíncronos (Node.js, asyncio), uma única thread roda o event loop, que alterna entre todas as conexões. Uma operação síncrona pesada, como interpretar um JSON enorme ou criptografia, trava todas as conexões atendidas por aquele loop. Mova o trabalho de CPU para workers separados.
 </Pitfall>
 
 ## Perguntas para treinar
@@ -111,7 +115,7 @@ Em modelos assíncronos (Node.js, asyncio), uma única operação síncrona pesa
 <Flashcards
   cards={[
     { q: 'Qual a diferença entre concorrência e paralelismo?', a: 'Concorrência é estruturar o programa para lidar com várias tarefas ao mesmo tempo, intercalando-as. Paralelismo é executar várias tarefas simultaneamente em núcleos diferentes.' },
-    { q: 'Quais as quatro condições para um deadlock?', a: 'Exclusão mútua, posse e espera, ausência de preempção e espera circular. Quebrar qualquer uma impede o deadlock; a mais comum é impor ordem fixa na aquisição de travas.' },
+    { q: 'O que acontece se a thread A trava a conta 1 e depois pede a 2, enquanto a thread B trava a 2 e pede a 1?', a: 'Deadlock: cada uma espera para sempre a trava da outra. Adquirir travas sempre na mesma ordem (por exemplo, pelo menor ID de conta) quebra a espera circular.' },
     { q: 'O que é compare-and-swap?', a: 'Uma operação atômica que altera um valor apenas se ele ainda for igual ao esperado. Permite atualizações sem trava, repetindo a tentativa se outro processo mudou o valor antes.' },
     { q: 'Por que goroutines e virtual threads permitem milhões de tarefas?', a: 'Porque são gerenciadas pelo runtime, com pilhas pequenas e trocas de contexto baratas, em vez de mapear cada uma para uma thread do sistema operacional.' },
   ]}

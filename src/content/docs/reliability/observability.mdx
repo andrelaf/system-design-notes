@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 **Monitorar** é responder perguntas que você já sabia fazer ("a CPU passou de 80%?"). **Observabilidade** é conseguir responder perguntas novas sobre o sistema sem implantar código novo ("por que só clientes do plano anual, no app Android, estão lentos?"). Ela se apoia em **logs**, **métricas** e **traces**, e ganha propósito com **SLOs**: metas de confiabilidade que dizem quando o problema importa para o usuário.
 </TLDR>
 
+## O problema
+
+Às 21h, o suporte recebe reclamações de que o checkout está lento, mas o painel mostra CPU a 40% e zero erros 5xx. A latência média do checkout está em 180 ms, um valor normal. Sem outros sinais, o time não sabe qual dos oito serviços do fluxo culpar, nem se todos os clientes são afetados. Falta poder fazer perguntas novas aos dados, não mais um gráfico.
+
 ## Os três sinais
 
 | Sinal | O que é | Bom para | Cuidado |
@@ -28,7 +32,7 @@ flowchart LR
     T --> L["Logs do frete: timeout na API da transportadora"]
 ```
 
-O fluxo típico de investigação: a **métrica** avisa, o **trace** localiza, o **log** explica. Ligue os três com o mesmo `trace_id`.
+O fluxo típico de investigação: a **métrica** avisa, o **trace** localiza, o **log** explica. Ligue os três com o mesmo `trace_id`: um identificador que cada serviço repassa ao próximo junto com a chamada (**propagação de contexto**) e grava nos seus logs e spans (os trechos cronometrados de um trace).
 
 ## Frameworks para escolher o que medir
 
@@ -42,7 +46,7 @@ Use RED (ou os Golden Signals) para cada serviço e USE para os recursos que ele
 
 ## Latência: média engana
 
-Uma média de 120 ms pode esconder 2% das requisições levando 4 s. Use **percentis** (p50, p95, p99) calculados a partir de histogramas. E lembre-se: uma página que faz 20 chamadas tem grande chance de encontrar o p99 de alguma delas.
+Uma média de 120 ms pode esconder 2% das requisições levando 4 s. Use **percentis** (p50, p95, p99) calculados a partir de histogramas. E lembre-se: uma página que faz 20 chamadas tem cerca de 18% de chance (1 − 0,99²⁰) de esbarrar no p99 de alguma delas; com 70 chamadas, a chance passa de 50%.
 
 ## SLI, SLO e SLA
 
@@ -59,17 +63,17 @@ Uma média de 120 ms pode esconder 2% das requisições levando 4 s. Use **perce
   ]}
 />
 
-Com SLO de 99,9% e 30 milhões de requisições no mês, o orçamento é de **30 mil requisições ruins**. Enquanto há orçamento, o time entrega mudanças com mais ousadia. Quando acaba, a prioridade passa a ser confiabilidade.
+Com SLO de 99,9% e 30 milhões de requisições em 28 dias, o orçamento é de **30 mil requisições ruins**. Enquanto há orçamento, o time entrega mudanças com mais ousadia. Quando acaba, a prioridade passa a ser confiabilidade.
 
 ## Alertas que importam
 
 - Alerte sobre **sintomas** que o usuário sente (SLO em risco), não sobre causas possíveis (CPU alta sem impacto).
-- Use **burn rate**: a velocidade com que o orçamento está sendo consumido. Queimar 2% do orçamento mensal em 1 hora é urgente; 5% em 3 dias é um ticket.
+- Use **burn rate**: a velocidade com que o orçamento está sendo consumido. Burn rate 1 gasta o orçamento exatamente no fim da janela. Se 3% do orçamento de 28 dias somem em 1 hora (burn rate ≈ 20), ele acaba em ~33 h: acorde alguém. Se 20% somem em 3 dias (burn rate ≈ 1,9), ele acaba em ~15 dias: abra um ticket.
 - Todo alerta que acorda alguém precisa ser acionável e ter um runbook.
 
 <Tradeoffs
   pros={[
-    'Incidentes detectados e explicados mais rápido (menor MTTD e MTTR).',
+    'Incidentes detectados e explicados mais rápido (menor MTTD, o tempo para detectar, e menor MTTR, o tempo para recuperar).',
     'Decisões objetivas entre velocidade e confiabilidade com error budgets.',
     'Entendimento real do comportamento em produção.',
   ]}

@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Na comunicação assíncrona, o produtor entrega uma mensagem a um intermediário (broker) e **segue em frente**, sem esperar o consumidor. Isso desacopla disponibilidade, absorve picos e permite que vários sistemas reajam ao mesmo fato. Em troca, surgem perguntas novas: a mensagem pode chegar duas vezes? Fora de ordem? Nunca? O que fazer com a que sempre falha?
 </TLDR>
 
+## O problema
+
+Quando um pedido é pago, o serviço de pedidos chama em sequência o faturamento, o e-mail e o analytics. Se o e-mail fica fora do ar por 5 minutos, os pagamentos falham junto. Além disso, cada novo interessado exige mudar o código de pedidos. Com mensageria, pedidos publica `PedidoPago` uma vez e cada sistema consome no seu ritmo.
+
 ## Mensagem, comando e evento
 
 | | Comando | Evento |
@@ -49,10 +53,10 @@ flowchart LR
 | Garantia | Comportamento | Como acontece |
 |---|---|---|
 | **No máximo uma vez** | Pode perder; nunca duplica | Confirma antes de processar |
-| **Pelo menos uma vez** | Nunca perde; pode duplicar | Confirma depois de processar; se cair no meio, recebe de novo |
+| **Pelo menos uma vez** | Não perde, se o broker for durável e o produtor reenviar; pode duplicar | Confirma depois de processar; se cair no meio, recebe de novo |
 | **Exatamente uma vez** | Efeito único | Na prática: pelo menos uma vez + consumidor idempotente, ou transações do próprio broker em escopos limitados |
 
-O padrão saudável é **pelo menos uma vez com consumidores idempotentes**: guardar IDs de mensagens processadas, usar upserts ou operações condicionais.
+O padrão saudável é **pelo menos uma vez com consumidores idempotentes**: guardar os IDs das mensagens já processadas, usar upserts (inserir ou atualizar, conforme o registro exista) ou escritas condicionais (`UPDATE ... WHERE versao = 3`).
 
 ## Ordem
 
@@ -62,7 +66,7 @@ Mesmo assim, retries podem reordenar. Carregar uma **versão** ou sequência na 
 
 ## Padrões essenciais
 
-- **Dead letter queue (DLQ)**: após N tentativas, a mensagem que sempre falha vai para uma fila separada, em vez de bloquear as outras (a "poison pill"). Monitore a DLQ e tenha uma ferramenta de reprocessamento.
+- **Dead letter queue (DLQ)**: após N tentativas, a mensagem que sempre falha vai para uma fila separada, em vez de voltar à fila sem fim, gastando processamento e, em filas ordenadas, travando as mensagens de trás (a "poison pill"). Monitore a DLQ e tenha uma ferramenta de reprocessamento.
 - **Retry com atraso**: filas de espera com tempos crescentes, em vez de tentar de novo imediatamente.
 - **Outbox transacional**: grava a mensagem na mesma transação do dado de negócio e publica depois (veja [Saga e Outbox](../../distributed-patterns/saga/)).
 - **Request-reply assíncrono**: o comando leva um `reply_to` e um `correlation_id`; a resposta chega por outra fila.
@@ -77,7 +81,7 @@ Mesmo assim, retries podem reordenar. Carregar uma **versão** ou sequência na 
 | **Amazon SQS / SNS** | Fila gerenciada / tópico gerenciado | Zero operação, escala automática |
 | **Kafka** | Log particionado e persistente | Replay, altíssima vazão, retenção longa ([streaming](../event-streaming/)) |
 | **NATS** | Pub/sub leve, com JetStream para persistência | Latência muito baixa, simples de operar |
-| **MQTT** | Pub/sub leve para dispositivos | IoT, redes instáveis |
+| **MQTT** (protocolo; brokers como Mosquitto e EMQX) | Pub/sub leve para dispositivos | IoT, redes instáveis |
 
 <Tradeoffs
   pros={[
@@ -106,7 +110,7 @@ Mesmo assim, retries podem reordenar. Carregar uma **versão** ou sequência na 
 />
 
 <Pitfall title="Fila sem limite como amortecedor infinito">
-Uma fila que cresce sem limite esconde que os consumidores não dão conta. Quando alguém percebe, há horas de atraso. Monitore idade da mensagem mais antiga e lag, e defina o que fazer quando passam do limite.
+Uma fila que cresce sem limite esconde que os consumidores não dão conta. Quando alguém percebe, há horas de atraso. Monitore a idade da mensagem mais antiga e o lag (quantas mensagens ainda faltam consumir), e defina o que fazer quando passarem do limite.
 </Pitfall>
 
 ## Perguntas para treinar
@@ -114,7 +118,7 @@ Uma fila que cresce sem limite esconde que os consumidores não dão conta. Quan
 <Flashcards
   cards={[
     { q: 'Qual a diferença entre comando e evento?', a: 'Comando pede uma ação a um destinatário específico ("faça"). Evento informa um fato já ocorrido ("aconteceu") a quem quiser ouvir, sem conhecer os interessados.' },
-    { q: 'Como obter "exatamente uma vez" na prática?', a: 'Com entrega pelo menos uma vez e consumidores idempotentes, que produzem o mesmo efeito se a mesma mensagem chegar de novo.' },
+    { q: 'O que acontece se o consumidor gravar o pagamento e cair antes de confirmar a mensagem?', a: 'Com entrega pelo menos uma vez, o broker entrega a mensagem de novo. Só um consumidor idempotente (que guarda o ID da mensagem ou usa escrita condicional) evita registrar o pagamento duas vezes.' },
     { q: 'Para que serve uma dead letter queue?', a: 'Isolar mensagens que falham repetidamente, para que não bloqueiem o processamento das demais, e permitir análise e reprocessamento.' },
     { q: 'Como garantir ordem por entidade?', a: 'Usando a ID da entidade como chave de ordenação ou partição, para que suas mensagens sigam pela mesma fila ou partição e sejam consumidas em sequência.' },
   ]}

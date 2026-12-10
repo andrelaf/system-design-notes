@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 A **monolith** is deployed as one unit; **microservices** are units deployed and scaled independently, each owning its data. Neither is better in absolute terms: microservices trade code complexity for network and operational complexity. What makes a good split is not size but stable **domain boundaries**, and team structure ends up mirrored in the architecture (**Conway's Law**).
 </TLDR>
 
+## The problem
+
+An online store starts with 6 people on a single system, and all is well: one deploy a day, and one database transaction keeps orders and stock in sync. Three years later, 60 people in 8 teams share the same code. A checkout change waits for everyone's release, and a heavy report slows down the whole site. The question stops being "should we split?" and becomes "where do we cut, and at what cost?".
+
 ## The spectrum
 
 ```mermaid
@@ -20,6 +24,8 @@ flowchart LR
     accDescr: Elements: Messy monolith, Modular monolith, A few services per domain, Microservices.
     A["Messy<br/>monolith"] --> B["Modular<br/>monolith"] --> C["A few services<br/>per domain"] --> D["Microservices"]
 ```
+
+The spectrum runs from code with no boundaries to dozens of services. In between, a modular monolith separates domains inside a single deployment, and a few larger services, one per domain, are a common middle ground. The table compares the three most discussed points:
 
 | | Monolith | Modular monolith | Microservices |
 |---|---|---|---|
@@ -59,7 +65,7 @@ Good service candidates are bounded contexts with **high internal cohesion** and
 
 In 1968, Melvin Conway observed that a system's structure ends up mirroring the communication structure of the organization that designs it.
 
-If three teams build a compiler, it will have three passes. In practice:
+For example: if the checkout and payments teams rarely talk, the integration between them becomes a narrow, rigid API. If a single team owns catalog and search, the two tend to merge into one service. In practice:
 
 - An architecture that fights the team structure tends to erode until it matches it.
 - The **inverse Conway maneuver** uses this on purpose: shape teams around the desired architecture, and the system tends to follow.
@@ -100,8 +106,8 @@ If several services read and write the same tables, any schema change requires c
 <Flashcards
   cards={[
     { q: 'What is a distributed monolith?', a: 'A system split into services that remain tightly coupled: they change and deploy together, share a database or depend on synchronous chains. It has the costs of microservices without the benefits.' },
-    { q: 'What is a bounded context?', a: 'An explicit boundary within which a domain model and its terms have a single, consistent meaning.' },
-    { q: 'What does Conway\'s Law state?', a: 'That a system\'s architecture tends to mirror the communication structure of the organization that builds it.' },
+    { q: 'Split services by bounded context or by technical layer?', a: 'By bounded context, the boundary within which a model and its terms have a single meaning: each service stays cohesive and changes on its own. Splitting by technical layer forces almost every feature to change several services together.' },
+    { q: 'What happens if the architecture calls for five services but a single team owns them all?', a: 'By Conway\'s Law, the system tends to mirror the team. Since changing all five together is cheap, the boundaries wear away and they become a distributed monolith.' },
     { q: 'Why start with a modular monolith?', a: 'It lets you discover domain boundaries at a low cost of change. Once they are stable, modules can be extracted as services.' },
   ]}
 />

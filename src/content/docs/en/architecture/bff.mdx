@@ -31,7 +31,9 @@ flowchart LR
     BW --> S3["Recommendations"]
 ```
 
-The BFF usually belongs to the **same team** as the front end it serves.
+Each channel talks only to its own BFF. The mobile BFF calls just orders and catalog to keep responses small; the web BFF also fetches recommendations, because the larger screen has room for them.
+
+The BFF usually belongs to the **same team** as the front end it serves, so the screen and the BFF change together without waiting on another team.
 
 ## Responsibilities
 
@@ -56,7 +58,7 @@ Since each BFF serves one channel, a failure or spike in the web BFF does not ta
     'Failures and versions stay isolated per channel.',
   ]}
   cons={[
-    'Logic duplicated across BFFs, without discipline.',
+    'Logic gets duplicated across BFFs unless teams are disciplined.',
     'More services to deploy and run.',
     'Risk of business rules leaking into BFFs.',
   ]}
@@ -76,7 +78,7 @@ Since each BFF serves one channel, a failure or spike in the web BFF does not ta
 />
 
 <Pitfall title="A BFF that becomes a domain service">
-Computing prices, validating stock or applying discount rules inside the BFF leads web and mobile to diverging rules. The BFF composes and formats; business decisions stay in domain services.
+Computing prices, validating stock or applying discount rules inside the BFF makes web and mobile drift into different rules. The BFF composes and formats; business decisions stay in domain services.
 </Pitfall>
 
 ## Practice questions
@@ -84,9 +86,9 @@ Computing prices, validating stock or applying discount rules inside the BFF lea
 <Flashcards
   cards={[
     { q: 'What is the difference between an API Gateway and a BFF?', a: 'The gateway is generic and handles cross-cutting concerns for all clients. The BFF is specific to one front end and composes and adapts data for that experience.' },
-    { q: 'Who should own the BFF?', a: 'Preferably the team of the front end it serves, so both evolve together.' },
+    { q: 'Why does the BFF usually belong to the team of the front end it serves?', a: 'Because the screen and the BFF change together. With a single owner, a change ships without waiting on another team or renegotiating the contract with other channels.' },
     { q: 'How does a BFF handle a secondary service failing?', a: 'With timeouts and partial responses: it returns the screen without the failed section instead of failing the whole request.' },
-    { q: 'What logic should not live in the BFF?', a: 'Business rules, such as pricing and domain validations, which must be the same for every channel.' },
+    { q: 'What is a BFF, and what stays out of it?', a: 'A back-end layer dedicated to one front end, composing calls and shaping data for its screens. Business rules, such as pricing, stay in domain services.' },
   ]}
 />
 

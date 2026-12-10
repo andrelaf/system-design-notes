@@ -30,11 +30,11 @@ sequenceDiagram
     A-->>C: 201 Created (~360 ms)
 ```
 
-Total latency is the **sum** of serial calls, and availability is the **product**. Every synchronous dependency on the critical path needs a timeout, and many need [resilience patterns](../../reliability/resilience-patterns/).
+Total latency is the **sum** of serial calls: 40 ms + 300 ms from the dependencies, plus ~20 ms in the service itself, add up to ~360 ms. Availability is the **product**: if orders, inventory and payments are each at 99.9%, the whole flow gets 99.9% × 99.9% × 99.9% ≈ 99.7%. Every synchronous dependency on the critical path needs a timeout, and many need [resilience patterns](../../reliability/resilience-patterns/).
 
 ## REST
 
-An architectural style described by Roy Fielding in 2000. Instead of calling functions, the client manipulates **resources** identified by URLs, using HTTP verbs.
+An architectural style described by Roy Fielding in 2000. Instead of calling functions, the client manipulates **resources** identified by URLs, using HTTP verbs. In the table, **safe** means the verb does not change server state; **idempotent** means repeating it has the same effect as running it once.
 
 | Verb | Use | Safe | Idempotent |
 |---|---|---|---|
@@ -79,19 +79,19 @@ query {
 
 - Solves **over-fetching** (getting too many fields) and **under-fetching** (needing several calls).
 - A typed, introspectable schema, great for tooling.
-- Costs: HTTP caching is less natural (everything is a POST to one endpoint), risk of expensive nested queries (depth and complexity limits) and the **N+1** problem in resolvers (solved with batching, such as DataLoader).
+- Costs: HTTP caching is less natural (usually everything is a POST to one endpoint, so a CDN cannot tell queries apart), risk of expensive nested queries (depth and complexity limits) and the **N+1** problem in resolvers (solved with batching, such as DataLoader).
 
 ## WebSocket
 
 A long-lived TCP connection, started over HTTP, where client and server send messages at any time. Ideal for chat, real-time collaboration, quotes and games.
 
-Challenges: stateful connections complicate load balancing and deploys (connections must be drained), and scaling requires distributing messages across instances (internal pub/sub). When only the server sends, **Server-Sent Events** is simpler.
+Challenges: stateful connections complicate load balancing and deploys (connections must be drained), and scaling requires distributing messages across instances (internal pub/sub). When only the server sends, **Server-Sent Events** (SSE, a stream of server events over a regular HTTP response that stays open) is simpler.
 
 ## Webhooks
 
 The provider makes an HTTP call to a client URL when an event happens ("payment approved"). It avoids polling, but requires:
 
-- A **signature** (HMAC) so the receiver can verify the origin.
+- A **signature** (HMAC: a hash of the body computed with a secret only the provider and the receiver know) so the receiver can verify origin and integrity.
 - **Retries** with backoff by the provider, and **idempotency** at the receiver, since the same event may arrive more than once.
 - Answering fast (`2xx`) and processing asynchronously.
 
@@ -130,7 +130,7 @@ The provider makes an HTTP call to a client URL when an event happens ("payment 
 />
 
 <Pitfall title="Retrying POST without idempotency">
-The client sends `POST /payments`, the response is lost to a timeout and it retries. Without an idempotency key, the customer is charged twice.
+The client sends `POST /payments`, the response is lost to a timeout and it retries. Without an idempotency key, the server creates two payments and the customer is charged twice. Send an `Idempotency-Key` generated once per purchase attempt, and have the server return the stored response when the key repeats.
 </Pitfall>
 
 ## Practice questions
@@ -140,7 +140,7 @@ The client sends `POST /payments`, the response is lost to a timeout and it retr
     { q: 'What is the difference between PUT and PATCH?', a: 'PUT replaces the whole resource and is idempotent. PATCH changes part of it and is not necessarily idempotent (e.g. incrementing a counter).' },
     { q: 'Why is gRPC more efficient than REST with JSON?', a: 'Compact binary serialization, a contract that avoids generic parsing, and HTTP/2 multiplexing calls on a single connection.' },
     { q: 'What is the N+1 problem in GraphQL?', a: 'A resolver that, for a list of N items, makes one database query per item. It is solved by batching lookups (DataLoader).' },
-    { q: 'How do you receive webhooks safely and reliably?', a: 'Verify the HMAC signature, answer fast with 2xx, process asynchronously and handle duplicate deliveries with idempotency.' },
+    { q: 'What happens if a webhook receiver spends 30 s processing before it responds?', a: 'The provider times out, treats it as a failure and resends, so the same event is processed again. Answer 2xx fast, process asynchronously and deduplicate by event ID.' },
   ]}
 />
 

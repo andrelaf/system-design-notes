@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 With autoscaling and containers, instances come and go every minute, and addresses hardcoded in configuration stop working. **Service discovery** keeps an up-to-date **registry** of each service's healthy instances and lets clients find them by name, either by querying the registry themselves (**client-side discovery**) or through a load balancer that queries on their behalf (**server-side discovery**).
 </TLDR>
 
+## The problem
+
+The orders service calls payments at `10.0.3.17:8080`, hardcoded in its config. During a sale, autoscaling adds 6 payment instances and a deploy replaces the old ones: every IP changes. Orders keeps calling an address that no longer exists, and the new instances get no traffic at all.
+
 ## How it works
 
 ```mermaid
@@ -25,14 +29,14 @@ flowchart LR
 ```
 
 1. **Registration**: the instance announces itself on startup (self-registration), or the platform registers it (the orchestrator knows the pods).
-2. **Health**: heartbeats, leases or health checks remove dead instances.
+2. **Health**: the instance sends periodic signals (heartbeats) or renews a time-limited lease; if it stops, it leaves the registry. Health checks run by the platform also remove dead instances.
 3. **Lookup**: the client or a proxy resolves the service name to the list of healthy addresses.
 
 ## Variations
 
 | Model | How | Examples | Pros | Cons |
 |---|---|---|---|---|
-| **Client-side** | A library queries the registry and balances | Eureka + Ribbon, gRPC with xDS | No extra hop; smart balancing | Logic in every language |
+| **Client-side** | A library queries the registry and balances | Eureka + Spring Cloud LoadBalancer, gRPC with xDS (Envoy's configuration API) | No extra hop; smart balancing | Logic in every language |
 | **Server-side** | The client calls a balancer that queries the registry | AWS ALB + target groups, Kubernetes Service | Simple client | One more hop and component |
 | **DNS** | The name resolves to instance IPs | Consul DNS, CoreDNS, Route 53 | Universal, any client understands it | DNS caching delays changes |
 | **Mesh** | A sidecar receives endpoints from the control plane | Istio, Linkerd | Transparent to the application | Mesh complexity |
@@ -43,7 +47,7 @@ In Kubernetes, a `Service` combines registration (endpoints kept up to date by t
 
 If the registry goes down, no service can find the others. So:
 
-- Run it replicated, usually on top of a consensus algorithm (etcd, Consul, ZooKeeper).
+- Run it replicated. Many registries use consensus (Raft in etcd and Consul, ZAB in ZooKeeper) so replicas agree; others, like Eureka, favor availability and accept slightly stale lists.
 - Clients should **cache the last known list** and keep working if the registry becomes unavailable.
 - During network partitions, prefer showing possibly dead instances over emptying the list: the client handles failures with timeouts and retries.
 

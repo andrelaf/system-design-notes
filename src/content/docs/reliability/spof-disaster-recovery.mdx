@@ -9,8 +9,12 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Um **ponto único de falha (SPOF)** é qualquer componente cuja falha sozinha interrompe o sistema. Elimina-se com redundância, mas redundância custa e nunca é total. **Disaster recovery** é o plano para quando a redundância não basta: perder uma região, um banco corrompido, um erro humano em massa. Ele é medido por dois números: quanto dado se pode perder (**RPO**) e quanto tempo se pode ficar fora (**RTO**).
+Um **ponto único de falha (SPOF)** é qualquer componente cuja falha sozinha interrompe o sistema. Você o elimina com redundância, mas redundância custa e nunca é total. **Disaster recovery** é o plano para quando a redundância não basta: perder uma região, um banco corrompido, um erro humano em massa. Ele é medido por dois números: quanto dado se pode perder (**RPO**) e quanto tempo se pode ficar fora (**RTO**).
 </TLDR>
+
+## O problema
+
+Uma loja online roda numa única região de nuvem, com um banco primário e uma réplica. Às 2h, um script de manutenção apaga a tabela de pedidos, e a réplica aplica o mesmo DELETE em milissegundos. O último backup é das 22h da véspera, e ninguém sabe quanto tempo leva para restaurar 800 GB. Ninguém tinha decidido antes quantos pedidos a empresa aceita perder, nem quanto tempo ela aceita ficar fora do ar.
 
 ## Encontrando SPOFs
 
@@ -57,7 +61,7 @@ flowchart LR
 | **Backup e restore** | Backups em outra região; infraestrutura criada na hora | horas / horas a dias | Baixo |
 | **Pilot light** | Dados replicados; infraestrutura mínima desligada, pronta para subir | minutos / dezenas de minutos | Médio-baixo |
 | **Warm standby** | Cópia reduzida rodando, escalada no desastre | segundos a minutos / minutos | Médio-alto |
-| **Ativo-ativo multi-região** | Todas as regiões atendem; perde-se uma, as outras absorvem | ~zero / ~zero | Alto |
+| **Ativo-ativo multi-região** | Todas as regiões atendem; perde-se uma, as outras absorvem | ~zero (segundos, se a replicação entre regiões for assíncrona) / ~zero | Alto |
 
 Escolha por fluxo, não pelo sistema inteiro: o pagamento pode merecer warm standby, enquanto relatórios podem ficar com backup e restore.
 
@@ -98,7 +102,7 @@ Escolha por fluxo, não pelo sistema inteiro: o pagamento pode merecer warm stan
 />
 
 <Pitfall title="O failover que nunca foi exercitado">
-A região secundária tem uma versão antiga, as cotas de nuvem não comportam a carga e o DNS tem TTL de 24 horas. Tudo isso só se descobre durante o desastre se o failover nunca foi exercitado.
+A região secundária tem uma versão antiga, as cotas de nuvem não comportam a carga e o DNS tem TTL de 24 horas. Por isso, durante um dia os resolvedores seguem mandando clientes para a região morta. Tudo isso só se descobre durante o desastre se o failover nunca foi exercitado. Exercite-o em game days ao menos uma vez por trimestre e mantenha TTL de poucos minutos nos registros que mudam no failover.
 </Pitfall>
 
 ## Perguntas para treinar
@@ -107,7 +111,7 @@ A região secundária tem uma versão antiga, as cotas de nuvem não comportam a
   cards={[
     { q: 'Qual a diferença entre RPO e RTO?', a: 'RPO é quanto dado se aceita perder, medido em tempo antes do desastre. RTO é quanto tempo se aceita ficar fora do ar depois dele.' },
     { q: 'Por que uma réplica não substitui um backup?', a: 'Porque ela replica tudo, inclusive um DELETE acidental, corrupção de dados ou criptografia por ransomware. Backups preservam pontos no tempo.' },
-    { q: 'O que diferencia pilot light de warm standby?', a: 'No pilot light, só os dados estão replicados e a infraestrutura está desligada. No warm standby, uma versão reduzida do sistema já está rodando e só precisa escalar.' },
+    { q: 'O RPO combinado é 15 min, mas o backup roda a cada hora e não há replicação. O que acontece num desastre?', a: 'Pode-se perder até 1 hora de dados, quatro vezes o combinado. Para cumprir o RPO, backup ou replicação precisam rodar pelo menos a cada 15 min.' },
     { q: 'Cite um SPOF que não é infraestrutura.', a: 'Uma pessoa que é a única a saber operar um sistema, um certificado com renovação manual, ou uma conta de nuvem com cartão expirado.' },
   ]}
 />

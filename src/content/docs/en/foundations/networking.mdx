@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 Every call between services crosses a protocol stack, and each layer adds guarantees and costs. For System Design, what matters is **how many round trips** a connection needs (TCP, TLS), **what each protocol guarantees** (ordering, delivery, encryption) and **where time goes**: physical distance, handshakes and queues.
 </TLDR>
 
+## The problem
+
+An app in São Paulo calls an API hosted in Virginia. The server handles the request in 5 ms, yet the user waits over 350 ms for the first response. Almost all of that time is network: physical distance and the round trips needed to open the connection. Understanding the layers shows where to cut.
+
 ## The layers
 
 | OSI layer | Role | Examples | Where you meet it |
@@ -54,7 +58,7 @@ sequenceDiagram
     S-->>C: Response
 ```
 
-A new connection with TCP and TLS 1.3 spends about **2 RTTs** before the first response (with TLS 1.2, about 3). Between São Paulo and Virginia, the RTT is 110 to 130 ms: the handshakes alone cost over 200 ms.
+On a new connection, TCP and TLS 1.3 spend **2 RTTs** (round-trip time, how long a packet takes to go and come back) on handshakes before the request leaves; the first response arrives at the end of the 3rd RTT, as the diagram shows. With TLS 1.2, it takes 3 RTTs of handshakes and the response comes in the 4th. Between São Paulo and Virginia, the RTT is 110 to 130 ms: the handshakes alone cost over 200 ms, and the first response takes over 330 ms.
 
 <Formula
   name="Physical latency floor"
@@ -85,7 +89,7 @@ TLS provides **confidentiality** (encryption), **integrity** (tamper detection) 
 
 ## DNS
 
-Turns names into addresses. A fresh lookup may go through the local resolver, root servers, the TLD and authoritative servers. The **TTL** controls caching:
+Turns names into addresses. A fresh lookup may go through the local resolver, the root servers, the TLD servers (top-level domain, such as `.com` or `.br`) and the authoritative servers (which hold the domain's records). The **TTL** controls caching:
 
 - High TTL: fewer lookups and more resilience to DNS failures, but changes take long to propagate.
 - Low TTL: fast target switching (failover), more lookups and more dependence on DNS.
@@ -116,17 +120,17 @@ Turns names into addresses. A fresh lookup may go through the local resolver, ro
 />
 
 <Pitfall title="Ephemeral port exhaustion">
-Services opening and closing thousands of outbound connections per second can exhaust available local ports (connections in TIME_WAIT). The symptom is intermittent connection failures under load. The fix is reusing connections with pools.
+Each outbound connection uses a temporary (ephemeral) local port; Linux offers about 28,000 per destination. On close, the port stays in TIME_WAIT for 60 s to absorb late packets. A service that opens and closes more than ~470 connections per second to the same destination runs out of ports. The symptom is intermittent connection failures under load. The fix is reusing connections with pools.
 </Pitfall>
 
 ## Practice questions
 
 <Flashcards
   cards={[
-    { q: 'How many RTTs does a new HTTPS connection with TLS 1.3 take before the first response?', a: 'About 2: one for the TCP handshake and one for TLS 1.3, with the request sent along with the handshake\'s completion.' },
+    { q: 'How many RTTs does a new HTTPS connection with TLS 1.3 take before the first response?', a: 'Three: one for the TCP handshake, one for TLS 1.3 and one for the request and response. The first two are the fixed cost of opening the connection, which keep-alive and pools avoid.' },
     { q: 'What is TCP head-of-line blocking?', a: 'One lost packet prevents delivery of the following packets until it is retransmitted, even if they belong to other requests on the same connection.' },
     { q: 'Why does HTTP/3 use QUIC over UDP?', a: 'To get independent streams (no head-of-line blocking between them), a faster handshake and connection migration when the client\'s IP changes.' },
-    { q: 'What is the effect of a high DNS TTL?', a: 'Fewer lookups and more tolerance to DNS failures, but address changes take longer to reach clients, delaying failovers.' },
+    { q: 'High or low DNS TTL before moving a service to a new IP?', a: 'Low: cut the TTL (to 60 s, say) at least one old TTL ahead of the switch, so clients follow the new address quickly. Afterwards, raise it again for fewer lookups and more tolerance to DNS failures.' },
   ]}
 />
 

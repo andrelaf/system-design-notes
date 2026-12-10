@@ -14,7 +14,7 @@ A **service mesh** takes network concerns between services (encryption, identity
 
 ## The problem
 
-With 80 services in 4 languages, each team implements retries, timeouts, mTLS and metrics its own way. Each library has its own bugs and versions. Changing the company's retry policy means changing and redeploying dozens of services.
+With 80 services in 4 languages, each team implements retries, timeouts, mTLS (mutual TLS, where both client and server present certificates) and metrics its own way. Each library has its own bugs and versions. Changing the company's retry policy means changing and redeploying dozens of services.
 
 ## Architecture
 
@@ -35,7 +35,9 @@ flowchart TB
 ```
 
 - **Data plane**: proxies (usually Envoy) through which all service-to-service traffic flows.
-- **Control plane**: turns declarative policies into proxy configuration and issues identity certificates.
+- **Control plane**: turns declarative policies into proxy configuration, tells proxies where each service lives and issues identity certificates.
+
+When Service A calls B, network rules in the pod divert the call to the local proxy without the application noticing. That proxy applies timeouts and retries, encrypts with mTLS and delivers to Pod B's proxy. B's proxy checks A's certificate and hands the call to Service B.
 
 ## Models
 
@@ -49,9 +51,9 @@ flowchart TB
 
 - **Automatic mTLS** and per-service identity: zero trust between services, without managing certificates by hand.
 - **Authorization**: "only the orders service may call payments".
-- **Resilience**: timeouts, budgeted retries, circuit breaking and outlier detection.
+- **Resilience**: timeouts, budgeted retries (a cap on extra calls, such as 10% of traffic), circuit breaking and outlier detection (taking out of rotation an instance that fails far more than its peers).
 - **Traffic management**: percentage canaries, header routing, traffic mirroring (shadow), fault injection for testing.
-- **Uniform telemetry**: RED metrics and trace spans for every call, in any language.
+- **Uniform telemetry**: RED metrics (request rate, errors and duration) and trace spans for every call, in any language.
 
 <Tradeoffs
   pros={[
@@ -88,7 +90,7 @@ If the application tries 3 times and the proxy also tries 3 times, one failure p
   cards={[
     { q: 'What is the difference between the data plane and the control plane?', a: 'The data plane is the proxies carrying traffic. The control plane configures those proxies and manages identities and policies, off the request path.' },
     { q: 'What is the main security benefit of a mesh?', a: 'Automatic mTLS with per-service identity, enabling encryption and authorization between services without application code.' },
-    { q: 'What does the sidecar model cost?', a: 'One proxy per instance consumes CPU and memory and adds latency to every call, and upgrading the proxy requires restarting pods.' },
+    { q: 'What happens when a 500-pod cluster adopts sidecars?', a: 'It gains 500 extra proxies, each using its own CPU and memory, and every call picks up two extra hops. Upgrading the proxy means restarting all 500 pods.' },
     { q: 'Does a service mesh replace the API Gateway?', a: 'No. The gateway handles inbound traffic from external clients (north-south); the mesh handles traffic between internal services (east-west).' },
   ]}
 />

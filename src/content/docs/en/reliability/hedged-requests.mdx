@@ -9,10 +9,14 @@ sidebar:
 import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-When a request depends on dozens of parallel calls, the **slowest one** sets the response time, and each server's tail becomes the user's everyday experience. **Hedged requests** send a second copy of a call if the first passes the 95th percentile, and use whichever answers first. With about 5% extra load, p99 can drop dramatically.
+When a request depends on dozens of parallel calls, the **slowest one** sets the response time, and each server's tail becomes the user's everyday experience. **Hedged requests** send a second copy of a call if the first has not answered by the 95th percentile (the time 95% of calls stay under), and use whichever answers first. With about 5% extra load, p99 can drop dramatically.
 </TLDR>
 
-## The amplification problem
+## The problem
+
+A product search queries 70 index partitions in parallel and only answers once all of them have answered. Each partition usually answers in 10 ms, but 1% of calls take 200 ms because of a GC pause (the runtime reclaiming memory) or a momentary queue. That slow slice is the **tail** of the latency distribution, and p99 (the time 99% of calls stay under) marks where it begins. With one call, it is rare; with 70, it is routine.
+
+## Amplification
 
 <Formula
   name="Chance of at least one slow call"
@@ -23,7 +27,7 @@ When a request depends on dozens of parallel calls, the **slowest one** sets the
   ]}
 />
 
-With p = 1% and n = 100, the chance is 1 − 0.99¹⁰⁰ ≈ **63%**: most requests feel some server's tail. The causes are unavoidable: GC pauses, compactions, noisy neighbors, momentary queues.
+With p = 1% and n = 70, the chance is 1 − 0.99⁷⁰ ≈ **50%**: half of all searches feel some partition's tail. The causes are hard to eliminate: GC pauses, disk compactions, noisy neighbors (other workloads on the same machine), momentary queues.
 
 ## Techniques
 
@@ -60,7 +64,7 @@ sequenceDiagram
   pros={[
     'Greatly reduces p99 and p99.9 with little extra load.',
     'Does not require eliminating every cause of slowness, only routing around it.',
-    'Simple to implement in the client or the mesh.',
+    'Simple to implement in the client or the service mesh.',
   ]}
   cons={[
     'Additional load on servers.',
@@ -91,7 +95,7 @@ When a service slows down from overload, every call passes p95 and the client do
     { q: 'Why does the tail matter more with high fan-out?', a: 'The request waits for the slowest call. With many calls, the chance that at least one hits the tail approaches 100%.' },
     { q: 'When should a hedge fire the duplicate request?', a: 'After a delay close to p95 without a response, which limits copies to about 5% of calls.' },
     { q: 'What is the difference between hedged and tied requests?', a: 'With hedging, the copy goes out after a delay. With tied requests, both go out together and the server that starts first cancels the other.' },
-    { q: 'Why hedge only reads?', a: 'The same operation may run twice, which is safe only if it is idempotent.' },
+    { q: 'What happens if a client hedges a POST that creates a payment, without an idempotency key?', a: 'Both replicas may run it and charge the customer twice. Hedging is safe only for idempotent operations, usually reads.' },
   ]}
 />
 

@@ -14,7 +14,7 @@ Um **service mesh** tira da aplicação as preocupações de rede entre serviço
 
 ## O problema
 
-Com 80 serviços em 4 linguagens, cada time implementa à sua maneira retries, timeouts, mTLS e métricas. Cada biblioteca tem bugs e versões próprias. Mudar a política de retry da empresa exige alterar e reimplantar dezenas de serviços.
+Com 80 serviços em 4 linguagens, cada time implementa à sua maneira retries, timeouts, mTLS (TLS mútuo, em que cliente e servidor apresentam certificados) e métricas. Cada biblioteca tem bugs e versões próprias. Mudar a política de retry da empresa exige alterar e reimplantar dezenas de serviços.
 
 ## Arquitetura
 
@@ -35,7 +35,9 @@ flowchart TB
 ```
 
 - **Plano de dados**: proxies (normalmente Envoy) por onde passa todo o tráfego entre serviços.
-- **Plano de controle**: transforma políticas declarativas em configuração para os proxies e emite certificados de identidade.
+- **Plano de controle**: transforma políticas declarativas em configuração para os proxies, informa onde está cada serviço e emite certificados de identidade.
+
+Quando o Serviço A chama o B, regras de rede do pod desviam a chamada para o proxy local, sem que a aplicação perceba. Esse proxy aplica timeout e retry, criptografa com mTLS e entrega ao proxy do Pod B. O proxy de B confere o certificado de A e repassa a chamada ao Serviço B.
 
 ## Modelos
 
@@ -49,9 +51,9 @@ flowchart TB
 
 - **mTLS automático** e identidade por serviço: zero trust entre serviços, sem gerenciar certificados à mão.
 - **Autorização**: "só o serviço de pedidos pode chamar pagamentos".
-- **Resiliência**: timeouts, retries com orçamento, circuit breaking e detecção de outliers.
+- **Resiliência**: timeouts, retries com orçamento (um teto de chamadas extras, como 10% do tráfego), circuit breaking e detecção de outliers (tirar de rotação a instância que erra muito mais que as outras).
 - **Gestão de tráfego**: canary por porcentagem, roteamento por cabeçalho, espelhamento de tráfego (shadow), injeção de falhas para testes.
-- **Telemetria uniforme**: métricas RED e spans de trace para toda chamada, em qualquer linguagem.
+- **Telemetria uniforme**: métricas RED (taxa de requisições, erros e duração) e spans de trace para toda chamada, em qualquer linguagem.
 
 <Tradeoffs
   pros={[
@@ -88,7 +90,7 @@ Se a aplicação tenta 3 vezes e o proxy também tenta 3 vezes, uma falha gera 9
   cards={[
     { q: 'Qual a diferença entre plano de dados e plano de controle?', a: 'O plano de dados são os proxies que carregam o tráfego. O plano de controle configura esses proxies e gerencia identidades e políticas, fora do caminho das requisições.' },
     { q: 'Qual o principal benefício de segurança de uma malha?', a: 'mTLS automático com identidade por serviço, permitindo criptografia e autorização entre serviços sem código na aplicação.' },
-    { q: 'Qual o custo do modelo sidecar?', a: 'Um proxy por instância consome CPU e memória e adiciona latência em cada chamada, além de exigir reinício dos pods para atualizar o proxy.' },
+    { q: 'O que acontece quando um cluster de 500 pods adota sidecars?', a: 'Surgem 500 proxies a mais, cada um com sua CPU e memória, e cada chamada ganha dois saltos extras. Atualizar o proxy exige reiniciar os 500 pods.' },
     { q: 'Service mesh substitui o API Gateway?', a: 'Não. O gateway gerencia tráfego de entrada vindo de clientes externos (norte-sul); a malha gerencia tráfego entre serviços internos (leste-oeste).' },
   ]}
 />

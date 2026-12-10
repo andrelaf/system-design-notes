@@ -35,7 +35,9 @@ flowchart LR
 3. **Implemente no sistema novo** e roteie só aquela fatia para ele, de preferência de forma gradual (canary).
 4. **Repita** até o legado ficar vazio, e então desligue-o.
 
-Para dados, as opções comuns são: o sistema novo lê o banco legado por um tempo via ACL; ou os dados são sincronizados por **change data capture**, até a posse passar de vez para o sistema novo.
+No diagrama, o sistema novo já atende `/pedidos`, mas ainda precisa de dados que só o legado tem (clientes, estoque). Ele os busca pela ACL, que traduz o formato do legado para o modelo novo.
+
+Para dados, as opções comuns são: o sistema novo lê o banco legado por um tempo via ACL; ou os dados são sincronizados por **change data capture** (CDC: ler o log de alterações do banco legado e aplicar cada mudança no banco novo), até a posse passar de vez para o sistema novo.
 
 ## Anti-Corruption Layer
 
@@ -80,9 +82,9 @@ As fatias fáceis migram rápido; as difíceis ficam para depois, e o legado sob
 
 <Flashcards
   cards={[
-    { q: 'Qual o papel da fachada no Strangler Fig?', a: 'Interceptar todas as chamadas e decidir, funcionalidade por funcionalidade, se vão para o legado ou para o sistema novo.' },
+    { q: 'O que acontece se o novo serviço de /pedidos começar a falhar logo depois da virada?', a: 'A fachada volta a rotear /pedidos para o legado, que continua no ar. A reversão é rápida desde que os dados gravados pelo sistema novo também cheguem ao legado.' },
     { q: 'Para que serve uma Anti-Corruption Layer?', a: 'Traduzir modelos, protocolos e regras entre dois sistemas, impedindo que conceitos do legado contaminem o modelo do sistema novo.' },
-    { q: 'Como escolher a primeira fatia a migrar?', a: 'Uma funcionalidade com fronteira clara, poucas dependências de dados e valor de negócio visível.' },
+    { q: 'Strangler Fig ou reescrita completa?', a: 'A reescrita completa só entrega valor no fim e concentra o risco numa virada única. O Strangler Fig migra fatia por fatia atrás de uma fachada; reescrever de uma vez só compensa em sistemas pequenos.' },
     { q: 'Qual a parte mais difícil de um Strangler Fig?', a: 'Os dados: manter legado e novo consistentes enquanto convivem, até transferir a posse de cada dado.' },
   ]}
 />

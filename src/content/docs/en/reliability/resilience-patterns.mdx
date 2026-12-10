@@ -9,8 +9,12 @@ sidebar:
 import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-Resilience is the ability to **keep delivering value while something fails** and to return to normal on its own. In distributed systems, the danger is not a dependency going down, it is a dependency getting **slow** and dragging everyone with it. The basic patterns are: bound the wait (**timeout**), retry with judgment (**retry with backoff**), stop insisting (**circuit breaker**), have a plan B (**fallback**) and refuse work before sinking (**load shedding**).
+Resilience is the ability to **keep delivering value while something fails** and to return to normal on its own. In distributed systems, the danger is less a dependency going down than a dependency getting **slow** and dragging everyone with it. The basic patterns are: bound the wait (**timeout**), retry with judgment (**retry with backoff**), stop insisting (**circuit breaker**), have a plan B (**fallback**) and refuse work before sinking (**load shedding**).
 </TLDR>
+
+## The problem
+
+Checkout calls the fraud service on every order. On a sale day, the fraud service starts answering in 15 s instead of its usual 80 ms. With no timeout, each order holds a checkout thread for 15 s, and impatient customers click "Pay" again. Within minutes checkout stops answering, even though no server went down. Each pattern in this note breaks one link in that chain.
 
 ## Measuring availability
 
@@ -32,13 +36,13 @@ Resilience is the ability to **keep delivering value while something fails** and
 
 There are two levers: fail less (MTBF) or recover faster (MTTR). In practice, **cutting MTTR is usually cheaper**: fast detection, automatic rollback, tested failover.
 
-Serial dependencies multiply: a service calling five 99.9% dependencies in sequence has at most 0.999⁵ ≈ **99.5%**.
+Required dependencies multiply: a service that needs five 99.9% dependencies, all mandatory, has at most 0.999⁵ ≈ **99.5%**, whether it calls them in sequence or in parallel.
 
 ## Timeouts
 
 Every network call needs a limit. Without one, a stuck dependency holds threads and connections forever and, by [Little's Law](../../performance/littles-law/), concurrency explodes.
 
-- Set the timeout from the dependency's **real p99**, plus headroom, not a 30 s default.
+- Set the timeout from the dependency's **real p99** (the time 99% of responses stay under), plus headroom, not a 30 s default.
 - Use a **time budget** (deadline propagation): if the client waits 800 ms total, the third call cannot have a 2 s timeout.
 
 ## Retries with backoff and jitter
@@ -57,7 +61,7 @@ flowchart TB
 - **Exponential backoff**: each wait doubles.
 - **Jitter**: a random wait within the interval, so thousands of clients do not retry at the same instant.
 - **Attempt limits** and a **retry budget** (e.g. retries are at most 10% of requests).
-- **Only retry what is safe**: idempotent operations, or ones with an idempotency key.
+- **Only retry what is safe**: idempotent operations (repeating them does not change the result, like reading a balance) or ones with an idempotency key (an `orderId` the server uses to recognize and ignore the repeat).
 - **Retry in one layer only**: if client, gateway and service each try 3 times, one failure becomes 27 calls.
 
 ## Circuit breaker
@@ -96,7 +100,7 @@ Agree with product on **which features are essential** and which can switch off.
 
 ## Lease: ownership with a deadline
 
-When only one node may do something at a time (be leader, process a partition), use a **lease**: ownership that expires by itself unless renewed. If the owner hangs or gets isolated, the lease runs out and another takes over, without anyone having to detect the failure. Combine it with fencing tokens so an old owner that wakes up late can no longer write.
+When only one node may do something at a time (be leader, process a partition), use a **lease**: ownership that expires by itself unless renewed. If the owner hangs or gets isolated, the lease runs out and another takes over, without anyone having to detect the failure. Combine it with **fencing tokens**: a number that grows with each new lease and that storage checks, rejecting writes with an older number. That way, an old owner that wakes up late can no longer write.
 
 <Tradeoffs
   pros={[
@@ -132,7 +136,7 @@ A dependency degrades, every client retries at the same time, load triples and i
 <Flashcards
   cards={[
     { q: 'Why is a slow dependency worse than a dead one?', a: 'A fast failure frees resources immediately, while slowness holds threads and connections, draining pools and spreading the failure to callers.' },
-    { q: 'What is jitter for in backoff?', a: 'To spread many clients\' retries over time, so they do not all hit the dependency at once.' },
+    { q: 'Rate limiting or load shedding: what is the difference?', a: 'Rate limiting enforces a quota per client or key, even when the server has room to spare. Load shedding rejects work from anyone once the server itself crosses its queue or latency limit.' },
     { q: 'What are the three states of a circuit breaker?', a: 'Closed (lets everything through and measures), open (fails immediately) and half-open (lets test calls through to decide whether to close).' },
     { q: 'What is the maximum availability of a flow with 4 serial dependencies at 99.95% each?', a: '0.9995⁴ ≈ 99.8%.' },
   ]}

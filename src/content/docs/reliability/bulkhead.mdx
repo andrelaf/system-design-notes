@@ -32,20 +32,20 @@ flowchart TB
     P3 --> S3["Serviço de avaliações (lento)"]
 ```
 
-Quando as avaliações travam, só as 30 threads delas se esgotam. Novas chamadas para avaliações falham rápido (e podem usar fallback), enquanto busca e frete seguem normais.
+Quando as avaliações travam, só as 30 threads delas se esgotam. Novas chamadas para avaliações são recusadas na hora, sem esperar, e a página pode usar um **fallback** (uma resposta alternativa, como esconder as avaliações). Busca e frete seguem normais.
 
 ## Níveis de isolamento
 
 | Nível | O que se separa | Exemplo |
 |---|---|---|
-| **Dentro do processo** | Pools de threads, semáforos, pools de conexão | Um semáforo de 30 permissões por dependência |
+| **Dentro do processo** | Pools de threads, semáforos, pools de conexão | Um semáforo (contador que limita chamadas simultâneas) de 30 permissões por dependência |
 | **Entre processos** | Instâncias ou deployments dedicados | Pods separados para a API pública e para jobs em lote |
 | **Por cliente ou tenant** | Recursos dedicados para grupos de clientes | Clientes enterprise num cluster próprio |
 | **Por infraestrutura** | Clusters, contas de nuvem, regiões | Banco separado para o fluxo de pagamento |
 
 ## Bulkheads e sharding de clientes
 
-Se os clientes são distribuídos em 8 compartimentos, um cliente abusivo derruba 1/8 da base, não toda ela. O **shuffle sharding** vai além: cada cliente recebe uma combinação aleatória de, por exemplo, 2 de 8 nós. Dois clientes raramente compartilham exatamente o mesmo par.
+Se os clientes são distribuídos em 10 compartimentos, um cliente abusivo derruba 1/10 da base, não toda ela. O **shuffle sharding** vai além: cada cliente recebe uma combinação aleatória de, por exemplo, 3 de 10 nós. Dois clientes raramente compartilham exatamente o mesmo trio.
 
 <Formula
   name="Combinações possíveis no shuffle sharding"
@@ -56,11 +56,11 @@ Se os clientes são distribuídos em 8 compartimentos, um cliente abusivo derrub
   ]}
 />
 
-Com n = 8 e k = 2 há 28 combinações. Um cliente problemático que derrube seus 2 nós afeta completamente apenas quem tem exatamente o mesmo par: cerca de 1/28 dos clientes. Os demais perdem no máximo um de seus nós e continuam atendidos pelo outro.
+Com n = 10 e k = 3 há 120 combinações. Um cliente problemático que derrube seus 3 nós afeta completamente apenas quem tem exatamente o mesmo trio: cerca de 1/120 dos clientes. Quem compartilha um ou dois nós com ele perde parte da capacidade, mas segue atendido pelos nós restantes.
 
 ## Dimensionando compartimentos
 
-Use a [Lei de Little](../../performance/littles-law/) para cada compartimento: vazão esperada × latência normal, mais folga. Compartimentos pequenos demais rejeitam tráfego legítimo em picos; grandes demais voltam a compartilhar risco.
+Use a [Lei de Little](../../performance/littles-law/) para cada compartimento: threads necessárias ≈ vazão esperada × latência normal, mais folga. Se as avaliações recebem 100 req/s e respondem em 200 ms, precisam de ~20 threads; o pool de 30 deixa 50% de folga. Compartimentos pequenos demais rejeitam tráfego legítimo em picos; grandes demais voltam a compartilhar risco.
 
 <Tradeoffs
   pros={[
@@ -98,7 +98,7 @@ Pools separados no serviço não ajudam se todos usam o mesmo pool de conexões 
     { q: 'Qual problema o bulkhead resolve?', a: 'Evita que uma dependência lenta ou um cliente abusivo consuma recursos compartilhados (threads, conexões) e derrube funcionalidades que estavam saudáveis.' },
     { q: 'Como bulkhead e circuit breaker se complementam?', a: 'O bulkhead limita quanto recurso uma dependência pode prender; o circuit breaker para de chamá-la quando está falhando. Juntos, contêm e encurtam a falha.' },
     { q: 'O que é shuffle sharding?', a: 'Atribuir a cada cliente uma combinação aleatória de poucos nós entre muitos, para que dois clientes raramente compartilhem exatamente os mesmos recursos.' },
-    { q: 'Qual o custo do bulkhead?', a: 'Eficiência: capacidade ociosa de um compartimento não pode ser usada por outro, exigindo mais recursos no total.' },
+    { q: 'Com shuffle sharding de 3 entre 10 nós, um cliente abusivo derruba seus 3 nós. Quem fica sem atendimento?', a: 'Só quem tem exatamente o mesmo trio, cerca de 1/120 dos clientes. Quem divide um ou dois nós com ele perde parte da capacidade, mas segue atendido pelos demais.' },
   ]}
 />
 

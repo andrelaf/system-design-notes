@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 Resiliência é a capacidade de **continuar entregando valor enquanto algo falha** e de voltar ao normal sozinho. Em sistemas distribuídos, o perigo não é uma dependência cair, é ela ficar **lenta** e arrastar todo mundo junto. Os padrões básicos são: limitar a espera (**timeout**), tentar de novo com critério (**retry com backoff**), parar de insistir (**circuit breaker**), ter um plano B (**fallback**) e recusar trabalho antes de afundar (**load shedding**).
 </TLDR>
 
+## O problema
+
+O checkout chama o serviço antifraude a cada pedido. Num dia de promoção, o antifraude passa a responder em 15 s em vez dos 80 ms de costume. Sem timeout, cada pedido prende uma thread do checkout por 15 s, e os clientes, impacientes, clicam de novo em "Pagar". Em minutos o checkout para de responder, embora nenhum servidor tenha caído. Cada padrão desta nota corta um elo dessa corrente.
+
 ## Medindo disponibilidade
 
 <Formula
@@ -32,13 +36,13 @@ Resiliência é a capacidade de **continuar entregando valor enquanto algo falha
 
 Há duas alavancas: falhar menos (MTBF) ou recuperar mais rápido (MTTR). Na prática, **reduzir MTTR costuma ser mais barato**: detecção rápida, rollback automático, failover testado.
 
-Dependências em série multiplicam: um serviço que chama cinco dependências de 99,9% em sequência tem, no máximo, 0,999⁵ ≈ **99,5%**.
+Dependências obrigatórias multiplicam: um serviço que precisa de cinco dependências de 99,9%, todas obrigatórias, tem no máximo 0,999⁵ ≈ **99,5%**, chamando-as em sequência ou em paralelo.
 
 ## Timeouts
 
 Toda chamada de rede precisa de um limite. Sem ele, uma dependência travada segura threads e conexões indefinidamente e, pela [Lei de Little](../../performance/littles-law/), a concorrência explode.
 
-- Defina o timeout a partir do **p99 real** da dependência, com folga, não de um valor padrão de 30 s.
+- Defina o timeout a partir do **p99 real** da dependência (o tempo abaixo do qual ficam 99% das respostas), com folga, não de um valor padrão de 30 s.
 - Use **orçamento de tempo** (deadline propagation): se o cliente espera 800 ms no total, a terceira chamada não pode ter um timeout de 2 s.
 
 ## Retries com backoff e jitter
@@ -57,7 +61,7 @@ flowchart TB
 - **Backoff exponencial**: cada espera dobra.
 - **Jitter**: espera aleatória dentro do intervalo, para que milhares de clientes não tentem de novo no mesmo instante.
 - **Limite de tentativas** e **orçamento de retry** (ex.: retries são no máximo 10% das requisições).
-- **Só repita o que é seguro**: operações idempotentes, ou com chave de idempotência.
+- **Só repita o que é seguro**: operações idempotentes (repetir não muda o resultado, como ler um saldo) ou com chave de idempotência (um `pedidoId` que o servidor usa para reconhecer e ignorar a repetição).
 - **Retry em uma camada só**: se cliente, gateway e serviço fazem 3 tentativas cada, uma falha vira 27 chamadas.
 
 ## Circuit breaker
@@ -86,7 +90,7 @@ Quando a dependência não responde, o que é melhor do que um erro?
 - Funcionalidade reduzida: o checkout funciona, o cálculo de frete estimado some.
 - Enfileirar para depois: "seu pedido foi recebido e será confirmado por e-mail".
 
-Defina com o produto **quais funcionalidades são essenciais** e quais podem desligar. Isso precisa existir antes do incidente.
+Defina com o time de produto **quais funcionalidades são essenciais** e quais podem desligar. Isso precisa existir antes do incidente.
 
 ## Controle de carga
 
@@ -96,7 +100,7 @@ Defina com o produto **quais funcionalidades são essenciais** e quais podem des
 
 ## Lease: posse com prazo
 
-Quando só um nó pode fazer algo de cada vez (ser líder, processar uma partição), use uma **lease**: uma posse que expira sozinha se não for renovada. Se o dono travar ou ficar isolado, a lease vence e outro assume, sem depender de alguém detectar a falha. Combine com fencing tokens para que um dono antigo, que acordou atrasado, não consiga mais escrever.
+Quando só um nó pode fazer algo de cada vez (ser líder, processar uma partição), use uma **lease**: uma posse que expira sozinha se não for renovada. Se o dono travar ou ficar isolado, a lease vence e outro assume, sem depender de alguém detectar a falha. Combine com **fencing tokens**: um número que cresce a cada nova lease e que o armazenamento confere, recusando escritas com número antigo. Assim, um dono antigo que acordou atrasado não consegue mais escrever.
 
 <Tradeoffs
   pros={[
@@ -132,7 +136,7 @@ Uma dependência degrada, todos os clientes tentam de novo ao mesmo tempo, a car
 <Flashcards
   cards={[
     { q: 'Por que uma dependência lenta é pior que uma fora do ar?', a: 'Porque a falha rápida libera recursos imediatamente, enquanto a lentidão segura threads e conexões, esgotando pools e propagando a falha para quem chama.' },
-    { q: 'Para que serve o jitter no backoff?', a: 'Para espalhar no tempo as novas tentativas de muitos clientes, evitando que todos atinjam a dependência ao mesmo tempo.' },
+    { q: 'Rate limiting ou load shedding: qual a diferença?', a: 'Rate limiting impõe uma cota por cliente ou chave, mesmo com o servidor folgado. Load shedding recusa trabalho de qualquer cliente quando o próprio servidor passa do limite de fila ou latência.' },
     { q: 'Quais são os três estados de um circuit breaker?', a: 'Fechado (passa tudo e mede), aberto (falha imediatamente) e semiaberto (deixa passar chamadas de teste para decidir se fecha).' },
     { q: 'Qual a disponibilidade máxima de um fluxo com 4 dependências em série de 99,95% cada?', a: '0,9995⁴ ≈ 99,8%.' },
   ]}

@@ -9,10 +9,14 @@ sidebar:
 import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Quando uma requisição depende de dezenas de chamadas em paralelo, a **mais lenta** define o tempo de resposta, e a cauda de cada servidor vira a experiência comum do usuário. **Hedged requests** enviam uma segunda cópia da chamada se a primeira passar do percentil 95, e usam a que responder primeiro. Com cerca de 5% de carga extra, o p99 pode cair drasticamente.
+Quando uma requisição depende de dezenas de chamadas em paralelo, a **mais lenta** define o tempo de resposta, e a cauda de cada servidor vira a experiência comum do usuário. **Hedged requests** enviam uma segunda cópia da chamada se a primeira não responder até o percentil 95 (o tempo que 95% das chamadas não ultrapassam), e usam a que responder primeiro. Com cerca de 5% de carga extra, o p99 pode cair drasticamente.
 </TLDR>
 
-## O problema da amplificação
+## O problema
+
+Uma busca de produtos consulta 70 partições do índice em paralelo e só responde quando todas respondem. Cada partição costuma responder em 10 ms, mas 1% das chamadas leva 200 ms por uma pausa de GC (a coleta de lixo da memória) ou uma fila momentânea. Essa fatia lenta é a **cauda** da distribuição de latência, e o p99 (o tempo abaixo do qual ficam 99% das chamadas) marca onde ela começa. Com uma chamada, ela é rara; com 70, vira rotina.
+
+## A amplificação
 
 <Formula
   name="Chance de pelo menos uma chamada lenta"
@@ -23,7 +27,7 @@ Quando uma requisição depende de dezenas de chamadas em paralelo, a **mais len
   ]}
 />
 
-Com p = 1% e n = 100, a chance é 1 − 0,99¹⁰⁰ ≈ **63%**: a maioria das requisições sente a cauda de algum servidor. As causas são inevitáveis: pausas de GC, compactações, vizinhos barulhentos, filas momentâneas.
+Com p = 1% e n = 70, a chance é 1 − 0,99⁷⁰ ≈ **50%**: metade das buscas sente a cauda de alguma partição. As causas são difíceis de eliminar: pausas de GC, compactações de disco, vizinhos barulhentos (outras cargas na mesma máquina), filas momentâneas.
 
 ## Técnicas
 
@@ -60,7 +64,7 @@ sequenceDiagram
   pros={[
     'Reduz muito o p99 e o p99,9 com pouca carga extra.',
     'Não exige eliminar todas as causas de lentidão, só contorná-las.',
-    'Simples de implementar no cliente ou na malha.',
+    'Simples de implementar no cliente ou na malha de serviços (service mesh).',
   ]}
   cons={[
     'Carga adicional nos servidores.',
@@ -91,7 +95,7 @@ Quando um serviço fica lento por sobrecarga, todas as chamadas passam do p95 e 
     { q: 'Por que a cauda importa mais com fan-out alto?', a: 'Porque a requisição espera a chamada mais lenta. Com muitas chamadas, a chance de pelo menos uma cair na cauda se aproxima de 100%.' },
     { q: 'Quando disparar o pedido duplicado num hedge?', a: 'Depois de um tempo próximo ao p95 sem resposta, o que limita as cópias a cerca de 5% das chamadas.' },
     { q: 'Qual a diferença entre hedged e tied requests?', a: 'No hedge, a cópia sai após um atraso. No tied, as duas saem juntas e o servidor que começar primeiro cancela a outra.' },
-    { q: 'Por que hedging só para leituras?', a: 'Porque a mesma operação pode ser executada duas vezes, o que só é seguro se for idempotente.' },
+    { q: 'O que acontece se um cliente fizer hedge de um POST que cria um pagamento, sem chave de idempotência?', a: 'As duas réplicas podem executar a operação e cobrar o cliente duas vezes. Hedge só é seguro em operações idempotentes, normalmente leituras.' },
   ]}
 />
 

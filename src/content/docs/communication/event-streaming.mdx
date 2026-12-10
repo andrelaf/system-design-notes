@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 Uma plataforma de streaming como o Kafka não é uma fila que apaga mensagens ao serem lidas: é um **log persistente, particionado e replicado**. Consumidores guardam a própria posição (offset) e podem reler o passado. Isso permite muitos consumidores independentes, reprocessamento e altíssima vazão, ao custo de pensar em partições, chaves e ordem.
 </TLDR>
 
+## O problema
+
+O serviço de pedidos publica `PedidoPago` numa fila. O faturamento consome a mensagem e ela some. Meses depois, o time de analytics quer o histórico de pedidos pagos e o antifraude quer reprocessar a última semana com um modelo novo, mas a fila não guardou nada. Um log persistente resolve isso, porque cada leitor anda no seu ritmo e pode voltar no tempo.
+
 ## Fila versus log
 
 | | Fila tradicional | Log (Kafka, Redpanda, Pulsar) |
@@ -42,12 +46,13 @@ flowchart LR
     P2 --> GB
 ```
 
+- **Broker**: cada servidor do cluster Kafka. Guarda partições e atende produtores e consumidores.
 - **Tópico**: categoria de eventos (`pedidos`).
 - **Partição**: um log ordenado e imutável. O tópico é dividido em partições para paralelismo. **Ordem só existe dentro de uma partição.**
 - **Chave**: define a partição (`hash(chave) % partições`). Mesma chave, mesma partição, ordem garantida para aquela entidade.
 - **Offset**: posição de uma mensagem na partição.
 - **Consumer group**: conjunto de consumidores que dividem as partições. Cada partição é lida por **um** consumidor do grupo. Grupos diferentes leem o mesmo tópico de forma independente.
-- **Réplicas**: cada partição tem um líder e seguidores em outros brokers. `acks=all` com `min.insync.replicas=2` evita perder dados confirmados se um broker cair.
+- **Réplicas**: cada partição tem um líder e seguidores em outros brokers. Com fator de replicação 3, use `acks=all` no produtor: a escrita só é confirmada quando todas as réplicas em dia a gravaram. Com `min.insync.replicas=2`, o broker recusa a escrita se menos de 2 réplicas estiverem em dia. Juntos, evitam perder dados confirmados se um broker cair.
 
 ## Dimensionando partições
 
@@ -58,6 +63,7 @@ O paralelismo máximo de um consumer group é o número de partições: com 12 p
   expr="partições ≥ máx(vazão ÷ vazão_por_produtor, vazão ÷ vazão_por_consumidor)"
   terms={[
     { sym: 'vazão', desc: 'mensagens ou MB por segundo esperados no tópico' },
+    { sym: 'vazão_por_produtor', desc: 'o que um produtor consegue escrever em uma partição, medido em teste' },
     { sym: 'vazão_por_consumidor', desc: 'o que um consumidor processa, medido em teste' },
   ]}
 />
@@ -109,11 +115,11 @@ Se o tópico recebe 6 mil mensagens/s e cada consumidor processa 400/s, são nec
 />
 
 <Pitfall title="Partição quente por chave popular">
-Se 30% dos eventos têm a mesma chave (um grande vendedor, um tenant gigante), uma partição recebe 30% da carga e o consumidor dela vira gargalo, enquanto os outros esperam. Revise a distribuição de chaves antes de escolher a estratégia.
+Se 30% dos eventos têm a mesma chave (um grande vendedor, um tenant gigante), uma partição recebe 30% da carga e o consumidor dela vira gargalo, enquanto os outros esperam. Meça a distribuição de chaves antes de escolher. Para a chave gigante, use uma chave composta (vendedor + pedidoId) ou um sufixo aleatório, se a ordem por vendedor não for necessária.
 </Pitfall>
 
 <Pitfall title="Processamento lento causa rebalanceamento">
-Se um consumidor demora mais que o limite de intervalo entre polls, o grupo considera que ele morreu e redistribui as partições. As mensagens em processamento são entregues a outro, gerando duplicatas e mais lentidão. Ajuste o tamanho do lote e o intervalo máximo, ou processe de forma assíncrona.
+Se um consumidor passa mais tempo que `max.poll.interval.ms` (padrão de 5 minutos) entre duas buscas de mensagens (polls), o grupo considera que ele morreu e redistribui as partições. As mensagens em processamento são entregues a outro, gerando duplicatas e mais lentidão. Ajuste o tamanho do lote e o intervalo máximo, ou processe de forma assíncrona.
 </Pitfall>
 
 ## Perguntas para treinar
@@ -123,7 +129,7 @@ Se um consumidor demora mais que o limite de intervalo entre polls, o grupo cons
     { q: 'Por que o Kafka só garante ordem dentro de uma partição?', a: 'Porque cada partição é um log independente, escrito e lido em paralelo com as outras. Ordem global exigiria uma única partição, eliminando o paralelismo.' },
     { q: 'Com 8 partições e 10 consumidores no mesmo grupo, quantos trabalham?', a: 'Oito. Cada partição é atribuída a um único consumidor do grupo, e os dois restantes ficam ociosos como reserva.' },
     { q: 'O que é um tópico compactado?', a: 'Um tópico em que o Kafka mantém apenas o último valor por chave, funcionando como um snapshot do estado atual de cada entidade.' },
-    { q: 'Quando commitar o offset para ter "pelo menos uma vez"?', a: 'Depois de processar a mensagem com sucesso. Se falhar antes do commit, a mensagem é relida e reprocessada.' },
+    { q: 'Fila tradicional ou log como o Kafka: qual usar para eventos que três sistemas precisam ler e reprocessar?', a: 'O log. Cada sistema vira um consumer group com o próprio offset e pode voltar no tempo; numa fila, a mensagem some depois de consumida e reprocessar é difícil.' },
   ]}
 />
 

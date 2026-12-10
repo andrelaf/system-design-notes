@@ -14,7 +14,7 @@ A **cell** is a complete, independent copy of the system (services, queues, data
 
 ## The problem
 
-Even with replicas, multiple zones and bulkheads, many severe incidents come from something everyone shares: a bad config pushed to the whole fleet, a saturated central database, a buggy deploy, a "poison pill" message that kills every consumer that reads it. If everything is one logical system, the blast radius is always 100%.
+Even with replicas, multiple zones and bulkheads, many severe incidents come from something everyone shares: a bad config pushed to the whole fleet, a saturated central database, a buggy deploy, a "poison pill" message that kills every consumer that reads it. If everything is one logical system, the **blast radius** (the share of customers a failure reaches) is always 100%.
 
 ## Anatomy
 
@@ -61,16 +61,16 @@ In practice, the explicit map with a local cache in the router is most common, b
 - **Small cells**: smaller blast radius and easy load tests, but more fixed cost and more operations.
 - **Large cells**: more efficient, but each failure hits more people.
 
-Set a tested **maximum size** (e.g. 2 thousand tenants or 15 thousand req/s). When close to it, create a new cell instead of growing the existing one. Scaling becomes a repetitive, well-known operation.
+Set a tested **maximum size** (e.g. 2,000 tenants or 15,000 req/s). When close to it, create a new cell instead of growing the existing one. Scaling becomes a repetitive, well-known operation.
 
 ## Deploys and changes
 
-Cells allow deploying in waves: first a canary cell with internal customers, then 10% of cells, then the rest. A bug stays contained in the first wave.
+Cells allow deploying in waves: first a canary cell (the first to get the new version, acting as an early warning) with internal customers, then 10% of cells, then the rest. A bug stays contained in the first wave.
 
 ## Recovery
 
 - **Cell failover**: each cell has a replica in another zone or region, or a standby cell takes over its customers.
-- **Customer migration**: copy data, keep it in sync (CDC), flip the router map, shut down the source. It must be automated and rehearsed, because it is also the rebalancing tool.
+- **Customer migration**: copy data, keep it in sync with CDC (change data capture: streaming the source database's changes), flip the router map, shut down the source. It must be automated and rehearsed, because it is also the rebalancing tool.
 
 <Tradeoffs
   pros={[

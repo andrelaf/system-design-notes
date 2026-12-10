@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 A streaming platform like Kafka is not a queue that deletes messages once read: it is a **persistent, partitioned, replicated log**. Consumers keep their own position (offset) and can reread the past. That enables many independent consumers, reprocessing and very high throughput, at the cost of thinking about partitions, keys and ordering.
 </TLDR>
 
+## The problem
+
+The orders service publishes `OrderPaid` to a queue. Billing consumes it and the message is gone. Months later, analytics wants the history of paid orders and the fraud team wants to reprocess last week with a new model, but the queue kept nothing. A persistent log fixes this, because each reader moves at its own pace and can go back in time.
+
 ## Queue versus log
 
 | | Traditional queue | Log (Kafka, Redpanda, Pulsar) |
@@ -42,12 +46,13 @@ flowchart LR
     P2 --> GB
 ```
 
+- **Broker**: each server in the Kafka cluster. It stores partitions and serves producers and consumers.
 - **Topic**: a category of events (`orders`).
 - **Partition**: an ordered, immutable log. The topic is split into partitions for parallelism. **Order only exists within a partition.**
 - **Key**: picks the partition (`hash(key) % partitions`). Same key, same partition, guaranteed order for that entity.
 - **Offset**: a message's position in the partition.
 - **Consumer group**: a set of consumers sharing the partitions. Each partition is read by **one** consumer in the group. Different groups read the same topic independently.
-- **Replicas**: each partition has a leader and followers on other brokers. `acks=all` with `min.insync.replicas=2` avoids losing acknowledged data if a broker dies.
+- **Replicas**: each partition has a leader and followers on other brokers. With a replication factor of 3, set `acks=all` on the producer: a write is acknowledged only once every in-sync replica has it. With `min.insync.replicas=2`, the broker rejects writes if fewer than 2 replicas are in sync. Together, they avoid losing acknowledged data if a broker dies.
 
 ## Sizing partitions
 
@@ -58,6 +63,7 @@ A consumer group's maximum parallelism is the number of partitions: with 12 part
   expr="partitions ≥ max(throughput ÷ per_producer, throughput ÷ per_consumer)"
   terms={[
     { sym: 'throughput', desc: 'expected messages or MB per second on the topic' },
+    { sym: 'per_producer', desc: 'what one producer can write to a partition, measured in a test' },
     { sym: 'per_consumer', desc: 'what one consumer processes, measured in a test' },
   ]}
 />
@@ -109,11 +115,11 @@ If the topic receives 6 thousand messages/s and each consumer handles 400/s, you
 />
 
 <Pitfall title="A hot partition from a popular key">
-If 30% of events share the same key (a big seller, a giant tenant), one partition gets 30% of the load and its consumer becomes the bottleneck while the others wait. Review key distribution before choosing the strategy.
+If 30% of events share the same key (a big seller, a giant tenant), one partition gets 30% of the load and its consumer becomes the bottleneck while the others wait. Measure key distribution before choosing. For the giant key, use a composite key (seller + orderId) or a random suffix, if per-seller ordering is not required.
 </Pitfall>
 
 <Pitfall title="Slow processing triggers rebalancing">
-If a consumer takes longer than the maximum poll interval, the group assumes it died and reassigns its partitions. In-flight messages are delivered to another consumer, causing duplicates and more slowness. Tune batch size and the maximum interval, or process asynchronously.
+If a consumer goes longer than `max.poll.interval.ms` (5 minutes by default) between two fetches (polls), the group assumes it died and reassigns its partitions. In-flight messages are delivered to another consumer, causing duplicates and more slowness. Tune batch size and the maximum interval, or process asynchronously.
 </Pitfall>
 
 ## Practice questions
@@ -123,7 +129,7 @@ If a consumer takes longer than the maximum poll interval, the group assumes it 
     { q: 'Why does Kafka only guarantee order within a partition?', a: 'Each partition is an independent log, written and read in parallel with the others. Global order would require a single partition, eliminating parallelism.' },
     { q: 'With 8 partitions and 10 consumers in the same group, how many work?', a: 'Eight. Each partition is assigned to a single consumer in the group, and the other two sit idle as spares.' },
     { q: 'What is a compacted topic?', a: 'A topic where Kafka keeps only the latest value per key, acting as a snapshot of each entity\'s current state.' },
-    { q: 'When should you commit the offset for "at least once"?', a: 'After successfully processing the message. If it fails before the commit, the message is reread and reprocessed.' },
+    { q: 'Traditional queue or a log like Kafka: which fits events that three systems must read and reprocess?', a: 'The log. Each system becomes a consumer group with its own offset and can rewind; in a queue, a message is gone once consumed and reprocessing is hard.' },
   ]}
 />
 

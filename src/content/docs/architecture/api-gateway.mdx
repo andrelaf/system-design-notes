@@ -35,12 +35,12 @@ flowchart LR
 | Função | O que faz |
 |---|---|
 | **Roteamento** | `/v1/pedidos/*` vai para o serviço de pedidos |
-| **Autenticação** | Valida JWT, chaves de API, mTLS; repassa a identidade aos serviços |
-| **Autorização grossa** | Escopos e planos ("este parceiro pode acessar pagamentos?") |
+| **Autenticação** | Valida tokens JWT, chaves de API ou certificados de cliente (mTLS, TLS em que os dois lados se autenticam); repassa a identidade aos serviços |
+| **Autorização grossa** | Escopos e planos ("este parceiro pode acessar pagamentos?"). A autorização fina ("este cliente pode ver o pedido 123?") fica no serviço, que conhece o dado |
 | **Rate limiting e quotas** | Por chave, cliente, plano ou rota |
 | **Transformação** | Ajuste de cabeçalhos, tradução de protocolo (REST para gRPC) |
 | **Agregação simples** | Juntar respostas de alguns serviços numa só (com moderação) |
-| **Cache** | Respostas públicas e idempotentes |
+| **Cache** | Respostas públicas de leitura (GET), que não dependem de quem pede |
 | **Observabilidade** | Logs de acesso, métricas por rota, início do trace |
 | **Versionamento** | Convivência de `/v1` e `/v2`, depreciação com aviso |
 
@@ -50,7 +50,7 @@ flowchart LR
 |---|---|---|
 | Foco | Distribuir tráfego e saúde de instâncias | Gerenciar APIs como produto |
 | Entende | Conexões ou requisições HTTP | Identidade, planos, contratos, versões |
-| Normalmente | Fica atrás do gateway, por serviço | Fica na borda, na frente de vários serviços |
+| Onde fica | Na frente de qualquer grupo de instâncias, inclusive das do próprio gateway | Na borda, na frente de vários serviços |
 
 Muitos produtos fazem os dois, mas as responsabilidades continuam diferentes.
 
@@ -85,7 +85,7 @@ Estratégias de versionamento:
   ]}
   avoid={[
     'Colocar regras de negócio, orquestrações longas ou acesso a banco no gateway.',
-    'Usar o gateway de borda para tráfego entre serviços internos (é papel da malha ou de chamadas diretas).',
+    'Usar o gateway de borda para tráfego entre serviços internos (é papel da malha de serviços, o service mesh, ou de chamadas diretas).',
   ]}
 />
 
@@ -100,7 +100,7 @@ Toda requisição passa por ele. Rode várias instâncias em zonas diferentes, m
     { q: 'Que tipo de lógica não deve ficar no API Gateway?', a: 'Regras de negócio, orquestração de processos e acesso a dados. O gateway trata de preocupações transversais: identidade, limites, roteamento, observabilidade.' },
     { q: 'Qual a diferença entre API Gateway e load balancer?', a: 'O load balancer distribui tráfego entre instâncias saudáveis. O gateway gerencia APIs: autenticação, quotas, versões, transformação e roteamento entre serviços diferentes.' },
     { q: 'Por que versionar APIs pelo caminho?', a: 'É explícito para o cliente, fácil de rotear e de observar, e permite manter versões antigas em paralelo durante a migração.' },
-    { q: 'Qual o risco organizacional de um gateway centralizado?', a: 'Todos os times dependem de um único time ou configuração para publicar mudanças, criando fila e acoplamento.' },
+    { q: 'O que acontece quando toda nova rota precisa passar pelo time do gateway?', a: 'O gateway vira um gargalo organizacional: cada time espera na fila de outro para publicar mudanças. A saída é cada time cuidar da configuração das próprias rotas, com revisão automatizada.' },
   ]}
 />
 

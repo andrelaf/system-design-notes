@@ -14,7 +14,7 @@ Uma **célula** é uma cópia completa e independente do sistema (serviços, fil
 
 ## O problema
 
-Mesmo com réplicas, multi-zona e bulkheads, muitos incidentes graves vêm de algo que todos compartilham: uma configuração errada propagada para toda a frota, um banco central saturado, um deploy com bug, uma "poison pill" que derruba todo consumidor que a lê. Se tudo é um único sistema lógico, o raio de impacto é sempre 100%.
+Mesmo com réplicas, multi-zona e bulkheads, muitos incidentes graves vêm de algo que todos compartilham: uma configuração errada propagada para toda a frota, um banco central saturado, um deploy com bug, uma "poison pill" que derruba todo consumidor que a lê. Se tudo é um único sistema lógico, o **raio de impacto** (a fração de clientes atingida por uma falha) é sempre 100%.
 
 ## Anatomia
 
@@ -61,16 +61,16 @@ Na prática, o mapa explícito com cache local no roteador é o mais comum, porq
 - **Células pequenas**: raio de impacto menor e testes de carga fáceis, mas mais custo fixo e mais operação.
 - **Células grandes**: mais eficientes, porém cada falha atinge mais gente.
 
-Defina um **tamanho máximo** testado (ex.: 2 mil tenants ou 15 mil req/s). Ao chegar perto, cria-se uma nova célula em vez de crescer a existente. Isso transforma escala em uma operação repetitiva e conhecida.
+Defina um **tamanho máximo** testado (ex.: 2 mil tenants ou 15 mil req/s). Ao chegar perto, crie uma nova célula em vez de crescer a existente. Isso transforma escala em uma operação repetitiva e conhecida.
 
 ## Deploy e mudanças
 
-Células permitem implantar em ondas: primeiro uma célula canário com clientes internos, depois 10% das células, depois o resto. Um bug fica contido na primeira onda.
+Células permitem implantar em ondas: primeiro uma célula canário (a primeira a receber a versão nova, servindo de alarme) com clientes internos, depois 10% das células, depois o resto. Um bug fica contido na primeira onda.
 
 ## Recuperação
 
 - **Failover de célula**: cada célula tem réplica em outra zona ou região, ou uma célula de espera recebe os clientes.
-- **Migração de clientes**: copiar dados, manter sincronizado (CDC), virar o mapa no roteador, desligar a origem. Precisa ser automatizado e ensaiado, porque é também a ferramenta de rebalanceamento.
+- **Migração de clientes**: copiar dados, manter sincronizado com CDC (captura das mudanças do banco de origem em tempo real), virar o mapa no roteador, desligar a origem. Precisa ser automatizado e ensaiado, porque é também a ferramenta de rebalanceamento.
 
 <Tradeoffs
   pros={[

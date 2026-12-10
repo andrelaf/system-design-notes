@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 In asynchronous communication, the producer hands a message to an intermediary (broker) and **moves on**, without waiting for the consumer. That decouples availability, absorbs spikes and lets several systems react to the same fact. In exchange, new questions appear: can a message arrive twice? Out of order? Never? What do you do with the one that always fails?
 </TLDR>
 
+## The problem
+
+When an order is paid, the orders service calls billing, email and analytics in sequence. If email is down for 5 minutes, payments fail with it. On top of that, every new interested party means changing the orders code. With messaging, orders publishes `OrderPaid` once and each system consumes at its own pace.
+
 ## Message, command and event
 
 | | Command | Event |
@@ -49,10 +53,10 @@ flowchart LR
 | Guarantee | Behavior | How it happens |
 |---|---|---|
 | **At most once** | May lose; never duplicates | Acknowledge before processing |
-| **At least once** | Never loses; may duplicate | Acknowledge after processing; a crash mid-way means redelivery |
+| **At least once** | Does not lose, if the broker is durable and the producer retries; may duplicate | Acknowledge after processing; a crash mid-way means redelivery |
 | **Exactly once** | A single effect | In practice: at least once + idempotent consumer, or broker transactions in limited scopes |
 
-The healthy default is **at least once with idempotent consumers**: store processed message IDs, use upserts or conditional operations.
+The healthy default is **at least once with idempotent consumers**: store the IDs of processed messages, use upserts (insert or update, depending on whether the record exists) or conditional writes (`UPDATE ... WHERE version = 3`).
 
 ## Ordering
 
@@ -62,7 +66,7 @@ Even so, retries can reorder. Carrying a **version** or sequence number in the m
 
 ## Essential patterns
 
-- **Dead letter queue (DLQ)**: after N attempts, a message that always fails goes to a separate queue instead of blocking the others (the "poison pill"). Monitor the DLQ and have a reprocessing tool.
+- **Dead letter queue (DLQ)**: after N attempts, a message that always fails goes to a separate queue instead of cycling back forever, wasting processing and, in ordered queues, holding up the messages behind it (the "poison pill"). Monitor the DLQ and have a reprocessing tool.
 - **Delayed retry**: waiting queues with growing delays, instead of retrying immediately.
 - **Transactional outbox**: write the message in the same transaction as the business data and publish later (see [Saga and Outbox](../../distributed-patterns/saga/)).
 - **Asynchronous request-reply**: the command carries a `reply_to` and a `correlation_id`; the answer arrives on another queue.
@@ -77,7 +81,7 @@ Even so, retries can reorder. Carrying a **version** or sequence number in the m
 | **Amazon SQS / SNS** | Managed queue / managed topic | Zero operations, automatic scaling |
 | **Kafka** | Partitioned, persistent log | Replay, very high throughput, long retention ([streaming](../event-streaming/)) |
 | **NATS** | Lightweight pub/sub, with JetStream for persistence | Very low latency, simple to run |
-| **MQTT** | Lightweight pub/sub for devices | IoT, unreliable networks |
+| **MQTT** (protocol; brokers such as Mosquitto and EMQX) | Lightweight pub/sub for devices | IoT, unreliable networks |
 
 <Tradeoffs
   pros={[
@@ -106,7 +110,7 @@ Even so, retries can reorder. Carrying a **version** or sequence number in the m
 />
 
 <Pitfall title="An unbounded queue as an infinite buffer">
-A queue that grows without limit hides that consumers cannot keep up. By the time someone notices, there are hours of delay. Monitor the age of the oldest message and lag, and define what happens when they cross a threshold.
+A queue that grows without limit hides that consumers cannot keep up. By the time someone notices, there are hours of delay. Monitor the age of the oldest message and the lag (how many messages are still unconsumed), and define what happens when they cross a threshold.
 </Pitfall>
 
 ## Practice questions
@@ -114,7 +118,7 @@ A queue that grows without limit hides that consumers cannot keep up. By the tim
 <Flashcards
   cards={[
     { q: 'What is the difference between a command and an event?', a: 'A command asks a specific recipient to act ("do it"). An event reports a fact that already happened ("it happened") to whoever wants to listen, without knowing who that is.' },
-    { q: 'How do you get "exactly once" in practice?', a: 'With at-least-once delivery and idempotent consumers, which produce the same effect if the same message arrives again.' },
+    { q: 'What happens if the consumer records the payment and crashes before acknowledging the message?', a: 'With at-least-once delivery, the broker delivers the message again. Only an idempotent consumer (one that stores the message ID or uses a conditional write) avoids recording the payment twice.' },
     { q: 'What is a dead letter queue for?', a: 'Isolating messages that fail repeatedly so they do not block the rest, and enabling analysis and reprocessing.' },
     { q: 'How do you guarantee per-entity order?', a: 'Use the entity ID as the ordering or partition key, so its messages go through the same queue or partition and are consumed in sequence.' },
   ]}

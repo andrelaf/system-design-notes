@@ -14,7 +14,7 @@ The **Strangler Fig** replaces a legacy system piece by piece: a facade in front
 
 ## The problem
 
-Rewriting a large system in one go usually fails: it takes years, the business keeps changing meanwhile, and the final cutover concentrates all the risk on a single day. In the meantime, the legacy keeps getting fixes the new version has to copy.
+Rewriting a large system in one go usually fails: it takes years, the business keeps changing meanwhile, and the final cutover concentrates all the risk on a single day. Meanwhile, the legacy system keeps getting fixes that the new version has to copy.
 
 ## How it works
 
@@ -33,13 +33,15 @@ flowchart LR
 1. **Put a facade** (gateway, proxy, event router) in front of the legacy, without changing behavior.
 2. **Pick a slice**: a feature with a clear boundary and business value.
 3. **Build it in the new system** and route only that slice to it, ideally gradually (canary).
-4. **Repeat** until the legacy is empty, then switch it off.
+4. **Repeat** until the legacy system has nothing left, then switch it off.
 
-For data, the common options are: the new system reads the legacy database for a while through the ACL; or data is synchronized via **change data capture** until ownership moves to the new system for good.
+In the diagram, the new system already serves `/orders` but still needs data that only the legacy system holds (customers, stock). It fetches that data through the ACL, which translates the legacy format into the new model.
+
+For data, the common options are: the new system reads the legacy database for a while through the ACL; or data is synchronized via **change data capture** (CDC: reading the legacy database's change log and applying each change to the new database) until ownership moves to the new system for good.
 
 ## Anti-Corruption Layer
 
-The legacy has its own names, formats and implicit rules ("status 7 means cancelled, unless field X is set"). The ACL translates both ways:
+The legacy has its own names, formats and implicit rules ("status 7 means canceled, unless field X is set"). The ACL translates both ways:
 
 - **Models**: converts legacy entities into new-domain concepts.
 - **Protocols**: SOAP, batch files or database calls become clean APIs or events.
@@ -80,9 +82,9 @@ The easy slices migrate fast; the hard ones get postponed, and the legacy surviv
 
 <Flashcards
   cards={[
-    { q: 'What is the facade\'s role in a Strangler Fig?', a: 'Intercepting all calls and deciding, feature by feature, whether they go to the legacy or the new system.' },
+    { q: 'What happens if the new /orders service starts failing right after the cutover?', a: 'The facade routes /orders back to the legacy system, which is still running. The rollback is quick as long as data written by the new system also reaches the legacy one.' },
     { q: 'What is an Anti-Corruption Layer for?', a: 'Translating models, protocols and rules between two systems, keeping legacy concepts from polluting the new system\'s model.' },
-    { q: 'How do you choose the first slice to migrate?', a: 'A feature with a clear boundary, few data dependencies and visible business value.' },
+    { q: 'Strangler Fig or a full rewrite?', a: 'A full rewrite delivers value only at the end and puts all the risk on a single cutover. The Strangler Fig migrates slice by slice behind a facade; a one-shot rewrite only pays off for small systems.' },
     { q: 'What is the hardest part of a Strangler Fig?', a: 'Data: keeping legacy and new consistent while they coexist, until ownership of each piece of data moves over.' },
   ]}
 />

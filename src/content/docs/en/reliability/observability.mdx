@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 **Monitoring** answers questions you already knew to ask ("is CPU above 80%?"). **Observability** lets you answer new questions about the system without shipping new code ("why are only annual-plan customers on Android slow?"). It rests on **logs**, **metrics** and **traces**, and gains purpose through **SLOs**: reliability targets that say when a problem matters to users.
 </TLDR>
 
+## The problem
+
+At 9 p.m., support starts getting complaints that checkout is slow, yet the dashboard shows CPU at 40% and zero 5xx errors. Average checkout latency sits at 180 ms, which looks normal. With nothing else to go on, the team cannot tell which of the eight services in the flow is at fault, or whether every customer is affected. What is missing is not another chart but the ability to ask the data new questions.
+
 ## The three signals
 
 | Signal | What it is | Good for | Watch out |
@@ -28,7 +32,7 @@ flowchart LR
     T --> L["Shipping logs: timeout on the carrier API"]
 ```
 
-The typical investigation flow: the **metric** warns, the **trace** locates, the **log** explains. Tie all three together with the same `trace_id`.
+The typical investigation flow: the **metric** warns, the **trace** locates, the **log** explains. Tie all three together with the same `trace_id`: an identifier each service passes to the next along with the call (**context propagation**) and writes into its logs and spans (the timed segments of a trace).
 
 ## Frameworks for choosing what to measure
 
@@ -42,7 +46,7 @@ Use RED (or the Golden Signals) for each service and USE for the resources it co
 
 ## Latency: averages lie
 
-A 120 ms average can hide 2% of requests taking 4 s. Use **percentiles** (p50, p95, p99) computed from histograms. And remember: a page making 20 calls has a good chance of hitting the p99 of one of them.
+A 120 ms average can hide 2% of requests taking 4 s. Use **percentiles** (p50, p95, p99) computed from histograms. And remember: a page making 20 calls has about an 18% chance (1 − 0.99²⁰) of hitting the p99 of one of them; with 70 calls, the chance passes 50%.
 
 ## SLI, SLO and SLA
 
@@ -59,17 +63,17 @@ A 120 ms average can hide 2% of requests taking 4 s. Use **percentiles** (p50, p
   ]}
 />
 
-With a 99.9% SLO and 30 million requests a month, the budget is **30 thousand bad requests**. While budget remains, the team ships changes more boldly. When it runs out, reliability becomes the priority.
+With a 99.9% SLO and 30 million requests over 28 days, the budget is **30,000 bad requests**. While budget remains, the team ships changes more boldly. When it runs out, reliability becomes the priority.
 
 ## Alerts that matter
 
 - Alert on **symptoms** users feel (SLO at risk), not on possible causes (high CPU with no impact).
-- Use **burn rate**: how fast the budget is being consumed. Burning 2% of the monthly budget in 1 hour is urgent; 5% over 3 days is a ticket.
+- Use **burn rate**: how fast the budget is being consumed. A burn rate of 1 spends the budget exactly at the end of the window. If 3% of a 28-day budget disappears in 1 hour (burn rate ≈ 20), it runs out in ~33 h: wake someone up. If 20% disappears over 3 days (burn rate ≈ 1.9), it runs out in ~15 days: open a ticket.
 - Every alert that wakes someone up must be actionable and have a runbook.
 
 <Tradeoffs
   pros={[
-    'Incidents detected and explained faster (lower MTTD and MTTR).',
+    'Incidents detected and explained faster (lower MTTD, the time to detect, and lower MTTR, the time to recover).',
     'Objective trade-offs between speed and reliability with error budgets.',
     'Real understanding of production behavior.',
   ]}

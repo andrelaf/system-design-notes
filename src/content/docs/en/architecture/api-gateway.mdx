@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-An **API Gateway** is the single entry point between external clients and internal services. It concentrates cross-cutting concerns: **authentication, coarse authorization, rate limiting, routing, versioning, transformation and observability**. Services do not repeat them, and clients do not need to know the internal topology. The care point is not letting it accumulate business rules.
+An **API Gateway** is the single entry point between external clients and internal services. It concentrates cross-cutting concerns: **authentication, coarse authorization, rate limiting, routing, versioning, transformation and observability**. Services do not repeat them, and clients do not need to know the internal topology. The main risk is letting it accumulate business rules.
 </TLDR>
 
 ## The problem
@@ -35,12 +35,12 @@ flowchart LR
 | Function | What it does |
 |---|---|
 | **Routing** | `/v1/orders/*` goes to the orders service |
-| **Authentication** | Validates JWTs, API keys, mTLS; forwards identity to services |
-| **Coarse authorization** | Scopes and plans ("may this partner access payments?") |
+| **Authentication** | Validates JWTs, API keys or client certificates (mTLS, TLS where both sides authenticate); forwards identity to services |
+| **Coarse authorization** | Scopes and plans ("may this partner access payments?"). Fine-grained checks ("may this customer see order 123?") stay in the service that owns the data |
 | **Rate limiting and quotas** | Per key, client, plan or route |
 | **Transformation** | Header adjustments, protocol translation (REST to gRPC) |
 | **Simple aggregation** | Merging a few services' responses into one (in moderation) |
-| **Caching** | Public, idempotent responses |
+| **Caching** | Public read responses (GET) that do not depend on who is asking |
 | **Observability** | Access logs, per-route metrics, trace start |
 | **Versioning** | `/v1` and `/v2` side by side, deprecation with notice |
 
@@ -50,7 +50,7 @@ flowchart LR
 |---|---|---|
 | Focus | Spreading traffic and instance health | Managing APIs as a product |
 | Understands | Connections or HTTP requests | Identity, plans, contracts, versions |
-| Usually | Sits behind the gateway, per service | Sits at the edge, in front of many services |
+| Where it sits | In front of any group of instances, including the gateway's own | At the edge, in front of many services |
 
 Many products do both, but the responsibilities remain distinct.
 
@@ -100,7 +100,7 @@ Every request goes through it. Run several instances across zones, keep configur
     { q: 'What kind of logic should not live in the API Gateway?', a: 'Business rules, process orchestration and data access. The gateway handles cross-cutting concerns: identity, limits, routing, observability.' },
     { q: 'What is the difference between an API Gateway and a load balancer?', a: 'The load balancer spreads traffic across healthy instances. The gateway manages APIs: authentication, quotas, versions, transformation and routing across different services.' },
     { q: 'Why version APIs in the path?', a: 'It is explicit for clients, easy to route and observe, and lets old versions run in parallel during migration.' },
-    { q: 'What is the organizational risk of a centralized gateway?', a: 'Every team depends on one team or one config to ship changes, creating queues and coupling.' },
+    { q: 'What happens when every new route has to go through the gateway team?', a: 'The gateway becomes an organizational bottleneck: every team waits in another team\'s queue to ship. The fix is letting each team own the configuration of its own routes, with automated review.' },
   ]}
 />
 

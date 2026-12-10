@@ -9,8 +9,12 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Em ambientes com autoescala e contêineres, instâncias nascem e morrem a cada minuto, e endereços fixos em configuração não funcionam. **Service discovery** mantém um **registro** atualizado das instâncias saudáveis de cada serviço e permite que clientes as encontrem pelo nome, seja consultando o registro diretamente (**descoberta no cliente**), seja por um balanceador que consulta por eles (**descoberta no servidor**).
+Em ambientes com autoescala e contêineres, instâncias nascem e morrem o tempo todo, e endereços fixos em configuração não funcionam. **Service discovery** mantém um **registro** atualizado das instâncias saudáveis de cada serviço e permite que clientes as encontrem pelo nome, seja consultando o registro diretamente (**descoberta no cliente**), seja por um balanceador que consulta por eles (**descoberta no servidor**).
 </TLDR>
+
+## O problema
+
+O serviço de pedidos chama o de pagamentos em `10.0.3.17:8080`, endereço fixo na configuração. Numa noite de promoção, o autoescala sobe 6 instâncias novas de pagamentos e um deploy troca as antigas: todos os IPs mudam. Pedidos continua chamando um endereço que não existe mais, e as instâncias novas não recebem tráfego nenhum.
 
 ## Como funciona
 
@@ -25,14 +29,14 @@ flowchart LR
 ```
 
 1. **Registro**: a instância se anuncia ao subir (auto-registro), ou a plataforma a registra (o orquestrador conhece os pods).
-2. **Saúde**: heartbeats, leases ou health checks removem instâncias mortas.
+2. **Saúde**: a instância envia sinais periódicos (heartbeats) ou renova uma reserva com prazo de validade (lease); se parar, sai do registro. Health checks feitos pela plataforma também removem instâncias mortas.
 3. **Consulta**: o cliente ou um proxy resolve o nome do serviço para a lista de endereços saudáveis.
 
 ## Variações
 
 | Modelo | Como | Exemplos | Prós | Contras |
 |---|---|---|---|---|
-| **No cliente** | Biblioteca consulta o registro e balanceia | Eureka + Ribbon, gRPC com xDS | Sem salto extra; balanceamento inteligente | Lógica em cada linguagem |
+| **No cliente** | Biblioteca consulta o registro e balanceia | Eureka + Spring Cloud LoadBalancer, gRPC com xDS (API de configuração do Envoy) | Sem salto extra; balanceamento inteligente | Lógica em cada linguagem |
 | **No servidor** | Cliente chama um balanceador que consulta o registro | AWS ALB + target groups, Kubernetes Service | Cliente simples | Um salto e um componente a mais |
 | **DNS** | Nome resolve para os IPs das instâncias | Consul DNS, CoreDNS, Route 53 | Universal, qualquer cliente entende | Cache de DNS atrasa mudanças |
 | **Malha** | Sidecar recebe endpoints do plano de controle | Istio, Linkerd | Transparente para a aplicação | Complexidade da malha |
@@ -43,7 +47,7 @@ No Kubernetes, um `Service` combina registro (endpoints atualizados pelo orquest
 
 Se o registro cair, nenhum serviço encontra os outros. Por isso:
 
-- Rode-o replicado, normalmente sobre um algoritmo de consenso (etcd, Consul, ZooKeeper).
+- Rode-o replicado. Muitos registros usam consenso (Raft no etcd e no Consul, ZAB no ZooKeeper) para que as réplicas concordem; outros, como o Eureka, preferem disponibilidade e aceitam listas um pouco desatualizadas.
 - Clientes devem **manter a última lista conhecida em cache** e continuar funcionando se o registro ficar indisponível.
 - Em partições de rede, prefira mostrar instâncias possivelmente mortas a esvaziar a lista: o cliente lida com falhas por timeout e retry.
 

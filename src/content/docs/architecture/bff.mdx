@@ -31,7 +31,9 @@ flowchart LR
     BW --> S3["Recomendações"]
 ```
 
-Normalmente o BFF pertence ao **mesmo time** do front-end que ele serve.
+Cada canal fala só com o seu BFF. O BFF mobile chama apenas pedidos e catálogo, para manter a resposta pequena; o BFF web também busca recomendações, porque a tela maior tem espaço para elas.
+
+Normalmente o BFF pertence ao **mesmo time** do front-end que ele serve, para que tela e BFF mudem juntos sem esperar outro time.
 
 ## Responsabilidades
 
@@ -39,7 +41,7 @@ Normalmente o BFF pertence ao **mesmo time** do front-end que ele serve.
 - **Adaptação**: renomear, resumir e formatar campos para a tela (datas, moedas, textos de status).
 - **Segregação de canais**: regras de apresentação próprias de cada canal, como paginação menor no mobile ou campos extras para TV.
 - **Versionamento por cliente**: apps mobile antigos continuam em produção por meses; o BFF mobile mantém contratos antigos sem afetar a web.
-- **Microfrontends**: em arquiteturas com microfrontends, cada parte da interface pode ter seu BFF ou compartilhar um por domínio.
+- **Microfrontends** (interface dividida em partes que times diferentes implantam separadamente): cada parte pode ter seu BFF ou compartilhar um por domínio.
 
 ## Resiliência e raio de impacto
 
@@ -70,7 +72,7 @@ Como cada BFF serve um canal, uma falha ou um pico no BFF web não derruba o app
   ]}
   avoid={[
     'Um único front-end: um BFF só adiciona um salto.',
-    'Quando GraphQL já resolve a variação de formatos entre clientes.',
+    'Quando uma API GraphQL, em que cada cliente pede só os campos de que precisa, já resolve a variação de formatos.',
     'Como lugar para regras de domínio, que devem ficar nos serviços.',
   ]}
 />
@@ -84,9 +86,9 @@ Calcular preço, validar estoque ou aplicar regra de desconto dentro do BFF faz 
 <Flashcards
   cards={[
     { q: 'Qual a diferença entre API Gateway e BFF?', a: 'O gateway é genérico e trata preocupações transversais para todos os clientes. O BFF é específico de um front-end e compõe e adapta dados para aquela experiência.' },
-    { q: 'Quem deve ser dono do BFF?', a: 'Preferencialmente o time do front-end que ele serve, para que ambos evoluam juntos.' },
+    { q: 'Por que o BFF costuma pertencer ao time do front-end que ele serve?', a: 'Porque tela e BFF mudam juntos. Com um só dono, a mudança sai sem esperar outro time nem negociar o contrato com os demais canais.' },
     { q: 'Como um BFF lida com a falha de um serviço secundário?', a: 'Com timeouts e respostas parciais: devolve a tela sem a seção que falhou, em vez de falhar a requisição inteira.' },
-    { q: 'Que lógica não deve ficar no BFF?', a: 'Regras de negócio, como cálculo de preço e validações de domínio, que precisam ser iguais para todos os canais.' },
+    { q: 'O que é um BFF e o que fica fora dele?', a: 'Uma camada de back-end dedicada a um front-end, que compõe chamadas e formata os dados para as telas dele. Regras de negócio, como cálculo de preço, ficam nos serviços de domínio.' },
   ]}
 />
 

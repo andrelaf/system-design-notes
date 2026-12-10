@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 Toda chamada entre serviços atravessa uma pilha de protocolos, e cada camada adiciona garantias e custos. Para System Design, importa saber **quantas viagens de ida e volta** uma conexão exige (TCP, TLS), **o que cada protocolo garante** (ordem, entrega, criptografia) e **onde o tempo é gasto**: distância física, handshakes e filas.
 </TLDR>
 
+## O problema
+
+Um app em São Paulo chama uma API hospedada na Virgínia. O servidor processa a requisição em 5 ms, mas o usuário espera mais de 350 ms pela primeira resposta. Quase todo esse tempo é rede: distância física e as idas e voltas para abrir a conexão. Entender as camadas mostra onde cortar.
+
 ## As camadas
 
 | Camada OSI | Função | Exemplos | Onde aparece no dia a dia |
@@ -54,7 +58,7 @@ sequenceDiagram
     S-->>C: Resposta
 ```
 
-Uma conexão nova com TCP e TLS 1.3 gasta cerca de **2 RTTs** antes da primeira resposta (com TLS 1.2, cerca de 3). Entre São Paulo e Virgínia, o RTT é de 110 a 130 ms: só os handshakes custam mais de 200 ms.
+Numa conexão nova, TCP e TLS 1.3 gastam **2 RTTs** (round-trip time, o tempo de ida e volta de um pacote) só em handshakes antes de a requisição sair; a primeira resposta chega no fim do 3º RTT, como mostra o diagrama. Com TLS 1.2, são 3 RTTs de handshake e a resposta no 4º. Entre São Paulo e Virgínia, o RTT é de 110 a 130 ms: só os handshakes custam mais de 200 ms, e a primeira resposta leva mais de 330 ms.
 
 <Formula
   name="Limite físico de latência"
@@ -85,7 +89,7 @@ O TLS garante **confidencialidade** (criptografia), **integridade** (detecta adu
 
 ## DNS
 
-Traduz nomes em endereços. Uma consulta nova pode passar pelo resolvedor local, servidores raiz, do TLD e autoritativos. O **TTL** controla o cache:
+Traduz nomes em endereços. Uma consulta nova pode passar pelo resolvedor local, pelos servidores raiz, pelos do TLD (domínio de topo, como `.com` ou `.br`) e pelos autoritativos (que guardam os registros do domínio). O **TTL** controla o cache:
 
 - TTL alto: menos consultas e mais resiliência a falhas do DNS, mas mudanças demoram a propagar.
 - TTL baixo: troca rápida de destino (failover), mais consultas e mais dependência do DNS.
@@ -116,17 +120,17 @@ Traduz nomes em endereços. Uma consulta nova pode passar pelo resolvedor local,
 />
 
 <Pitfall title="Esgotamento de portas efêmeras">
-Serviços que abrem e fecham milhares de conexões de saída por segundo podem esgotar as portas locais disponíveis (conexões em TIME_WAIT). O sintoma são falhas intermitentes de conexão sob carga. A solução é reutilizar conexões com pools.
+Cada conexão de saída usa uma porta local temporária (efêmera); o Linux oferece cerca de 28 mil por destino. Ao fechar, a porta fica presa em TIME_WAIT por 60 s, para absorver pacotes atrasados. Um serviço que abre e fecha mais de ~470 conexões por segundo para o mesmo destino esgota as portas. O sintoma são falhas intermitentes de conexão sob carga. A solução é reutilizar conexões com pools.
 </Pitfall>
 
 ## Perguntas para treinar
 
 <Flashcards
   cards={[
-    { q: 'Quantos RTTs uma nova conexão HTTPS com TLS 1.3 gasta antes da primeira resposta?', a: 'Cerca de 2: um para o handshake TCP e um para o TLS 1.3, com a requisição seguindo junto da finalização do handshake.' },
+    { q: 'Quantos RTTs uma nova conexão HTTPS com TLS 1.3 gasta antes da primeira resposta?', a: 'Três: um para o handshake TCP, um para o TLS 1.3 e um para a requisição e a resposta. Os dois primeiros são o custo fixo de abrir a conexão, que keep-alive e pools evitam.' },
     { q: 'O que é head-of-line blocking no TCP?', a: 'Um pacote perdido impede a entrega dos pacotes seguintes até ser retransmitido, mesmo que eles pertençam a outras requisições na mesma conexão.' },
     { q: 'Por que o HTTP/3 usa QUIC sobre UDP?', a: 'Para ter streams independentes (sem head-of-line blocking entre eles), handshake mais rápido e migração de conexão quando o IP do cliente muda.' },
-    { q: 'Qual o efeito de um TTL de DNS alto?', a: 'Menos consultas e mais tolerância a falhas do DNS, mas mudanças de endereço demoram a chegar aos clientes, atrasando failovers.' },
+    { q: 'TTL de DNS alto ou baixo antes de migrar um serviço para outro IP?', a: 'Baixo: reduza o TTL (para 60 s, por exemplo) com antecedência de pelo menos um TTL antigo, para os clientes seguirem o novo endereço rápido. Depois da troca, volte a um TTL alto para ter menos consultas e mais tolerância a falhas do DNS.' },
   ]}
 />
 

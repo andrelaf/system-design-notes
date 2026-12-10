@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 A **single point of failure (SPOF)** is any component whose failure alone stops the system. You remove it with redundancy, but redundancy costs money and is never total. **Disaster recovery** is the plan for when redundancy is not enough: losing a region, a corrupted database, a mass human error. It is measured by two numbers: how much data you can lose (**RPO**) and how long you can be down (**RTO**).
 </TLDR>
 
+## The problem
+
+An online store runs in a single cloud region, with a primary database and one replica. At 2 a.m., a maintenance script deletes the orders table, and the replica applies the same DELETE within milliseconds. The last backup is from 10 p.m. the night before, and nobody knows how long restoring 800 GB takes. Nobody had decided beforehand how many orders the company can afford to lose, or how long it can stay down.
+
 ## Finding SPOFs
 
 Draw the path of a critical request, from DNS to disk, and ask of each piece: **if this vanished right now, what happens?**
@@ -57,7 +61,7 @@ flowchart LR
 | **Backup and restore** | Backups in another region; infrastructure built on demand | hours / hours to days | Low |
 | **Pilot light** | Data replicated; minimal infrastructure off, ready to start | minutes / tens of minutes | Medium-low |
 | **Warm standby** | A scaled-down copy running, scaled up on disaster | seconds to minutes / minutes | Medium-high |
-| **Multi-region active-active** | All regions serve; lose one, the others absorb it | ~zero / ~zero | High |
+| **Multi-region active-active** | All regions serve; lose one, the others absorb it | ~zero (seconds, if cross-region replication is asynchronous) / ~zero | High |
 
 Choose per flow, not for the whole system: payments may deserve a warm standby while reports can live with backup and restore.
 
@@ -98,7 +102,7 @@ Choose per flow, not for the whole system: payments may deserve a warm standby w
 />
 
 <Pitfall title="The failover nobody ever exercised">
-The secondary region runs an old version, cloud quotas cannot take the load and DNS has a 24-hour TTL. If failover was never exercised, all of this only surfaces during the disaster.
+The secondary region runs an old version, cloud quotas cannot take the load and DNS has a 24-hour TTL. So for a whole day, resolvers keep sending customers to the dead region. If failover was never exercised, all of this only surfaces during the disaster. Exercise it in game days at least once a quarter and keep a TTL of a few minutes on the records that change during failover.
 </Pitfall>
 
 ## Practice questions
@@ -107,7 +111,7 @@ The secondary region runs an old version, cloud quotas cannot take the load and 
   cards={[
     { q: 'What is the difference between RPO and RTO?', a: 'RPO is how much data you accept losing, measured in time before the disaster. RTO is how long you accept being down after it.' },
     { q: 'Why is a replica not a backup?', a: 'It replicates everything, including an accidental DELETE, data corruption or ransomware encryption. Backups preserve points in time.' },
-    { q: 'What separates pilot light from warm standby?', a: 'In pilot light, only data is replicated and infrastructure is off. In warm standby, a scaled-down version of the system is already running and only needs to scale up.' },
+    { q: 'The agreed RPO is 15 min, but backups run hourly and there is no replication. What happens in a disaster?', a: 'You can lose up to 1 hour of data, four times the agreed limit. To meet the RPO, backups or replication must run at least every 15 min.' },
     { q: 'Name a SPOF that is not infrastructure.', a: 'A person who is the only one able to run a system, a manually renewed certificate, or a cloud account with an expired card.' },
   ]}
 />

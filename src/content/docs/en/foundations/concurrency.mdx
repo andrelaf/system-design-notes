@@ -12,12 +12,16 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **Concurrency** is dealing with several tasks at once by interleaving them; **parallelism** is literally running them at the same time, on different cores. Concurrency is about structure, parallelism is about execution. The shared challenge is **shared state**: without coordination you get race conditions; with too much coordination you get deadlocks and contention.
 </TLDR>
 
+## The problem
+
+Two withdrawal requests hit an account holding $500 at the same time. Both threads read 500, subtract 100 and write 400: the bank paid out $200 but recorded only $100. Nothing failed, yet the balance is wrong. This note is about running many tasks at once without this kind of bug.
+
 ## Process, thread and coroutine
 
 | | Process | OS thread | Lightweight thread / coroutine |
 |---|---|---|---|
 | Memory | Isolated | Shared with the process | Shared |
-| Creation cost | High | Medium (~1 MB stack) | Low (KB) |
+| Creation cost | High | Medium (reserves 1 to 8 MB of stack) | Low (KB) |
 | Context switch | Expensive (kernel) | Medium (kernel) | Cheap (runtime) |
 | Failure | Isolated | May take down the process | May take down the process |
 | Examples | Gunicorn workers, PostgreSQL processes | Java threads, pthreads | Goroutines, Java virtual threads, async/await |
@@ -57,7 +61,7 @@ flowchart LR
 | **Race condition** | The result depends on execution order | Two threads run `balance = balance - 100` and one subtraction is lost |
 | **Deadlock** | Two tasks wait on each other forever | A holds X and waits for Y; B holds Y and waits for X |
 | **Starvation** | A task never gets the resource | Priorities that always favor other tasks |
-| **Livelock** | Tasks react to each other without progress | Two people stepping aside the same way in a hallway |
+| **Livelock** | Tasks react to each other without progress | Two workers detect a conflict on the same order, back off and retry after the same fixed delay, forever |
 | **Contention** | Many tasks fighting for the same lock | A global counter updated by every thread |
 
 ## Tools
@@ -70,11 +74,11 @@ flowchart LR
 - **Message passing**: instead of sharing memory, tasks communicate through channels (actor model, Go channels).
 - **Confinement**: each piece of data belongs to a single thread or partition (the Kafka and Redis model).
 
-To avoid deadlocks: acquire locks **always in the same order**, use timeouts on acquisition and prefer lock-free structures when possible.
+A deadlock only happens when four conditions hold together: **mutual exclusion** (a resource has one owner at a time), **hold and wait** (a holder of one lock asks for another), **no preemption** (nobody takes a lock away by force) and **circular wait**. Breaking any one is enough. In practice: acquire locks **always in the same order**, use timeouts on acquisition and prefer lock-free structures when possible.
 
 ## The same problems at distributed scale
 
-Race conditions also happen between services: two instances read the same record, decide and write. The equivalent tools are **optimistic version control**, **conditional updates**, **distributed locks with leases** and **partitioning** work by key so only one consumer handles each entity.
+Race conditions also happen between services: two instances read the same record, decide and write. The equivalent tools are **optimistic concurrency control** (write only if the version you read is still current), **conditional updates** (`UPDATE accounts SET balance = 400 WHERE id = 7 AND balance = 500`), **distributed locks with leases** (the lock expires on its own if the owner dies) and **partitioning** work by key, so only one consumer handles each entity.
 
 <Tradeoffs
   pros={[
@@ -103,7 +107,7 @@ Race conditions also happen between services: two instances read the same record
 />
 
 <Pitfall title="Blocking the event loop">
-In async models (Node.js, asyncio), a single heavy synchronous operation, such as parsing a huge JSON or cryptography, freezes every connection served by that loop. Move CPU work to separate workers.
+In async models (Node.js, asyncio), a single thread runs the event loop, which switches among all connections. One heavy synchronous operation, such as parsing a huge JSON or cryptography, freezes every connection served by that loop. Move CPU work to separate workers.
 </Pitfall>
 
 ## Practice questions
@@ -111,7 +115,7 @@ In async models (Node.js, asyncio), a single heavy synchronous operation, such a
 <Flashcards
   cards={[
     { q: 'What is the difference between concurrency and parallelism?', a: 'Concurrency is structuring a program to handle several tasks at once by interleaving them. Parallelism is running several tasks simultaneously on different cores.' },
-    { q: 'What are the four conditions for a deadlock?', a: 'Mutual exclusion, hold and wait, no preemption and circular wait. Breaking any one prevents deadlock; the most common is a fixed lock acquisition order.' },
+    { q: 'What happens if thread A locks account 1 and then asks for account 2, while thread B locks account 2 and asks for account 1?', a: 'Deadlock: each waits forever for the other\'s lock. Always acquiring locks in the same order (say, lowest account ID first) breaks the circular wait.' },
     { q: 'What is compare-and-swap?', a: 'An atomic operation that changes a value only if it still equals the expected one. It enables lock-free updates, retrying if another process changed the value first.' },
     { q: 'Why do goroutines and virtual threads allow millions of tasks?', a: 'They are managed by the runtime, with small stacks and cheap context switches, instead of mapping each to an OS thread.' },
   ]}

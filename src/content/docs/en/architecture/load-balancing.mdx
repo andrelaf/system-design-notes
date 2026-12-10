@@ -42,7 +42,7 @@ Typical functions:
 |---|---|---|
 | Sees | IP, port, TCP/UDP | HTTP: path, headers, cookies, method |
 | Decides per | Connection | Request |
-| Performance | Very high, low latency | Slightly more, more CPU |
+| Cost per request | Very low: minimal latency and little CPU | Slightly higher latency and more CPU, since it parses HTTP |
 | Features | Simple, protocol-agnostic | Path routing, rewriting, retries, canary |
 | Examples | AWS NLB, IPVS, Maglev | NGINX, HAProxy, Envoy, AWS ALB |
 
@@ -57,10 +57,10 @@ With HTTP/2 and gRPC, an L4 balancer distributes **long-lived connections** carr
 | **Least connections** | Fewest active connections | Requests of variable duration | Needs state in the balancer |
 | **Least response time** | Lowest observed latency | Heterogeneous performance | May oscillate |
 | **Power of two choices** | Samples two and picks the less loaded | Many balancers without shared state | Probabilistic |
-| **Hash (IP, header, key)** | Same key, same target | Affinity, per-key local cache | Unbalanced by hot keys |
-| **Consistent hashing** | A ring of servers | Distributed caches; changes move few keys | Needs virtual nodes |
+| **Hash (IP, header, key)** | Same key, same target | Affinity, per-key local cache | Unbalanced by hot keys; adding or removing a server remaps almost every key |
+| **Consistent hashing** | Keys and servers on a ring; each key goes to the next server | Distributed caches; adding a server moves only ~1/N of the keys | Uneven load without virtual nodes |
 
-**Power of two choices** is an elegant result: picking the better of two random targets drastically reduces imbalance compared to a single random choice, without knowing everyone's state.
+**Power of two choices** fixes a problem least connections has with many balancers. Each one sees its own or stale counts, so they all send traffic to the same "least loaded" instance at once (herding). Sampling two targets and picking the less loaded one spreads those choices out. In theory, it improves the maximum load exponentially over a single random choice, while checking only two servers per decision.
 
 ## Sessions and affinity
 
@@ -68,8 +68,8 @@ With HTTP/2 and gRPC, an L4 balancer distributes **long-lived connections** carr
 
 ## Where balancing happens
 
-- **DNS / GSLB**: across regions, by geography or health.
-- **Edge / anycast**: CDNs and global balancers.
+- **DNS / GSLB** (global DNS-based balancing): DNS answers with the IP of the nearest or healthiest region.
+- **Edge / anycast**: the same IP is announced from many places worldwide, and the network delivers each packet to the nearest one; this is how CDNs and global balancers take traffic.
 - **Central balancer**: in front of a service.
 - **Client-side**: the library knows the instances (via service discovery) and chooses (common with gRPC).
 - **Sidecar**: in a [service mesh](../service-mesh/), each service has a local proxy.
@@ -108,7 +108,7 @@ If the health check fails when the database is slow, every instance leaves rotat
 <Flashcards
   cards={[
     { q: 'What is the main difference between L4 and L7 balancing?', a: 'L4 decides per connection, looking at IP and port. L7 understands the application protocol and decides per request, using path, headers and cookies.' },
-    { q: 'Why does an L4 balancer handle gRPC traffic poorly?', a: 'gRPC uses long-lived HTTP/2 connections carrying many requests. L4 distributes connections, so one instance may get far more requests than others.' },
+    { q: 'What happens when you put an L4 balancer in front of a gRPC service?', a: 'Each client opens one long-lived HTTP/2 connection carrying thousands of requests, and L4 only picks a target when the connection opens. Some instances get overloaded while others sit idle; use L7 or client-side balancing.' },
     { q: 'What is power of two choices?', a: 'Sampling two targets and sending to the less loaded one. It greatly reduces imbalance without needing a global view of load.' },
     { q: 'Why avoid sticky sessions?', a: 'They unbalance load, make scaling and draining instances harder, and lose user state when an instance dies.' },
   ]}

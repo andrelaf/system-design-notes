@@ -42,7 +42,7 @@ Funções típicas:
 |---|---|---|
 | Enxerga | IP, porta, TCP/UDP | HTTP: caminho, cabeçalhos, cookies, método |
 | Decide por | Conexão | Requisição |
-| Desempenho | Altíssimo, baixa latência | Um pouco maior, mais CPU |
+| Custo por requisição | Baixíssimo: latência mínima e pouca CPU | Latência um pouco maior e mais CPU, porque lê o HTTP |
 | Recursos | Simples, protocolo-agnóstico | Roteamento por caminho, reescrita, retries, canary |
 | Exemplos | AWS NLB, IPVS, Maglev | NGINX, HAProxy, Envoy, AWS ALB |
 
@@ -57,19 +57,19 @@ Com HTTP/2 e gRPC, um L4 balanceia **conexões longas** que carregam milhares de
 | **Least connections** | Menos conexões ativas | Requisições com duração variável | Precisa de estado no balanceador |
 | **Least response time** | Menor latência observada | Desempenho heterogêneo | Pode oscilar |
 | **Power of two choices** | Sorteia dois e escolhe o menos carregado | Muitos balanceadores sem estado compartilhado | Probabilístico |
-| **Hash (IP, cabeçalho, chave)** | Mesma chave, mesmo destino | Afinidade, cache local por chave | Desbalanceia com chaves quentes |
-| **Hash consistente** | Anel de servidores | Caches distribuídos; mudança move poucas chaves | Requer nós virtuais |
+| **Hash (IP, cabeçalho, chave)** | Mesma chave, mesmo destino | Afinidade, cache local por chave | Desbalanceia com chaves quentes; adicionar ou remover um servidor muda o destino de quase todas as chaves |
+| **Hash consistente** | Chaves e servidores num anel; cada chave vai ao próximo servidor | Caches distribuídos; adicionar um servidor move só ~1/N das chaves | Sem nós virtuais, a carga fica desigual |
 
-**Power of two choices** é um resultado elegante: escolher o melhor entre dois aleatórios reduz drasticamente o desequilíbrio em comparação com uma escolha aleatória simples, sem precisar conhecer o estado de todos.
+**Power of two choices** resolve um problema de least connections com muitos balanceadores. Cada um vê uma contagem própria ou atrasada, e todos mandam tráfego para a mesma instância "menos carregada" ao mesmo tempo (efeito manada). Sortear dois destinos e escolher o menos carregado dos dois espalha essas escolhas. A teoria mostra uma melhora exponencial na carga máxima em relação à escolha aleatória simples, consultando só dois servidores por decisão.
 
 ## Sessões e afinidade
 
-**Sticky sessions** mandam o mesmo usuário sempre para a mesma instância. Funciona, mas desequilibra a carga e perde a sessão se a instância cair. Prefira aplicações sem estado, com sessão num store compartilhado ou num token.
+**Sticky sessions** mandam o mesmo usuário sempre para a mesma instância. Funciona, mas desequilibra a carga e perde a sessão se a instância cair. Prefira aplicações sem estado, com a sessão num armazenamento compartilhado (como Redis) ou num token assinado.
 
 ## Onde o balanceamento acontece
 
-- **DNS / GSLB**: entre regiões, por geografia ou saúde.
-- **Borda / anycast**: CDNs e balanceadores globais.
+- **DNS / GSLB** (balanceamento global por DNS): o DNS responde com o IP da região mais próxima ou saudável.
+- **Borda / anycast**: o mesmo IP é anunciado em vários pontos do mundo, e a rede entrega cada pacote ao ponto mais próximo; é assim que CDNs e balanceadores globais recebem tráfego.
 - **Balanceador central**: na frente de um serviço.
 - **No cliente**: a biblioteca conhece as instâncias (via service discovery) e escolhe (comum com gRPC).
 - **Sidecar**: em [service mesh](../service-mesh/), cada serviço tem seu proxy local.
@@ -108,7 +108,7 @@ Se o health check falha quando o banco está lento, todas as instâncias saem de
 <Flashcards
   cards={[
     { q: 'Qual a principal diferença entre balanceamento L4 e L7?', a: 'L4 decide por conexão, olhando IP e porta. L7 entende o protocolo de aplicação e decide por requisição, podendo usar caminho, cabeçalhos e cookies.' },
-    { q: 'Por que um L4 balanceia mal tráfego gRPC?', a: 'Porque gRPC usa conexões HTTP/2 longas que carregam muitas requisições. O L4 distribui conexões, então uma instância pode receber muito mais requisições que outras.' },
+    { q: 'O que acontece ao colocar um balanceador L4 na frente de um serviço gRPC?', a: 'Cada cliente abre uma conexão HTTP/2 longa que carrega milhares de requisições, e o L4 só escolhe o destino ao abrir a conexão. Algumas instâncias ficam sobrecarregadas enquanto outras ficam ociosas; use L7 ou balanceamento no cliente.' },
     { q: 'O que é power of two choices?', a: 'Sortear dois destinos e enviar ao menos carregado. Reduz muito o desequilíbrio sem exigir visão global da carga.' },
     { q: 'Por que evitar sticky sessions?', a: 'Desequilibram a carga, dificultam escalar e drenar instâncias, e perdem o estado do usuário quando a instância cai.' },
   ]}

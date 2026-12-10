@@ -32,20 +32,20 @@ flowchart TB
     P3 --> S3["Reviews service (slow)"]
 ```
 
-When reviews hang, only their 30 threads are exhausted. New review calls fail fast (and may use a fallback), while search and shipping keep running.
+When reviews hang, only their 30 threads are exhausted. New review calls are rejected right away instead of waiting, and the page can use a **fallback** (an alternative answer, such as hiding the reviews). Search and shipping keep running.
 
 ## Isolation levels
 
 | Level | What gets separated | Example |
 |---|---|---|
-| **In-process** | Thread pools, semaphores, connection pools | A 30-permit semaphore per dependency |
+| **In-process** | Thread pools, semaphores, connection pools | A 30-permit semaphore (a counter that caps concurrent calls) per dependency |
 | **Across processes** | Dedicated instances or deployments | Separate pods for the public API and batch jobs |
 | **Per customer or tenant** | Dedicated resources for customer groups | Enterprise customers on their own cluster |
 | **Per infrastructure** | Clusters, cloud accounts, regions | A separate database for the payment flow |
 
 ## Bulkheads and customer sharding
 
-If customers are spread across 8 compartments, an abusive customer takes down 1/8 of the base, not all of it. **Shuffle sharding** goes further: each customer gets a random combination of, say, 2 of 8 nodes. Two customers rarely share the exact same pair.
+If customers are spread across 10 compartments, an abusive customer takes down 1/10 of the base, not all of it. **Shuffle sharding** goes further: each customer gets a random combination of, say, 3 of 10 nodes. Two customers rarely share the exact same trio.
 
 <Formula
   name="Possible combinations in shuffle sharding"
@@ -56,11 +56,11 @@ If customers are spread across 8 compartments, an abusive customer takes down 1/
   ]}
 />
 
-With n = 8 and k = 2 there are 28 combinations. A problematic customer who takes down its 2 nodes fully affects only those with the exact same pair: about 1/28 of customers. Everyone else loses at most one of their nodes and is still served by the other.
+With n = 10 and k = 3 there are 120 combinations. A problematic customer who takes down its 3 nodes fully affects only those with the exact same trio: about 1/120 of customers. Anyone sharing one or two nodes with it loses some capacity but is still served by the remaining nodes.
 
 ## Sizing compartments
 
-Apply [Little's Law](../../performance/littles-law/) to each compartment: expected throughput × normal latency, plus headroom. Compartments that are too small reject legitimate traffic during spikes; too large and they share risk again.
+Apply [Little's Law](../../performance/littles-law/) to each compartment: threads needed ≈ expected throughput × normal latency, plus headroom. If reviews get 100 req/s and answer in 200 ms, they need ~20 threads; the 30-thread pool leaves 50% headroom. Compartments that are too small reject legitimate traffic during spikes; too large and they share risk again.
 
 <Tradeoffs
   pros={[
@@ -98,7 +98,7 @@ Separate pools in the service do not help if they all use the same connection po
     { q: 'What problem does the bulkhead solve?', a: 'It keeps a slow dependency or abusive customer from consuming shared resources (threads, connections) and taking down healthy features.' },
     { q: 'How do bulkheads and circuit breakers complement each other?', a: 'The bulkhead caps how much a dependency can hold; the circuit breaker stops calling it while it fails. Together they contain and shorten the failure.' },
     { q: 'What is shuffle sharding?', a: 'Giving each customer a random combination of a few nodes out of many, so two customers rarely share exactly the same resources.' },
-    { q: 'What does a bulkhead cost?', a: 'Efficiency: idle capacity in one compartment cannot be used by another, so you need more resources overall.' },
+    { q: 'With shuffle sharding of 3 out of 10 nodes, an abusive customer takes down its 3 nodes. Who loses service?', a: 'Only customers with the exact same trio, about 1/120 of them. Anyone sharing one or two nodes with it loses some capacity but is still served by the rest.' },
   ]}
 />
 

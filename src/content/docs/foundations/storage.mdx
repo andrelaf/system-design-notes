@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 Armazenamento se escolhe por **interface** (bloco, arquivo ou objeto) e por **perfil de desempenho** (IOPS, vazão e latência). **RAID** combina vários discos para ganhar desempenho, redundância ou os dois, sempre ao custo de capacidade útil. Nenhum RAID é backup.
 </TLDR>
 
+## O problema
+
+O banco de pedidos de uma loja roda num disco de rede com 3 mil IOPS. Na promoção, cada pedido faz cerca de 10 escritas pequenas, e a 400 pedidos por segundo o banco pede 4 mil IOPS. O disco enfileira as operações e o commit passa de 2 ms para 200 ms, mesmo com CPU sobrando. Escolher armazenamento é saber qual métrica vai faltar primeiro.
+
 ## As três dimensões de um disco
 
 | Métrica | O que mede | Importa para |
@@ -49,9 +53,11 @@ flowchart LR
     APP -->|"PUT/GET por HTTP"| OB[("Objeto")]
 ```
 
+O diagrama mostra como a aplicação chega a cada tipo: ao bloco, quase sempre de forma indireta, pelo banco ou pelo sistema de arquivos; ao arquivo, por caminhos montados como `/mnt`; ao objeto, por chamadas HTTP.
+
 ## RAID
 
-RAID (Redundant Array of Independent Disks) combina discos num único volume lógico.
+RAID (Redundant Array of Independent Disks; no artigo original, Inexpensive) combina discos num único volume lógico. **Paridade** é um bloco extra calculado (por XOR) a partir dos blocos de dados de uma faixa: se um disco falha, o conteúdo dele é recalculado a partir dos outros discos e da paridade.
 
 | Nível | Como funciona | Capacidade útil (n discos) | Tolera | Desempenho |
 |---|---|---|---|---|
@@ -61,17 +67,17 @@ RAID (Redundant Array of Independent Disks) combina discos num único volume ló
 | **RAID 6** | Faixas com paridade dupla | n − 2 | 2 falhas | Escrita mais penalizada que RAID 5 |
 | **RAID 10** | Espelhos combinados em faixas | n ÷ 2 | 1 por par espelhado | Ótimo em leitura e escrita |
 
-Com discos grandes, a **reconstrução** após uma falha leva horas ou dias, período em que o RAID 5 fica sem redundância e sob estresse. Por isso RAID 6 e RAID 10 são preferidos para discos grandes e dados críticos.
+Com discos grandes, a **reconstrução** após uma falha leva horas ou dias, porque o arranjo precisa ler por inteiro todos os discos restantes. Nesse período, o RAID 5 fica sem redundância: uma segunda falha, ou um único setor ilegível num dos discos restantes, faz perder dados. Por isso RAID 6 e RAID 10 são preferidos para discos grandes e dados críticos.
 
 Na nuvem, volumes gerenciados já são replicados internamente; RAID 0 entre volumes ainda aparece como forma de somar IOPS e vazão.
 
 ## Sistemas de arquivos
 
-Organizam blocos em arquivos e diretórios. O **journaling** (ext4, XFS, NTFS) registra as alterações antes de aplicá-las, evitando corrupção em quedas. Sistemas com **copy-on-write** (ZFS, Btrfs) acrescentam snapshots baratos e checksums contra corrupção silenciosa.
+Organizam blocos em arquivos e diretórios. O **journaling** (ext4, XFS, NTFS) registra as alterações num diário antes de aplicá-las, para que a estrutura do sistema de arquivos continue consistente após uma queda. Por padrão, ele protege metadados, não o conteúdo: o banco ainda precisa do próprio log e de forçar a gravação no disco (`fsync`). Sistemas com **copy-on-write** (ZFS, Btrfs) acrescentam snapshots baratos e checksums contra corrupção silenciosa.
 
 <Tradeoffs
   pros={[
-    'Objeto: escala e durabilidade praticamente ilimitadas a baixo custo.',
+    'Objeto: escala quase ilimitada e durabilidade altíssima (o S3 projeta 99,999999999%) a baixo custo.',
     'Bloco: menor latência e controle total para bancos de dados.',
     'RAID: tolerância a falha de disco e soma de desempenho.',
   ]}

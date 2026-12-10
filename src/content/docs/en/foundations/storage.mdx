@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 Storage is chosen by **interface** (block, file or object) and by **performance profile** (IOPS, throughput and latency). **RAID** combines several disks to gain performance, redundancy or both, always at the cost of usable capacity. No RAID level is a backup.
 </TLDR>
 
+## The problem
+
+A store's orders database runs on a network disk with 3,000 IOPS. During a sale, each order makes about 10 small writes, and at 400 orders per second the database asks for 4,000 IOPS. The disk queues operations and commits go from 2 ms to 200 ms, even with CPU to spare. Choosing storage means knowing which metric will run out first.
+
 ## The three dimensions of a disk
 
 | Metric | What it measures | Matters for |
@@ -49,9 +53,11 @@ flowchart LR
     APP -->|"PUT/GET over HTTP"| OB[("Object")]
 ```
 
+The diagram shows how the application reaches each type: block storage, almost always indirectly, through the database or the file system; file storage, through mounted paths such as `/mnt`; object storage, through HTTP calls.
+
 ## RAID
 
-RAID (Redundant Array of Independent Disks) combines disks into one logical volume.
+RAID (Redundant Array of Independent Disks; Inexpensive in the original paper) combines disks into one logical volume. **Parity** is an extra block computed (with XOR) from the data blocks in a stripe: if a disk fails, its content is recalculated from the other disks and the parity.
 
 | Level | How it works | Usable capacity (n disks) | Tolerates | Performance |
 |---|---|---|---|---|
@@ -61,17 +67,17 @@ RAID (Redundant Array of Independent Disks) combines disks into one logical volu
 | **RAID 6** | Stripes with double parity | n − 2 | 2 failures | Writes more penalized than RAID 5 |
 | **RAID 10** | Mirrors combined into stripes | n ÷ 2 | 1 per mirrored pair | Great reads and writes |
 
-With large disks, **rebuilding** after a failure takes hours or days, during which RAID 5 has no redundancy and is under stress. That is why RAID 6 and RAID 10 are preferred for large disks and critical data.
+With large disks, **rebuilding** after a failure takes hours or days, because the array must read every remaining disk end to end. During that window RAID 5 has no redundancy: a second failure, or a single unreadable sector on a remaining disk, loses data. That is why RAID 6 and RAID 10 are preferred for large disks and critical data.
 
 In the cloud, managed volumes are already replicated internally; RAID 0 across volumes still shows up as a way to add up IOPS and throughput.
 
 ## File systems
 
-They organize blocks into files and directories. **Journaling** (ext4, XFS, NTFS) records changes before applying them, avoiding corruption on crashes. **Copy-on-write** systems (ZFS, Btrfs) add cheap snapshots and checksums against silent corruption.
+They organize blocks into files and directories. **Journaling** (ext4, XFS, NTFS) writes changes to a journal before applying them, so the file system structure stays consistent after a crash. By default it protects metadata, not file contents: a database still needs its own log and must force writes to disk (`fsync`). **Copy-on-write** systems (ZFS, Btrfs) add cheap snapshots and checksums against silent corruption.
 
 <Tradeoffs
   pros={[
-    'Object: practically unlimited scale and durability at low cost.',
+    'Object: nearly unlimited scale and very high durability (S3 is designed for 99.999999999%) at low cost.',
     'Block: lowest latency and full control for databases.',
     'RAID: tolerance to disk failure and combined performance.',
   ]}

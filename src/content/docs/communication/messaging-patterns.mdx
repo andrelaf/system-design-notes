@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Com **competing consumers**, várias instâncias leem a mesma fila e cada mensagem é processada por apenas uma delas: a vazão cresce adicionando consumidores. Com **claim check**, uma carga grande vai para um armazenamento de objetos e a mensagem leva só a referência, mantendo o broker leve e rápido.
 </TLDR>
 
+## O problema
+
+Um e-commerce gera a nota fiscal em PDF de cada pedido pago. Um único worker gera 5 por segundo, mas na Black Friday chegam 50 por segundo e a fila acumula horas de atraso. Ao mesmo tempo, o relatório diário de vendas tem 200 MB e não cabe numa mensagem do broker. Os dois padrões desta nota resolvem esses dois problemas.
+
 ## Competing consumers
 
 ```mermaid
@@ -26,13 +30,13 @@ flowchart LR
 
 - A fila entrega cada mensagem a **um** consumidor; os demais pegam as próximas.
 - Escalar é adicionar consumidores, inclusive por autoescala baseada no **tamanho da fila** ou na **idade da mensagem mais antiga**.
-- Mensagens não confirmadas dentro do prazo (visibility timeout) voltam para a fila e são entregues a outro consumidor.
+- Enquanto um consumidor processa uma mensagem, ela fica invisível para os outros por um prazo, o **visibility timeout**. Se ele não confirmar o processamento (ack) dentro desse prazo, a mensagem reaparece e vai para outro consumidor.
 
 Cuidados:
 
-- **Ordem** se perde entre consumidores. Se a ordem importa por entidade, particione por chave (como partições do Kafka ou grupos de mensagens FIFO).
+- **Ordem** se perde entre consumidores. Se a ordem importa por entidade, particione por chave (como as partições do Kafka ou os grupos de mensagens das filas FIFO do SQS, que entregam em ordem as mensagens com o mesmo ID de grupo).
 - **Duplicatas** acontecem quando o prazo expira antes do fim do processamento: o consumidor precisa ser idempotente.
-- **Mensagens envenenadas**, que sempre falham, devem ir para uma DLQ após algumas tentativas.
+- **Mensagens envenenadas**, que sempre falham, devem ir para uma DLQ (dead letter queue, uma fila separada para análise) após algumas tentativas.
 
 ## Claim Check
 
@@ -52,7 +56,7 @@ sequenceDiagram
 
 Brokers têm limites de tamanho de mensagem (de 256 KB a alguns MB) e ficam lentos e caros com cargas grandes. O produtor grava o conteúdo num armazenamento de objetos e publica apenas a referência (o "tíquete"). O consumidor busca o conteúdo quando precisar.
 
-Cuidados: defina **quem apaga** o objeto (política de ciclo de vida ou o último consumidor), proteja o acesso (URL assinada com validade) e trate o caso de o objeto ainda não estar visível quando a mensagem chega.
+Cuidados: defina **quem apaga** o objeto (política de ciclo de vida ou o último consumidor), proteja o acesso (URL assinada com validade) e garanta duas coisas: o produtor só publica depois que o upload terminou, e a política de ciclo de vida não apaga o objeto antes que uma mensagem atrasada (numa DLQ, por exemplo) seja processada.
 
 <Tradeoffs
   pros={[
@@ -86,7 +90,7 @@ Se o processamento leva 2 minutos e o prazo de visibilidade é de 30 segundos, a
 
 <Flashcards
   cards={[
-    { q: 'Como escalar o processamento de uma fila com competing consumers?', a: 'Adicionando instâncias consumidoras, idealmente por autoescala baseada no tamanho da fila ou na idade da mensagem mais antiga.' },
+    { q: 'Competing consumers ou tópico pub/sub: qual usar para gerar a nota fiscal de cada pedido?', a: 'Competing consumers: cada nota deve ser gerada uma única vez, por um só worker. Um tópico pub/sub entregaria a mesma mensagem a todos os assinantes.' },
     { q: 'O que se perde com competing consumers?', a: 'A ordem global de processamento. Para manter ordem por entidade, particione as mensagens por chave.' },
     { q: 'Qual problema o claim check resolve?', a: 'Mensagens grandes demais para o broker: o conteúdo vai para um armazenamento de objetos e a mensagem leva só a referência.' },
     { q: 'O que acontece se o visibility timeout for curto demais?', a: 'A mensagem reaparece na fila durante o processamento e é processada em duplicidade por outro consumidor.' },

@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 With **competing consumers**, several instances read the same queue and each message is processed by only one of them: throughput grows by adding consumers. With **claim check**, a large payload goes to object storage and the message carries only the reference, keeping the broker light and fast.
 </TLDR>
 
+## The problem
+
+An online store generates a PDF invoice for each paid order. One worker produces 5 per second, but on Black Friday 50 per second arrive and the queue falls hours behind. Meanwhile, the daily sales report is 200 MB and does not fit in a broker message. The two patterns in this note solve these two problems.
+
 ## Competing consumers
 
 ```mermaid
@@ -26,13 +30,13 @@ flowchart LR
 
 - The queue delivers each message to **one** consumer; the others take the next ones.
 - Scaling means adding consumers, including autoscaling on **queue depth** or the **age of the oldest message**.
-- Messages not acknowledged in time (visibility timeout) return to the queue and go to another consumer.
+- While one consumer processes a message, the message is hidden from the others for a set time, the **visibility timeout**. If the consumer does not acknowledge it (ack) within that time, the message reappears and goes to another consumer.
 
 Watch out for:
 
-- **Ordering** is lost across consumers. If order matters per entity, partition by key (like Kafka partitions or FIFO message groups).
+- **Ordering** is lost across consumers. If order matters per entity, partition by key (like Kafka partitions or message groups in SQS FIFO queues, which deliver messages with the same group ID in order).
 - **Duplicates** happen when the timeout expires before processing ends: the consumer must be idempotent.
-- **Poison messages**, which always fail, should go to a DLQ after a few attempts.
+- **Poison messages**, which always fail, should go to a DLQ (dead letter queue, a separate queue for inspection) after a few attempts.
 
 ## Claim Check
 
@@ -52,7 +56,7 @@ sequenceDiagram
 
 Brokers have message size limits (from 256 KB to a few MB) and get slow and expensive with large payloads. The producer stores the content in object storage and publishes only the reference (the "claim ticket"). The consumer fetches the content when it needs it.
 
-Watch out for: decide **who deletes** the object (lifecycle policy or the last consumer), protect access (signed URL with expiry) and handle the case where the object is not yet visible when the message arrives.
+Watch out for: decide **who deletes** the object (lifecycle policy or the last consumer), protect access (signed URL with expiry) and make sure of two things: the producer publishes only after the upload finishes, and the lifecycle policy does not delete the object before a delayed message (in a DLQ, for example) is processed.
 
 <Tradeoffs
   pros={[
@@ -86,7 +90,7 @@ If processing takes 2 minutes and the visibility timeout is 30 seconds, the mess
 
 <Flashcards
   cards={[
-    { q: 'How do you scale queue processing with competing consumers?', a: 'By adding consumer instances, ideally autoscaling on queue depth or the age of the oldest message.' },
+    { q: 'Competing consumers or a pub/sub topic: which should generate the invoice for each order?', a: 'Competing consumers: each invoice must be generated once, by a single worker. A pub/sub topic would deliver the same message to every subscriber.' },
     { q: 'What do you lose with competing consumers?', a: 'Global processing order. To keep per-entity order, partition messages by key.' },
     { q: 'What problem does claim check solve?', a: 'Messages too large for the broker: the content goes to object storage and the message carries only the reference.' },
     { q: 'What happens if the visibility timeout is too short?', a: 'The message reappears in the queue during processing and gets processed twice by another consumer.' },
