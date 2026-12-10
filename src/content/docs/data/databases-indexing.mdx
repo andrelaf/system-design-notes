@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 Escolher um banco é escolher **o formato do dado** (tabelas, documentos, chave-valor, colunas, grafos) e **o motor que o guarda em disco** (B-tree ou LSM). Índices são estruturas extras que tornam leituras rápidas ao custo de espaço e de escritas mais caras. O padrão de acesso decide tudo isso.
 </TLDR>
 
+## O problema
+
+Uma loja guarda 50 milhões de clientes numa tabela. O login busca o cliente pelo e-mail e leva ~8 s, porque o banco lê a tabela inteira a cada tentativa. Ao mesmo tempo, o time de dados soma as vendas do mês no mesmo banco, e o relatório disputa CPU e disco com o checkout. Os dois problemas têm a mesma raiz: o formato em que o dado está guardado não combina com a pergunta feita a ele.
+
 ## Famílias de bancos
 
 | Família | Modelo | Brilha em | Sofre com | Exemplos |
@@ -26,10 +30,10 @@ Escolher um banco é escolher **o formato do dado** (tabelas, documentos, chave-
 
 ## Linha ou coluna
 
-- **Orientado a linha (OLTP)**: guarda todos os campos de um registro juntos. Ótimo para "busque o pedido 8812 inteiro".
-- **Orientado a coluna (OLAP)**: guarda cada coluna separada e comprimida. Ótimo para "some o valor de todos os pedidos de março", que lê duas colunas de milhões de linhas.
+- **Orientado a linha**, típico de OLTP (processamento transacional: muitas leituras e escritas pequenas): guarda todos os campos de um registro juntos. Ótimo para "busque o pedido 8812 inteiro".
+- **Orientado a coluna**, típico de OLAP (processamento analítico: poucas consultas que varrem muito dado): guarda cada coluna separada e comprimida. Ótimo para "some o valor de todos os pedidos de março", que lê duas colunas de milhões de linhas.
 
-Sistemas transacionais e analíticos costumam ser separados, com o dado fluindo de um para o outro por CDC ou ETL.
+Sistemas transacionais e analíticos costumam ser separados, com o dado fluindo de um para o outro por CDC (captura das mudanças a partir do log do banco) ou ETL (extração e carga em lote); veja [OLTP e OLAP](../../data-advanced/oltp-olap/). Não confunda com o colunar largo da tabela acima: Cassandra e HBase guardam os dados por linha dentro de cada partição, e "colunar" ali se refere às colunas dinâmicas.
 
 ## Motores de armazenamento
 
@@ -46,12 +50,16 @@ flowchart TB
     end
 ```
 
+Na **B-tree**, os dados ficam em páginas de 8 a 16 KB com chaves ordenadas, e cada escrita altera a página onde a chave mora. Na **LSM-tree** (log-structured merge-tree), a escrita vai para um log sequencial em disco, que garante a durabilidade, e para uma tabela ordenada em memória, a memtable. Quando a memtable enche, vira um arquivo ordenado e imutável, a SSTable. Em segundo plano, a compactação junta SSTables e descarta versões velhas.
+
+Como uma chave pode estar em qualquer SSTable, cada arquivo tem um bloom filter: uma estrutura pequena que responde "esta chave com certeza não está aqui" e evita abrir o arquivo (veja [estruturas probabilísticas](../probabilistic-structures/)).
+
 | | B-tree | LSM-tree |
 |---|---|---|
-| Escrita | Atualiza páginas no lugar; escrita aleatória | Acrescenta em memória e grava sequencialmente; muito rápida |
+| Escrita | Atualiza páginas no lugar; escrita aleatória | Acrescenta no log e na memtable; grava em lote, sequencialmente; muito rápida |
 | Leitura | Previsível: poucas páginas por busca | Pode consultar vários arquivos; usa bloom filters |
 | Custo oculto | Fragmentação de páginas | Compactação em segundo plano consome CPU e I/O |
-| Usado em | PostgreSQL, MySQL InnoDB, SQL Server | Cassandra, RocksDB, ScyllaDB, LevelDB |
+| Usado em | PostgreSQL (índices), MySQL InnoDB e SQL Server (tabela e índices) | Cassandra, RocksDB, ScyllaDB, LevelDB |
 
 ## Índices
 
@@ -70,9 +78,9 @@ Com fan-out de 400, uma árvore de altura 3 já endereça 64 milhões de chaves.
 
 ### Tipos de índice
 
-- **Primário / clusterizado**: define a ordem física dos dados. Só pode haver um.
+- **Clusterizado**: a própria tabela é guardada na ordem do índice, por isso só pode haver um. No MySQL InnoDB é sempre a chave primária; o PostgreSQL guarda as linhas sem ordem (heap) e todos os seus índices são secundários.
 - **Secundário**: aponta para a linha (ou para a chave primária). Pode haver vários.
-- **Composto**: várias colunas, na ordem declarada. `(cliente_id, criado_em)` atende `WHERE cliente_id = ?` e `WHERE cliente_id = ? ORDER BY criado_em`, mas não `WHERE criado_em > ?` sozinho.
+- **Composto**: várias colunas, na ordem declarada. `(cliente_id, criado_em)` atende `WHERE cliente_id = ?` e `WHERE cliente_id = ? ORDER BY criado_em`, mas não `WHERE criado_em > ?` sozinho. Regra prática: colunas comparadas por igualdade vêm antes da coluna usada em intervalo ou ordenação.
 - **De cobertura**: inclui todas as colunas que a consulta precisa, evitando ir à tabela.
 - **Hash**: só igualdade, muito rápido.
 - **Invertido**: termo para lista de documentos; base da busca textual.
@@ -86,7 +94,7 @@ Com fan-out de 400, uma árvore de altura 3 já endereça 64 milhões de chaves.
   ]}
   cons={[
     'Cada índice é atualizado em cada escrita: mais índices, escritas mais lentas.',
-    'Ocupam espaço e memória (buffer pool).',
+    'Ocupam disco e memória do buffer pool, a área onde o banco mantém páginas em cache.',
     'Índices não usados custam sem entregar nada.',
   ]}
 />
@@ -98,7 +106,7 @@ Com fan-out de 400, uma árvore de altura 3 já endereça 64 milhões de chaves.
     'Prefira LSM para cargas com muitas escritas e leituras por chave.',
   ]}
   avoid={[
-    'Indexar colunas de baixa seletividade (ex.: booleano) sem filtro parcial.',
+    'Indexar colunas de baixa seletividade, com poucos valores distintos (ex.: booleano), sem filtro parcial.',
     'Criar índices "por via das dúvidas" em tabelas com escrita intensa.',
     'Escolher um banco pela moda em vez do padrão de acesso.',
   ]}

@@ -20,14 +20,18 @@ Uma transferência bancária de R$ 200 envolve duas escritas: debitar a conta A 
 
 | Letra | Promessa | Como costuma ser implementada |
 |---|---|---|
-| **A**tomicidade | Ou todas as operações da transação acontecem, ou nenhuma. | Log de undo/redo, rollback automático. |
+| **A**tomicidade | Ou todas as operações da transação acontecem, ou nenhuma. | Log que permite desfazer ou refazer cada mudança (undo/redo); rollback automático. |
 | **C**onsistência | A transação leva o banco de um estado válido a outro, respeitando chaves, constraints e regras. | Validações do banco somadas às regras da aplicação. |
 | **I**solamento | Transações concorrentes não enxergam o trabalho incompleto umas das outras. | Locks, MVCC (múltiplas versões por linha). |
-| **D**urabilidade | Depois do commit, o dado sobrevive a queda de processo ou de energia. | Write-ahead log com fsync, replicação síncrona. |
+| **D**urabilidade | Depois do commit, o dado sobrevive a queda de processo ou de energia. | Log gravado antes dos dados (write-ahead log) e forçado ao disco com fsync; replicação síncrona. |
 
 ### Isolamento não é binário
 
 O "I" é a letra com mais nuances. Bancos oferecem níveis, cada um permitindo certas anomalias em troca de desempenho:
+
+- **Leitura suja**: ler o que outra transação escreveu e ainda não confirmou.
+- **Leitura não repetível**: ler a mesma linha duas vezes na transação e ver valores diferentes.
+- **Fantasma**: repetir uma consulta por condição e ver linhas que surgiram ou sumiram.
 
 | Nível | Leitura suja | Leitura não repetível | Fantasmas | Observação |
 |---|---|---|---|---|
@@ -36,7 +40,7 @@ O "I" é a letra com mais nuances. Bancos oferecem níveis, cada um permitindo c
 | Repeatable read | evitada | evitada | possível* | Padrão do MySQL InnoDB. |
 | Serializable | evitada | evitada | evitada | Equivale a executar uma transação por vez. |
 
-\* Implementações baseadas em snapshot evitam boa parte dos fantasmas, mas podem permitir *write skew*: duas transações leem o mesmo dado, decidem com base nele e escrevem em linhas diferentes, quebrando uma regra que só valia para o conjunto.
+\* O padrão ANSI permite fantasmas em Repeatable Read, mas implementações baseadas em snapshot (PostgreSQL, MySQL InnoDB) evitam a maioria deles. A tabela também omite uma anomalia que só Serializable impede, o *write skew*: duas transações leem o mesmo dado, decidem com base nele e escrevem em linhas diferentes, quebrando juntas uma regra que valia para o conjunto. A nota [Níveis de isolamento](../isolation-levels/) detalha cada caso.
 
 ## BASE
 
@@ -50,10 +54,10 @@ O termo surgiu como contraponto, quando sistemas na internet passaram a precisar
 flowchart LR
     accTitle: Diagrama: BASE
     accDescr: Elementos: Escrita no nó 1, Nó 1: v2, replicação assíncrona, Nó 2: v1 → v2, Nó 3: v1 → v2, Leitura no nó 3.
-    W["Escrita no nó 1"] --> N1["Nó 1: v2"]
+    W(["Escrita no nó 1"]) --> N1["Nó 1: v2"]
     N1 -. "replicação assíncrona" .-> N2["Nó 2: v1 → v2"]
     N1 -. "replicação assíncrona" .-> N3["Nó 3: v1 → v2"]
-    R["Leitura no nó 3"] --> N3
+    R(["Leitura no nó 3"]) --> N3
 ```
 
 Durante a janela de replicação, quem lê do nó 3 ainda vê `v1`. BASE aceita isso conscientemente.
@@ -70,14 +74,12 @@ A pergunta útil não é qual banco usar, e sim **qual garantia cada operação 
 
 <Tradeoffs
   pros={[
-    'ACID: regras de negócio protegidas pelo banco, código de aplicação mais simples.',
-    'ACID: raciocínio fácil sobre concorrência.',
+    'ACID: regras de negócio protegidas pelo banco, código mais simples e raciocínio fácil sobre concorrência.',
     'BASE: alta disponibilidade e escala horizontal natural.',
     'BASE: baixa latência, inclusive entre regiões.',
   ]}
   cons={[
-    'ACID: coordenação custa latência e limita a escala de escrita.',
-    'ACID distribuído: commits entre nós são caros e sensíveis a falhas.',
+    'ACID: coordenação custa latência e limita a escala de escrita, sobretudo quando o commit envolve vários nós.',
     'BASE: a aplicação precisa lidar com leituras velhas e conflitos.',
     'BASE: bugs de concorrência aparecem só sob carga e são difíceis de reproduzir.',
   ]}
@@ -107,13 +109,13 @@ Um commit só é durável se o log foi de fato gravado em disco, ou em outra má
 <Flashcards
   cards={[
     { q: 'Qual a diferença entre o C do ACID e o C do CAP?', a: 'No ACID, é respeitar regras e constraints entre estados válidos. No CAP, é linearizabilidade: todas as réplicas se comportam como uma cópia única.' },
-    { q: 'O que é write skew?', a: 'Duas transações leem o mesmo conjunto de dados, cada uma toma uma decisão válida isoladamente e escreve em linhas diferentes, violando juntas uma regra global. Ex.: dois médicos saindo do plantão ao mesmo tempo, deixando zero de guarda.' },
-    { q: 'Como o MVCC melhora a concorrência?', a: 'Cada escrita cria uma nova versão da linha. Leitores enxergam um snapshot consistente sem bloquear escritores, e escritores não bloqueiam leitores.' },
+    { q: 'O que é write skew?', a: 'Duas transações leem o mesmo conjunto de dados, cada uma toma uma decisão válida isoladamente e escreve em linhas diferentes, violando juntas uma regra global. Ex.: a soma de corrente e poupança precisa ficar positiva, e dois saques simultâneos, um em cada conta, deixam a soma negativa.' },
+    { q: 'O que acontece se o processo cair entre o débito e o crédito de uma transferência feita numa transação?', a: 'Nenhuma das contas muda. Na recuperação, o banco usa o log para descartar o débito não confirmado: é a atomicidade.' },
     { q: 'Por que "eventualmente consistente" não significa "inconsistente"?', a: 'Porque existe garantia de convergência: sem novas escritas, as réplicas chegam ao mesmo valor. O que não existe é garantia de quando isso acontece.' },
   ]}
 />
 
-<Related slugs={['data/cap-pacelc', 'data/consistency-models', 'data/replication', 'distributed-patterns/saga']} />
+<Related slugs={['data/cap-pacelc', 'data/consistency-models', 'data/isolation-levels', 'distributed-patterns/saga']} />
 
 ## Para aprofundar
 

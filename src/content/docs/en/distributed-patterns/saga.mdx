@@ -22,23 +22,23 @@ The idea, described by Hector Garcia-Molina and Kenneth Salem in 1987 for long-l
 
 | Step | Action | Compensation |
 |---|---|---|
-| 1 | Create order as `PENDING` | Mark order as `CANCELLED` |
+| 1 | Create order as `PENDING` | Mark order as `CANCELED` |
 | 2 | Reserve items in inventory | Release the reservation |
 | 3 | Charge the card | Refund the charge |
 | 4 | Confirm order | (last step, none needed) |
 
 Compensating is **not deleting**: it is a new business operation that neutralizes the effect. The refund shows on the statement; history remains.
 
-Order steps so the ones most likely to fail and easiest to compensate come first. Charging the card, which is costly to refund, should come after reserving inventory, which is cheap to release.
+Sequence the steps so the ones most likely to fail and easiest to compensate come first. Charging the card, which is costly to refund, should come after reserving inventory, which is cheap to release.
 
 ## Orchestration
 
-A central component, the orchestrator, knows the flow and tells each service to run its step.
+A central component, the orchestrator, knows the flow and tells each service to run its step. The diagram shows the failure path: the payment is declined and the orchestrator compensates the completed steps, last to first.
 
 ```mermaid
 sequenceDiagram
     accTitle: Diagram: Orchestration
-    accDescr: Participants: Orchestrator, Inventory, Payments. Steps: Orchestrator → Inventory: Reserve items, Inventory → Orchestrator: Reserved, Orchestrator → Payments: Charge $320, Payments → Orchestrator: Declined, Orchestrator → Inventory: Release reservation (compensation), Inventory → Orchestrator: Released, Order CANCELLED.
+    accDescr: Participants: Orchestrator, Inventory, Payments. Steps: Orchestrator → Inventory: Reserve items, Inventory → Orchestrator: Reserved, Orchestrator → Payments: Charge $320, Payments → Orchestrator: Declined, Orchestrator → Inventory: Release reservation (compensation), Inventory → Orchestrator: Released, compensates step 1: order CANCELED.
     participant O as Orchestrator
     participant I as Inventory
     participant P as Payments
@@ -48,7 +48,7 @@ sequenceDiagram
     P-->>O: Declined
     O->>I: Release reservation (compensation)
     I-->>O: Released
-    Note over O: Order CANCELLED
+    Note over O: compensates step 1: order CANCELED
 ```
 
 ## Choreography
@@ -70,7 +70,7 @@ flowchart LR
 | Flow visibility | In one place | Spread across services |
 | Coupling | Orchestrator knows everyone | Services only know events |
 | Good for | Long flows with many branches and deadlines | Short flows with 2 or 3 participants |
-| Risk | Orchestrator becomes a "god" with too much logic | Cyclic dependencies and hard-to-trace flows |
+| Risk | Orchestrator becomes a "god object" with too much logic | Cyclic dependencies and hard-to-trace flows |
 
 ## The dual write problem
 
@@ -88,10 +88,10 @@ flowchart LR
 ```
 
 1. In the **same local transaction**, the service writes the business change and inserts the message into an `outbox` table.
-2. A separate process (relay) reads the outbox, via polling or CDC, and publishes to the broker.
+2. A separate process (relay) reads the outbox and publishes to the broker. It can query the table periodically (polling) or read the database's change log (CDC, change data capture).
 3. Once the broker confirms, it marks the message as sent.
 
-Because the relay may publish the same message twice (crash after publishing, before marking), **consumers must be idempotent**: they store processed message IDs, or perform operations that yield the same result when repeated.
+Because the relay may publish the same message twice (crash after publishing, before marking), **consumers must be idempotent**: they store processed message IDs, or perform operations that yield the same result when repeated (see [Idempotent consumer and Inbox](../idempotent-consumer/)).
 
 ## Traceability and recovery
 
@@ -137,11 +137,11 @@ Between step 2 and the compensation, reserved stock shows as unavailable to othe
     { q: 'Why not use two-phase commit between microservices?', a: 'It holds resources while waiting for every participant, couples everyone\'s availability, and can hang indefinitely if the coordinator fails.' },
     { q: 'What is the difference between compensating and rolling back?', a: 'Rollback undoes an uncommitted transaction without a trace. Compensation is a new business transaction that neutralizes a committed one, and it is recorded.' },
     { q: 'What problem does the outbox solve?', a: 'Dual writes: storing in the database and publishing a message atomically. The message is written in the same local transaction and published later by a relay.' },
-    { q: 'Why must saga consumers be idempotent?', a: 'Brokers and relays deliver at least once. The same message may arrive twice, and the effect must be the same.' },
+    { q: 'What happens if the relay crashes after publishing but before marking the message as sent?', a: 'On restart it publishes the same message again. That is why consumers must be idempotent and discard the repeated ID.' },
   ]}
 />
 
-<Related slugs={['distributed-patterns/cqrs', 'distributed-patterns/event-sourcing', 'communication/messaging', 'data/acid-base']} />
+<Related slugs={['distributed-patterns/idempotent-consumer', 'distributed-patterns/event-sourcing', 'data-advanced/two-phase-commit', 'data/acid-base']} />
 
 ## Further reading
 

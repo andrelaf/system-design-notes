@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Brokers garantem, na prática, entrega **pelo menos uma vez**: retries, rebalanceamentos e falhas fazem a mesma mensagem chegar de novo. Um **consumidor idempotente** registra quais mensagens já processou e ignora repetições. O **padrão Inbox** faz isso gravando o ID da mensagem **na mesma transação** que o efeito de negócio, o que fecha a conta com o outbox do lado do produtor.
+Na configuração usual, em que o consumidor só confirma depois de processar, brokers entregam **pelo menos uma vez**: retries, rebalanceamentos (redistribuição de partições entre consumidores) e falhas fazem a mesma mensagem chegar de novo. Um **consumidor idempotente** registra quais mensagens já processou e ignora repetições. O **padrão Inbox** faz isso gravando o ID da mensagem **na mesma transação** que o efeito de negócio, o que completa o [outbox](../saga/) do lado do produtor (o evento gravado na mesma transação do dado e publicado depois).
 </TLDR>
 
 ## O problema
@@ -36,17 +36,17 @@ sequenceDiagram
 
 1. Cada mensagem carrega um **ID único** definido pelo produtor (não pelo broker).
 2. O consumidor abre uma transação, insere o ID numa tabela `inbox` com chave única e aplica o efeito.
-3. Se o ID já existir, a inserção falha: a mensagem é duplicada, e o consumidor apenas confirma.
-4. Depois do commit, confirma a mensagem no broker. Se cair antes do ack, a reentrega cai no passo 3.
+3. Se o ID já existir, a inserção falha por chave duplicada: a mensagem é repetida. O consumidor desfaz a transação (ROLLBACK) e só confirma a mensagem no broker. Com `INSERT ... ON CONFLICT DO NOTHING` (PostgreSQL), basta checar se a linha foi inserida.
+4. Depois do commit, confirma a mensagem no broker (ack). Se cair entre o commit e o ack, a reentrega cai no passo 3. Se cair antes do commit, nada foi gravado e a reentrega é processada normalmente.
 
 ## Alternativas à tabela inbox
 
 | Técnica | Quando serve |
 |---|---|
 | **Operação naturalmente idempotente** | `SET status = 'pago'` repetido não muda nada; `saldo = saldo + 10` muda |
-| **Update condicional por versão** | `UPDATE ... WHERE versao = 7`: a repetição não encontra a linha |
+| **Update condicional por versão** | `UPDATE ... SET versao = 8 WHERE versao = 7`: a primeira execução avança a versão, e a repetição não encontra mais a linha |
 | **Chave de idempotência no destino** | APIs de pagamento que aceitam um cabeçalho de idempotência |
-| **Upsert por chave de negócio** | Projeções e réplicas de leitura |
+| **Upsert por chave de negócio** | Projeções e modelos de leitura |
 
 ## Limpeza
 
@@ -83,10 +83,10 @@ Se o ID muda a cada reentrega (offset diferente após republicação, UUID gerad
 
 <Flashcards
   cards={[
-    { q: 'Por que consumidores precisam ser idempotentes?', a: 'Porque brokers entregam pelo menos uma vez: falhas e rebalanceamentos causam reentregas da mesma mensagem.' },
+    { q: 'O que é o padrão Inbox?', a: 'Gravar o ID de cada mensagem numa tabela com chave única, na mesma transação do efeito de negócio, para que uma reentrega seja reconhecida e descartada.' },
     { q: 'Por que gravar o ID da mensagem na mesma transação do efeito?', a: 'Para que os dois aconteçam juntos ou nenhum aconteça. Se estiverem separados, uma falha entre eles gera duplicação ou perda.' },
     { q: 'Como outbox e inbox se complementam?', a: 'O outbox garante que todo evento gravado seja publicado ao menos uma vez; o inbox garante que cada evento seja aplicado no máximo uma vez. Juntos, dão efeito exatamente uma vez.' },
-    { q: 'Quanto tempo guardar os IDs processados?', a: 'Pelo período máximo em que uma reentrega é possível, como a retenção do tópico mais uma folga.' },
+    { q: 'O que acontece se o consumidor cair depois do COMMIT e antes do ack?', a: 'O broker reentrega a mensagem, o INSERT na inbox falha por chave duplicada e o consumidor só confirma. O saldo não é creditado de novo.' },
   ]}
 />
 

@@ -33,12 +33,12 @@ Ordene os passos para que os mais prováveis de falhar e os mais fáceis de comp
 
 ## Orquestração
 
-Um componente central, o orquestrador, conhece o fluxo e manda cada serviço executar seu passo.
+Um componente central, o orquestrador, conhece o fluxo e manda cada serviço executar seu passo. O diagrama mostra o caminho de falha: o pagamento é recusado e o orquestrador compensa os passos já concluídos, do último para o primeiro.
 
 ```mermaid
 sequenceDiagram
     accTitle: Diagrama: Orquestração
-    accDescr: Participantes: Orquestrador, Estoque, Pagamentos. Passos: Orquestrador → Estoque: Reservar itens, Estoque → Orquestrador: Reservado, Orquestrador → Pagamentos: Cobrar R$ 320, Pagamentos → Orquestrador: Recusado, Orquestrador → Estoque: Liberar reserva (compensação), Estoque → Orquestrador: Liberado, Pedido CANCELADO.
+    accDescr: Participantes: Orquestrador, Estoque, Pagamentos. Passos: Orquestrador → Estoque: Reservar itens, Estoque → Orquestrador: Reservado, Orquestrador → Pagamentos: Cobrar R$ 320, Pagamentos → Orquestrador: Recusado, Orquestrador → Estoque: Liberar reserva (compensação), Estoque → Orquestrador: Liberado, compensa o passo 1: pedido CANCELADO.
     participant O as Orquestrador
     participant E as Estoque
     participant P as Pagamentos
@@ -48,7 +48,7 @@ sequenceDiagram
     P-->>O: Recusado
     O->>E: Liberar reserva (compensação)
     E-->>O: Liberado
-    Note over O: Pedido CANCELADO
+    Note over O: compensa o passo 1: pedido CANCELADO
 ```
 
 ## Coreografia
@@ -70,7 +70,7 @@ flowchart LR
 | Visibilidade do fluxo | Num só lugar | Espalhada pelos serviços |
 | Acoplamento | Orquestrador conhece todos | Serviços conhecem só eventos |
 | Bom para | Fluxos longos, com muitos ramos e prazos | Fluxos curtos, com 2 ou 3 participantes |
-| Risco | Orquestrador vira um "deus" com lógica demais | Dependências cíclicas e fluxo difícil de rastrear |
+| Risco | Orquestrador vira um "objeto deus", com lógica demais | Dependências cíclicas e fluxo difícil de rastrear |
 
 ## O problema da dupla escrita
 
@@ -88,10 +88,10 @@ flowchart LR
 ```
 
 1. Na **mesma transação local**, o serviço grava a mudança de negócio e insere a mensagem numa tabela `outbox`.
-2. Um processo separado (relay) lê a outbox, por polling ou CDC, e publica no broker.
+2. Um processo separado (relay) lê a outbox e publica no broker. Ele pode consultar a tabela de tempos em tempos (polling) ou ler o log de alterações do banco (CDC, Change Data Capture).
 3. Após confirmação do broker, marca a mensagem como enviada.
 
-Como o relay pode publicar a mesma mensagem duas vezes (cair após publicar e antes de marcar), **consumidores precisam ser idempotentes**: guardam o ID das mensagens processadas, ou fazem operações que dão o mesmo resultado se repetidas.
+Como o relay pode publicar a mesma mensagem duas vezes (cair após publicar e antes de marcar), **consumidores precisam ser idempotentes**: guardam o ID das mensagens processadas, ou fazem operações que dão o mesmo resultado se repetidas (veja [Consumidor idempotente e Inbox](../idempotent-consumer/)).
 
 ## Rastreabilidade e recuperação
 
@@ -121,7 +121,7 @@ Como o relay pode publicar a mesma mensagem duas vezes (cair após publicar e an
   ]}
   avoid={[
     'Dados que poderiam ficar no mesmo serviço e numa transação local.',
-    'Passos impossíveis de compensar, como enviar um e-mail, sem tratá-los como último passo.',
+    'Fluxos com passos impossíveis de compensar (como enviar um e-mail), a menos que esses passos fiquem no fim da saga.',
     'Coreografia com mais de 4 ou 5 participantes.',
   ]}
 />
@@ -137,11 +137,11 @@ Entre o passo 2 e a compensação, o estoque reservado aparece como indisponíve
     { q: 'Por que não usar two-phase commit entre microsserviços?', a: 'Porque bloqueia recursos enquanto aguarda todos os participantes, acopla a disponibilidade de todos e pode travar indefinidamente se o coordenador falhar.' },
     { q: 'Qual a diferença entre compensar e fazer rollback?', a: 'Rollback desfaz uma transação ainda não confirmada, sem deixar rastro. Compensação é uma nova transação de negócio que neutraliza o efeito de uma já confirmada, e fica registrada.' },
     { q: 'Que problema o outbox resolve?', a: 'A dupla escrita: gravar no banco e publicar uma mensagem de forma atômica. A mensagem é gravada na mesma transação local e publicada depois por um relay.' },
-    { q: 'Por que consumidores de saga precisam ser idempotentes?', a: 'Porque brokers e relays entregam pelo menos uma vez. A mesma mensagem pode chegar duas vezes, e o efeito precisa ser o mesmo.' },
+    { q: 'O que acontece se o relay cair depois de publicar e antes de marcar a mensagem como enviada?', a: 'Ao voltar, ele publica a mesma mensagem de novo. Por isso os consumidores precisam ser idempotentes e descartar o ID repetido.' },
   ]}
 />
 
-<Related slugs={['distributed-patterns/cqrs', 'distributed-patterns/event-sourcing', 'communication/messaging', 'data/acid-base']} />
+<Related slugs={['distributed-patterns/idempotent-consumer', 'distributed-patterns/event-sourcing', 'data-advanced/two-phase-commit', 'data/acid-base']} />
 
 ## Para aprofundar
 

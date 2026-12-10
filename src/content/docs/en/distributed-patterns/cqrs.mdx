@@ -37,7 +37,8 @@ flowchart TB
 
 - **Command**: an intent to change something (`ConfirmOrder`, `CancelSubscription`). It may be rejected. It returns no read data, at most an identifier and the outcome.
 - **Query**: a question with no side effects (`MyOrders`, `AvailableBalance`).
-- **Projection**: a process that turns write-side changes into views optimized for each screen or use case.
+- **Projection**: a read view optimized for one screen or use case. The **projector** is the process that keeps it up to date from write-side changes.
+- **CDC** (change data capture): reading the write database's change log and turning each change into an event, without touching the command code.
 
 ## Adoption levels
 
@@ -47,15 +48,15 @@ CQRS is not all or nothing. From simplest to most complete:
 |---|---|---|---|
 | **1. Code** | Separate command and query classes; same database. | None | Organizing a codebase that mixes rules and reports. |
 | **2. Models** | Same database, but read-specific tables or views. | Same transaction or materialized view | Complex reads on a database that still copes. |
-| **3. Replica** | Reads go to replicas of the same database. | Database replication | Scaling reads without changing the model. |
+| **3. Replica** | Reads go to replicas of the same database, with the same schema. On its own this is not CQRS; it usually comes with level 1 or 2. | Database replication | Scaling reads without changing the model. |
 | **4. Separate stores** | Writes in relational; reads in document, search or cache. | Events or CDC, asynchronous | Read shapes differ a lot or volume is much higher. |
 
 ## Eventual consistency in the UI
 
 At level 4, right after a command, the read model may not reflect the change yet. Ways to handle it:
 
-- Return the data needed to update the screen locally from the command (optimistic update).
-- Return the generated version and have the query wait until the projection reaches it.
+- Update the screen with the data the client itself sent in the command, without waiting for the query (optimistic update).
+- The command returns the version it produced (a counter that grows with every change to the order), and the query waits until the projection reaches that version.
 - Show honest intermediate states: "Payment processing".
 
 <Tradeoffs
@@ -85,7 +86,7 @@ At level 4, right after a command, the read model may not reflect the change yet
 />
 
 <Pitfall title="Dual writes instead of projections">
-Writing to the write store and then to the read store in the same handler looks simple, but if the second write fails the models diverge forever. Use an outbox, CDC or persisted events to feed projections.
+Writing to the write store and then to the read store in the same handler looks simple, but if the second write fails, the models drift apart and nothing notices. Use an [outbox](../saga/) (store the event in a table in the same transaction as the data and publish it later), CDC or persisted events to feed projections.
 </Pitfall>
 
 <Pitfall title="A projection that cannot be rebuilt">

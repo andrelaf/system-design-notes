@@ -9,10 +9,16 @@ sidebar:
 import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Muitas tarefas precisam de **um único responsável** por vez: um job agendado, o primário de um banco, o dono de uma partição. **Eleição de líder** garante isso; **consenso** (Raft, Paxos) é o mecanismo que faz um grupo concordar mesmo com nós caindo. A regra de ouro é a **maioria**: só quem tem o voto de mais da metade lidera, e por isso dois líderes nunca têm maioria ao mesmo tempo.
+Muitas tarefas precisam de **um único responsável** por vez: um job agendado, o primário de um banco, o dono de uma partição. **Eleição de líder** garante isso; **consenso** (Raft, Paxos) é o mecanismo que faz um grupo concordar mesmo com nós caindo. A regra de ouro é a **maioria**: só quem recebe votos de mais da metade vira líder, e por isso uma mesma eleição nunca escolhe dois líderes. Um líder antigo, isolado ou pausado, ainda pode achar que lidera, por isso o recurso protegido precisa rejeitar as escritas dele.
 </TLDR>
 
+## O problema
+
+Um serviço de cobrança roda em 3 réplicas para sobreviver à perda de uma máquina. Toda madrugada, à 1h, um job gera as cobranças do dia. Se as 3 réplicas rodarem o job, cada cliente é cobrado 3 vezes. Se só uma réplica fixa rodar, o job para quando ela cair. As réplicas precisam escolher sozinhas **um único responsável** e trocar de responsável quando ele falhar.
+
 ## Formas de eleger
+
+Quase todas as formas usam um **lease**: um lock com prazo de validade (por exemplo, 10 s) que o dono precisa renovar antes de expirar. Se o líder cai, ele para de renovar, o lease expira e outro nó assume. etcd, Consul e ZooKeeper são serviços de coordenação que rodam consenso internamente e oferecem esse lock pronto.
 
 | Abordagem | Como | Quando |
 |---|---|---|
@@ -26,17 +32,18 @@ Muitas tarefas precisam de **um único responsável** por vez: um job agendado, 
 ```mermaid
 stateDiagram-v2
     accTitle: Diagrama: Raft em uma página
-    accDescr: Elementos: Líder, Seguidor, Candidato, timeout sem ouvir o líder, votos da maioria, outro líder com termo maior, descobre termo maior.
+    accDescr: Elementos: Líder, Seguidor, Candidato, timeout sem ouvir o líder, votos da maioria, ouve líder do termo atual ou maior, timeout sem maioria (nova eleição), descobre termo maior.
     state "Líder" as Lider
     [*] --> Seguidor
     Seguidor --> Candidato: timeout sem ouvir o líder
     Candidato --> Lider: votos da maioria
-    Candidato --> Seguidor: outro líder com termo maior
+    Candidato --> Seguidor: ouve líder do termo atual ou maior
+    Candidato --> Candidato: timeout sem maioria (nova eleição)
     Lider --> Seguidor: descobre termo maior
 ```
 
 - O tempo é dividido em **termos** numerados. Cada termo tem no máximo um líder.
-- Um seguidor que não recebe heartbeat dentro de um **timeout aleatório** vira candidato e pede votos.
+- Um seguidor que não recebe heartbeat (mensagem periódica do líder dizendo que está vivo) dentro de um **timeout aleatório** vira candidato e pede votos.
 - Cada nó vota uma vez por termo. Com maioria, o candidato vira líder.
 - O líder replica entradas de log; uma entrada é **confirmada** quando a maioria a gravou.
 
@@ -50,7 +57,7 @@ Três nós toleram uma falha; cinco toleram duas. Quatro nós toleram só uma, c
 
 ## Fencing tokens
 
-Um líder pode pausar (GC longo, VM congelada), perder o lease sem perceber e voltar escrevendo como se ainda liderasse. A proteção é um **fencing token**: um número que cresce a cada nova eleição (o termo). O recurso protegido rejeita escritas com token menor que o último visto.
+Volte ao job de cobrança. A réplica A é líder e congela 15 s numa migração de VM; o lease de 10 s expira. A réplica B assume e gera as cobranças. Quando A volta, ainda se acha líder e grava cobranças repetidas. A proteção é um **fencing token**: um número que cresce a cada troca de líder (no Raft, o termo; no etcd, a revisão da chave; no ZooKeeper, o zxid). O recurso protegido rejeita escritas com token menor que o último visto.
 
 <Tradeoffs
   pros={[
@@ -86,13 +93,13 @@ Lease baseado em relógio local supõe que os relógios andam juntos e que o pro
 <Flashcards
   cards={[
     { q: 'Por que exigir maioria evita dois líderes?', a: 'Porque duas maiorias do mesmo grupo sempre têm pelo menos um nó em comum, e cada nó vota uma única vez por termo.' },
-    { q: 'Quantos nós são necessários para tolerar duas falhas?', a: 'Cinco (2f + 1 com f = 2).' },
+    { q: 'Lease no etcd ou Raft embutido: quando usar cada um?', a: 'Lease no etcd quando a aplicação só precisa de um dono por vez e pode delegar o consenso a um serviço pronto. Raft embutido quando o próprio sistema replica dados e precisa que líder e log concordem, como em bancos distribuídos.' },
     { q: 'Para que serve um fencing token?', a: 'Para que o recurso rejeite escritas de um líder antigo que voltou de uma pausa achando que ainda lidera.' },
     { q: 'Por que o timeout de eleição no Raft é aleatório?', a: 'Para evitar que vários seguidores virem candidatos ao mesmo tempo e dividam os votos indefinidamente.' },
   ]}
 />
 
-<Related slugs={['data/replication', 'reliability/resilience-patterns', 'data/cap-pacelc', 'architecture/service-discovery']} />
+<Related slugs={['distributed-patterns/consensus-quorum', 'data/replication', 'reliability/resilience-patterns', 'architecture/service-discovery']} />
 
 ## Para aprofundar
 

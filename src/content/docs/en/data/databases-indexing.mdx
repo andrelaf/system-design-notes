@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 Choosing a database means choosing **the shape of the data** (tables, documents, key-value, columns, graphs) and **the engine that stores it on disk** (B-tree or LSM). Indexes are extra structures that make reads fast at the cost of space and more expensive writes. The access pattern decides all of it.
 </TLDR>
 
+## The problem
+
+A store keeps 50 million customers in one table. Login looks the customer up by email and takes ~8 s, because the database reads the whole table on every attempt. Meanwhile, the data team sums the month's sales on the same database, and the report competes with checkout for CPU and disk. Both problems share a root: the way the data is stored does not match the question being asked.
+
 ## Database families
 
 | Family | Model | Shines at | Struggles with | Examples |
@@ -46,12 +50,16 @@ flowchart TB
     end
 ```
 
+In a **B-tree**, data lives in 8 to 16 KB pages of sorted keys, and each write changes the page where the key lives. In an **LSM-tree** (log-structured merge-tree), a write goes to a sequential on-disk log, which provides durability, and to a sorted in-memory table, the memtable. When the memtable fills up, it becomes a sorted, immutable file, an SSTable. In the background, compaction merges SSTables and drops old versions.
+
+Since a key may live in any SSTable, each file has a bloom filter: a small structure that answers "this key is definitely not here" and saves opening the file (see [probabilistic structures](../probabilistic-structures/)).
+
 | | B-tree | LSM-tree |
 |---|---|---|
-| Writes | Updates pages in place; random I/O | Appends in memory and writes sequentially; very fast |
+| Writes | Updates pages in place; random I/O | Appends to the log and the memtable; flushes in sequential batches; very fast |
 | Reads | Predictable: few pages per lookup | May check several files; uses bloom filters |
 | Hidden cost | Page fragmentation | Background compaction uses CPU and I/O |
-| Used in | PostgreSQL, MySQL InnoDB, SQL Server | Cassandra, RocksDB, ScyllaDB, LevelDB |
+| Used in | PostgreSQL (indexes), MySQL InnoDB and SQL Server (tables and indexes) | Cassandra, RocksDB, ScyllaDB, LevelDB |
 
 ## Indexes
 
@@ -70,9 +78,9 @@ With a fan-out of 400, a tree of height 3 already addresses 64 million keys. Tha
 
 ### Index types
 
-- **Primary / clustered**: defines the physical order of the data. Only one.
+- **Clustered**: the table itself is stored in index order, so there can be only one. In MySQL InnoDB it is always the primary key; PostgreSQL stores rows unordered (a heap) and all its indexes are secondary.
 - **Secondary**: points to the row (or to the primary key). Many allowed.
-- **Composite**: several columns in the declared order. `(customer_id, created_at)` serves `WHERE customer_id = ?` and `WHERE customer_id = ? ORDER BY created_at`, but not `WHERE created_at > ?` alone.
+- **Composite**: several columns in the declared order. `(customer_id, created_at)` serves `WHERE customer_id = ?` and `WHERE customer_id = ? ORDER BY created_at`, but not `WHERE created_at > ?` alone. Rule of thumb: columns compared by equality come before the column used for a range or sort.
 - **Covering**: includes every column the query needs, avoiding a trip to the table.
 - **Hash**: equality only, very fast.
 - **Inverted**: term to list of documents; the basis of text search.
@@ -86,7 +94,7 @@ With a fan-out of 400, a tree of height 3 already addresses 64 million keys. Tha
   ]}
   cons={[
     'Every index is updated on every write: more indexes, slower writes.',
-    'They take disk space and memory (buffer pool).',
+    'They take disk space and buffer pool memory, where the database caches pages.',
     'Unused indexes cost without delivering anything.',
   ]}
 />
@@ -98,7 +106,7 @@ With a fan-out of 400, a tree of height 3 already addresses 64 million keys. Tha
     'Prefer LSM for write-heavy workloads with key-based reads.',
   ]}
   avoid={[
-    'Indexing low-selectivity columns (e.g. booleans) without a partial filter.',
+    'Indexing low-selectivity columns, with few distinct values (e.g. booleans), without a partial filter.',
     'Creating indexes "just in case" on write-heavy tables.',
     'Picking a database by fashion instead of access pattern.',
   ]}

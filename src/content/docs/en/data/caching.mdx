@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 A cache is a fast, disposable copy of data that is expensive to get. It cuts latency and shields the source, but creates a second version of the truth. The decisions are **where** to put it, **how** to fill and update it, **when** to expire it and **what to do** when many requests miss at once.
 </TLDR>
 
+## The problem
+
+A product page queries the database on every visit to build price, description and reviews, in ~40 ms. During a sale, 20,000 visits per second arrive, almost all for the same 200 featured products. The database burns its CPU answering the same question thousands of times per second.
+
 ## Why it works
 
 Real access is not uniform. A small slice of data gets most reads: the product on the home page, the profile of whoever is online, the config read on every request. Keeping that hot slice in memory serves most reads without touching the source.
@@ -33,14 +37,14 @@ With a 1 ms cache, a 40 ms database and a 90% hit ratio: T = 0.9 × 1 + 0.1 × 4
 ```mermaid
 flowchart TB
     accTitle: Diagram: Where the cache lives
-    accDescr: Elements: Browser, CDN / edge, Gateway, Application local cache, Distributed cache Redis, Memcached, Database.
-    U["Browser"] --> CDN["CDN / edge"] --> GW["Gateway"] --> APP["Application<br/>local cache"] --> DC["Distributed cache<br/>Redis, Memcached"] --> DB[("Database")]
+    accDescr: Elements: Browser, CDN / edge, Application local cache, Distributed cache Redis, Memcached, Database.
+    U(["Browser"]) --> CDN["CDN / edge"] --> APP["Application<br/>local cache"] --> DC["Distributed cache<br/>Redis, Memcached"] --> DB[("Database")]
 ```
 
 | Layer | Latency | Scope | Watch out |
 |---|---|---|---|
 | Browser / client | no network | one user | Hard to invalidate; use `Cache-Control` and URL versioning |
-| CDN | a few ms | all users in a region | Do not cache personalized responses by mistake |
+| CDN | ~10 to 30 ms (close to the user) | all users in a region | Do not cache personalized responses by mistake |
 | Application memory | nanoseconds | one instance | Each instance has its own copy; they drift apart |
 | Distributed cache | ~1 ms | all instances | One more system to run and size |
 
@@ -50,27 +54,29 @@ flowchart TB
 |---|---|---|
 | **Cache-aside** | The app reads the cache; on a miss, fetches from the source and writes to the cache. | The most common pattern; the cache holds only what is requested. |
 | **Read-through** | The cache itself fetches from the source on a miss. | When the library or provider offers it. |
-| **Write-through** | Writes to cache and source in the same operation. | Data read right after writing; the cache is never stale. |
+| **Write-through** | Writes to cache and source in the same operation. | Data read right after writing; the cache only goes stale if something writes to the source through another path. |
 | **Write-behind** | Writes to the cache and flushes to the source later, in batches. | Very write-heavy, loss-tolerant data (counters). |
 | **Write-around** | Writes only to the source; the cache fills on the next read. | Data written and rarely re-read. |
 
 ## Expiration and eviction
 
+**Expiration** removes data because it got too old; **eviction** removes data because memory ran out.
+
 - **TTL**: data expires after a time. Simple, and bounds how long data can be stale.
-- **LRU**: evicts what has gone unused the longest. A good general default.
-- **LFU**: evicts the least used. Protects popular items from being pushed out by a one-off scan.
+- **LRU** (least recently used): evicts what has gone unused the longest. A good general default.
+- **LFU** (least frequently used): evicts what has had the fewest accesses overall. Protects popular items from being pushed out by a one-off scan.
 - **Explicit invalidation**: on write, delete or update the key. Fresher, but more coupled.
 
 In practice, combine invalidation on write with a TTL as a safety net.
 
 ## Cache stampede
 
-A very hot key expires. In the same millisecond, 3 thousand requests miss and hit the database at once to recompute the same value. The database falls over, and the cache never gets refilled.
+A key read 15,000 times per second expires. Recomputing it takes 200 ms, and in that window about 3,000 requests miss and hit the database to compute the same thing. The database saturates, recomputation slows down further and the cache cannot be refilled.
 
 Defenses:
 
 - **Request coalescing**: only one request recomputes; the others wait for its result (per-key lock or *single flight*).
-- **TTL with jitter**: spread expirations (`TTL = 300 s ± 10%`) so keys created together do not expire together.
+- **TTL with jitter**: guards against the mass version of the problem, when many keys created together (during a warm-up, for example) expire at the same instant. Spread expirations with `TTL = 300 s ± 10%`.
 - **Probabilistic early expiration**: near the end of the TTL, a random request refreshes the key before it expires.
 - **Stale-while-revalidate**: serve the expired value while a background job fetches the new one.
 
@@ -119,7 +125,7 @@ If the system cannot work with an empty cache, the cache has become a database w
   ]}
 />
 
-<Related slugs={['data/consistency-models', 'data/databases-indexing', 'performance/littles-law', 'architecture/load-balancing']} />
+<Related slugs={['data/consistency-models', 'data/databases-indexing', 'architecture/cdn-edge', 'architecture/load-balancing']} />
 
 ## Further reading
 

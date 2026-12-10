@@ -14,20 +14,24 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 
 ## The problem
 
-A $200 bank transfer involves two writes: debit account A and credit account B. If the process dies between them, money vanishes. If two transfers read the same balance at the same time, both may approve a spend that only fit once. Transactional guarantees exist so developers do not have to solve these cases by hand on every line of code.
+A $200 bank transfer involves two writes: debit account A and credit account B. If the process dies between them, money vanishes. If two transfers read the same balance at the same time, both may approve a spend the balance could only cover once. Transactional guarantees exist so developers do not have to solve these cases by hand on every line of code.
 
 ## ACID, letter by letter
 
 | Letter | Promise | Typical implementation |
 |---|---|---|
-| **A**tomicity | Either every operation in the transaction happens, or none does. | Undo/redo log, automatic rollback. |
+| **A**tomicity | Either every operation in the transaction happens, or none does. | A log that can undo or redo each change; automatic rollback. |
 | **C**onsistency | The transaction moves the database from one valid state to another, honoring keys, constraints and rules. | Database validations plus application rules. |
 | **I**solation | Concurrent transactions do not see each other's incomplete work. | Locks, MVCC (multiple versions per row). |
-| **D**urability | After commit, data survives process or power loss. | Write-ahead log with fsync, synchronous replication. |
+| **D**urability | After commit, data survives process or power loss. | A log written before the data (write-ahead log) and forced to disk with fsync; synchronous replication. |
 
 ### Isolation is not binary
 
 The "I" has the most nuance. Databases offer levels, each allowing some anomalies in exchange for performance:
+
+- **Dirty read**: reading what another transaction wrote but has not committed yet.
+- **Non-repeatable read**: reading the same row twice in a transaction and getting different values.
+- **Phantom**: rerunning a query by condition and seeing rows appear or disappear.
 
 | Level | Dirty read | Non-repeatable read | Phantoms | Note |
 |---|---|---|---|---|
@@ -36,7 +40,7 @@ The "I" has the most nuance. Databases offer levels, each allowing some anomalie
 | Repeatable read | prevented | prevented | possible* | MySQL InnoDB default. |
 | Serializable | prevented | prevented | prevented | Equivalent to running one transaction at a time. |
 
-\* Snapshot-based implementations avoid most phantoms but may allow *write skew*: two transactions read the same data, decide based on it and write to different rows, breaking a rule that only held for the set.
+\* The ANSI standard allows phantoms under Repeatable Read, but snapshot-based implementations (PostgreSQL, MySQL InnoDB) avoid most of them. The table also leaves out an anomaly that only Serializable prevents, *write skew*: two transactions read the same data, decide based on it and write to different rows, together breaking a rule that held for the set. The [Isolation levels](../isolation-levels/) note covers each case.
 
 ## BASE
 
@@ -50,10 +54,10 @@ The term appeared as a counterpoint, when internet systems needed more scale tha
 flowchart LR
     accTitle: Diagram: BASE
     accDescr: Elements: Write on node 1, Node 1: v2, async replication, Node 2: v1 → v2, Node 3: v1 → v2, Read on node 3.
-    W["Write on node 1"] --> N1["Node 1: v2"]
+    W(["Write on node 1"]) --> N1["Node 1: v2"]
     N1 -. "async replication" .-> N2["Node 2: v1 → v2"]
     N1 -. "async replication" .-> N3["Node 3: v1 → v2"]
-    R["Read on node 3"] --> N3
+    R(["Read on node 3"]) --> N3
 ```
 
 During the replication window, whoever reads from node 3 still sees `v1`. BASE accepts that on purpose.
@@ -70,14 +74,12 @@ The useful question is not which database to use, but **which guarantee each ope
 
 <Tradeoffs
   pros={[
-    'ACID: business rules protected by the database, simpler application code.',
-    'ACID: easy reasoning about concurrency.',
+    'ACID: business rules protected by the database, simpler application code and easy reasoning about concurrency.',
     'BASE: high availability and natural horizontal scaling.',
     'BASE: low latency, including across regions.',
   ]}
   cons={[
-    'ACID: coordination costs latency and caps write scale.',
-    'Distributed ACID: commits across nodes are expensive and failure-sensitive.',
+    'ACID: coordination costs latency and caps write scale, especially when a commit spans several nodes.',
     'BASE: the application must handle stale reads and conflicts.',
     'BASE: concurrency bugs only show up under load and are hard to reproduce.',
   ]}
@@ -107,13 +109,13 @@ A commit is only durable if the log really reached disk, or another machine. Set
 <Flashcards
   cards={[
     { q: 'What is the difference between the C in ACID and the C in CAP?', a: 'In ACID, it means honoring rules and constraints between valid states. In CAP, it means linearizability: all replicas behave like a single copy.' },
-    { q: 'What is write skew?', a: 'Two transactions read the same data set, each makes a decision that is valid in isolation and writes to different rows, jointly violating a global rule. Example: two doctors going off call at the same time, leaving nobody on duty.' },
-    { q: 'How does MVCC improve concurrency?', a: 'Each write creates a new row version. Readers see a consistent snapshot without blocking writers, and writers do not block readers.' },
+    { q: 'What is write skew?', a: 'Two transactions read the same data set, each makes a decision that is valid in isolation and writes to different rows, jointly violating a global rule. Example: checking plus savings must stay positive, and two simultaneous withdrawals, one from each account, leave the sum negative.' },
+    { q: 'What happens if the process crashes between the debit and the credit of a transfer done inside a transaction?', a: 'Neither account changes. On recovery, the database uses its log to discard the uncommitted debit: that is atomicity.' },
     { q: 'Why does "eventually consistent" not mean "inconsistent"?', a: 'Because convergence is guaranteed: with no new writes, replicas reach the same value. What is not guaranteed is when.' },
   ]}
 />
 
-<Related slugs={['data/cap-pacelc', 'data/consistency-models', 'data/replication', 'distributed-patterns/saga']} />
+<Related slugs={['data/cap-pacelc', 'data/consistency-models', 'data/isolation-levels', 'distributed-patterns/saga']} />
 
 ## Further reading
 

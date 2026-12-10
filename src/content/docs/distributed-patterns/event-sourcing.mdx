@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Em vez de sobrescrever uma linha com o estado atual, o sistema **acrescenta eventos imutáveis** (`ContaAberta`, `DepósitoFeito`, `SaqueFeito`) e calcula o estado aplicando-os em ordem. Você ganha histórico completo, auditoria e a capacidade de criar novas visões a partir do passado. Em troca, assume versionamento de eventos, snapshots e leituras via projeções.
+Em vez de sobrescrever uma linha com o estado atual, o sistema **acrescenta eventos imutáveis** (`ContaAberta`, `DepositoFeito`, `SaqueFeito`) e calcula o estado aplicando-os em ordem. Você ganha histórico completo, auditoria e a capacidade de criar novas visões a partir do passado. Em troca, assume versionamento de eventos, snapshots e leituras via projeções.
 </TLDR>
 
 ## Persistência tradicional versus eventos
@@ -19,7 +19,7 @@ Em vez de sobrescrever uma linha com o estado atual, o sistema **acrescenta even
 | **Estado atual** | `conta 42: saldo = 730` | "Qual o saldo agora?" | "Qual era o saldo em 3 de março, e por quê?" |
 | **Event sourcing** | `Aberta(0)`, `Depósito(1000)`, `Saque(200)`, `Saque(70)` | "O que aconteceu e quando?" | "Quais contas têm saldo acima de 500?" (precisa de projeção) |
 
-O livro-razão contábil funciona assim há séculos: ninguém apaga um lançamento, corrige-se com um lançamento novo.
+Seu extrato bancário já funciona assim: um estorno aparece como uma linha nova, nunca como uma linha apagada.
 
 ## Como funciona
 
@@ -35,6 +35,8 @@ flowchart LR
     ES --> P3["Projeção: antifraude"]
 ```
 
+O **agregado** é o objeto que guarda as regras de uma entidade de negócio, aqui a conta 42, e decide se um comando é aceito. Os eventos de um agregado formam um **stream**: a sequência ordenada de tudo o que aconteceu com ele.
+
 1. Chega um comando para a conta 42.
 2. O agregado carrega os eventos da conta e os aplica em ordem para obter o estado atual (**rehydration**).
 3. Valida a regra de negócio contra esse estado (saldo suficiente?).
@@ -43,11 +45,11 @@ flowchart LR
 
 ## Controle de concorrência
 
-Cada stream tem uma versão. Ao gravar, o agregado diz "espero que a última versão seja 17". Se outro comando gravou a versão 18 antes, a escrita é rejeitada e o comando é reprocessado com o estado novo. Isso evita locks e garante que duas decisões concorrentes não se baseiem no mesmo estado.
+Cada stream tem uma versão. Ao gravar, o agregado diz "espero que a última versão seja 17". Se outro comando gravou a versão 18 antes, a escrita é rejeitada e o comando é reprocessado com o estado novo. Isso dispensa locks: duas decisões podem partir do mesmo estado, mas só a primeira é gravada, e a segunda é refeita sobre o estado novo.
 
 ## Snapshots
 
-Uma conta com 80 mil eventos não pode ser reconstruída do zero a cada comando. Um **snapshot** guarda o estado calculado até uma versão, por exemplo a cada 500 eventos. A reidratação carrega o snapshot mais recente e aplica só os eventos posteriores.
+Uma conta com 80 mil eventos não deveria ser reconstruída do zero a cada comando. Um **snapshot** guarda o estado calculado até uma versão, por exemplo a cada 500 eventos. A reidratação carrega o snapshot mais recente e aplica só os eventos posteriores.
 
 Snapshots são otimização: podem ser apagados e recriados a partir dos eventos a qualquer momento.
 
@@ -56,7 +58,7 @@ Snapshots são otimização: podem ser apagados e recriados a partir dos eventos
 Eventos são para sempre, mas o formato muda. Estratégias:
 
 - **Upcasting**: ao ler um evento antigo, convertê-lo para a forma atual em memória.
-- **Novos tipos**: `EndereçoAlteradoV2` convive com `EndereçoAlterado`.
+- **Novos tipos**: `EnderecoAlteradoV2` convive com `EnderecoAlterado`.
 - **Campos opcionais com padrão**: adicionar sem quebrar leitores antigos.
 - **Nunca reescrever** eventos armazenados, salvo exigência legal (e aí com processo explícito).
 
@@ -64,20 +66,18 @@ Eventos são para sempre, mas o formato muda. Estratégias:
 
 - A ordem é garantida **dentro de um stream** (um agregado), não entre streams diferentes. Projeções que juntam vários agregados precisam tolerar eventos fora de ordem global.
 - Projeções guardam a posição do último evento processado e ignoram repetidos, porque a entrega costuma ser "pelo menos uma vez".
-- Em projeções que recebem a mesma entidade de fontes diferentes, a regra *last-write-wins* baseada na versão do evento evita que um evento atrasado sobrescreva um mais novo.
+- Em projeções que guardam só o estado mais recente, eventos da mesma entidade podem chegar fora de ordem. A projeção guarda a última versão aplicada de cada stream e descarta eventos com versão menor ou igual (*last-write-wins* por versão). Assim, um evento atrasado não sobrescreve um mais novo.
 
 <Tradeoffs
   pros={[
     'Auditoria completa e nativa: nada se perde.',
     'Viagem no tempo: reconstruir o estado em qualquer instante para depuração ou análise.',
     'Novas projeções podem ser criadas a partir de todo o histórico.',
-    'Escrita append-only é simples e rápida.',
   ]}
   cons={[
     'Consultas exigem projeções, normalmente eventualmente consistentes.',
     'Versionar eventos é trabalho contínuo e permanente.',
-    'Curva de aprendizado alta para o time.',
-    'Dados pessoais imutáveis conflitam com o direito ao esquecimento (exige técnicas como crypto-shredding).',
+    'Dados pessoais imutáveis conflitam com o direito ao esquecimento; a saída usual é o crypto-shredding: cifrar os dados de cada pessoa com uma chave própria e apagar a chave.',
   ]}
 />
 
@@ -95,7 +95,7 @@ Eventos são para sempre, mas o formato muda. Estratégias:
 />
 
 <Pitfall title="Eventos que descrevem tabelas, não fatos">
-`PedidoAtualizado { campos alterados }` é só um log de CRUD. Eventos úteis carregam intenção de negócio: `EndereçoDeEntregaCorrigido`, `PedidoCanceladoPeloCliente`. São eles que permitem novas leituras do passado.
+`PedidoAtualizado { campos alterados }` é só um log de CRUD. Eventos úteis carregam intenção de negócio: `EnderecoDeEntregaCorrigido`, `PedidoCanceladoPeloCliente`. São eles que permitem novas leituras do passado.
 </Pitfall>
 
 <Pitfall title="Event store como barramento de integração">
@@ -107,7 +107,7 @@ Expor os eventos internos do agregado diretamente para outros serviços acopla t
 <Flashcards
   cards={[
     { q: 'O que é rehydration?', a: 'Reconstruir o estado atual de um agregado aplicando, em ordem, todos os seus eventos, ou o snapshot mais recente mais os eventos posteriores.' },
-    { q: 'Para que servem snapshots?', a: 'Para evitar reaplicar milhares de eventos a cada comando. São uma otimização descartável, sempre recriável a partir dos eventos.' },
+    { q: 'Snapshot ou projeção: qual a diferença?', a: 'O snapshot guarda o estado de um agregado numa versão, só para acelerar a reidratação no lado de escrita. A projeção é uma visão de leitura montada a partir dos eventos para responder consultas.' },
     { q: 'Como o event sourcing lida com escritas concorrentes no mesmo agregado?', a: 'Com controle otimista de versão: a escrita informa a versão esperada e é rejeitada se outra escrita chegou antes.' },
     { q: 'Como corrigir um evento errado?', a: 'Acrescentando um evento compensatório ou de correção. Eventos já gravados não são alterados.' },
   ]}

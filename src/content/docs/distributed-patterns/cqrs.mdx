@@ -36,8 +36,9 @@ flowchart TB
 ```
 
 - **Comando**: intenção de mudar algo (`ConfirmarPedido`, `CancelarAssinatura`). Pode ser rejeitado. Não retorna dados de leitura, no máximo um identificador e o resultado.
-- **Consulta**: pergunta sem efeito colateral (`MeusPedidos`, `SaldoDisponível`).
-- **Projeção**: processo que transforma mudanças do lado de escrita em visões otimizadas para cada tela ou caso de uso.
+- **Consulta**: pergunta sem efeito colateral (`MeusPedidos`, `SaldoDisponivel`).
+- **Projeção**: visão de leitura otimizada para uma tela ou caso de uso. O **projetor** é o processo que a mantém atualizada a partir das mudanças do lado de escrita.
+- **CDC** (Change Data Capture): ler o log de alterações do banco de escrita e transformar cada mudança em evento, sem mexer no código dos comandos.
 
 ## Níveis de adoção
 
@@ -47,15 +48,15 @@ CQRS não é tudo ou nada. Do mais simples ao mais completo:
 |---|---|---|---|
 | **1. Código** | Classes de comando e de consulta separadas; mesmo banco. | Nenhuma | Organizar uma base que mistura regras e relatórios. |
 | **2. Modelos** | Mesmo banco, mas tabelas ou views específicas para leitura. | Na mesma transação ou por view materializada | Leituras complexas num banco que ainda aguenta. |
-| **3. Réplica** | Leituras vão para réplicas do mesmo banco. | Replicação do banco | Escalar leitura sem mudar o modelo. |
+| **3. Réplica** | Leituras vão para réplicas do mesmo banco, com o mesmo esquema. Sozinho não é CQRS; costuma acompanhar os níveis 1 ou 2. | Replicação do banco | Escalar leitura sem mudar o modelo. |
 | **4. Bancos distintos** | Escrita em relacional; leitura em documento, busca ou cache. | Eventos ou CDC, assíncrono | Leituras com formatos muito diferentes ou volume muito maior. |
 
 ## Consistência eventual na interface
 
 No nível 4, logo após um comando, o modelo de leitura ainda pode não refletir a mudança. Formas de lidar:
 
-- Retornar no comando os dados necessários para atualizar a tela localmente (atualização otimista).
-- Devolver a versão gerada e fazer a consulta esperar até a projeção alcançá-la.
+- Atualizar a tela com os dados que o próprio cliente enviou no comando, sem esperar a consulta (atualização otimista).
+- O comando devolve a versão que gerou (um contador que cresce a cada mudança do pedido), e a consulta espera até a projeção chegar a essa versão.
 - Exibir estados intermediários honestos: "Pagamento em processamento".
 
 <Tradeoffs
@@ -85,7 +86,7 @@ No nível 4, logo após um comando, o modelo de leitura ainda pode não refletir
 />
 
 <Pitfall title="Dupla escrita no lugar de projeção">
-Gravar no banco de escrita e depois no de leitura dentro do mesmo handler parece simples, mas se a segunda escrita falhar os modelos divergem para sempre. Use outbox, CDC ou eventos persistidos para alimentar as projeções.
+Gravar no banco de escrita e depois no de leitura dentro do mesmo handler parece simples, mas se a segunda escrita falhar, os modelos divergem sem que nada perceba. Use um [outbox](../saga/) (gravar o evento numa tabela na mesma transação do dado e publicá-lo depois), CDC ou eventos persistidos para alimentar as projeções.
 </Pitfall>
 
 <Pitfall title="Projeção que não pode ser refeita">

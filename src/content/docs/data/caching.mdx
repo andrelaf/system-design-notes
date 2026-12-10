@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 Cache é uma cópia rápida e descartável de um dado caro de obter. Ele reduz latência e protege a fonte, mas cria uma segunda versão da verdade. As decisões são **onde** colocar, **como** preencher e atualizar, **quando** expirar e **o que fazer** quando muitas requisições perdem o cache ao mesmo tempo.
 </TLDR>
 
+## O problema
+
+Uma página de produto consulta o banco a cada visita para montar preço, descrição e avaliações, em ~40 ms. Numa promoção, chegam 20 mil visitas por segundo, quase todas aos mesmos 200 produtos da vitrine. O banco gasta a CPU respondendo à mesma pergunta milhares de vezes por segundo.
+
 ## Por que funciona
 
 Acessos reais não são uniformes. Uma pequena parte dos dados recebe a maior parte das leituras: o produto da vitrine, o perfil de quem está online, a configuração lida a cada requisição. Guardar essa parte quente em memória atende a maioria das leituras sem tocar a fonte.
@@ -33,14 +37,14 @@ Com cache de 1 ms, banco de 40 ms e 90% de acerto: T = 0,9 × 1 + 0,1 × 40 = **
 ```mermaid
 flowchart TB
     accTitle: Diagrama: Onde fica o cache
-    accDescr: Elementos: Navegador, CDN / borda, Gateway, Aplicação cache local, Cache distribuído Redis, Memcached, Banco.
-    U["Navegador"] --> CDN["CDN / borda"] --> GW["Gateway"] --> APP["Aplicação<br/>cache local"] --> DC["Cache distribuído<br/>Redis, Memcached"] --> DB[("Banco")]
+    accDescr: Elementos: Navegador, CDN / borda, Aplicação cache local, Cache distribuído Redis, Memcached, Banco.
+    U(["Navegador"]) --> CDN["CDN / borda"] --> APP["Aplicação<br/>cache local"] --> DC["Cache distribuído<br/>Redis, Memcached"] --> DB[("Banco")]
 ```
 
 | Camada | Latência | Escopo | Cuidado |
 |---|---|---|---|
 | Navegador / cliente | zero rede | um usuário | Difícil invalidar; use `Cache-Control` e versionamento de URL |
-| CDN | poucos ms | todos os usuários de uma região | Não cachear respostas personalizadas por engano |
+| CDN | ~10 a 30 ms (perto do usuário) | todos os usuários de uma região | Não cachear respostas personalizadas por engano |
 | Memória local da aplicação | nanossegundos | uma instância | Cada instância tem sua cópia; divergem entre si |
 | Cache distribuído | ~1 ms | todas as instâncias | Mais um sistema para operar e dimensionar |
 
@@ -50,27 +54,29 @@ flowchart TB
 |---|---|---|
 | **Cache-aside** | A aplicação lê do cache; no miss, busca na fonte e grava no cache. | Padrão mais comum; o cache só guarda o que é pedido. |
 | **Read-through** | O próprio cache busca na fonte no miss. | Quando a biblioteca ou o provedor oferece isso. |
-| **Write-through** | Escreve no cache e na fonte na mesma operação. | Dados lidos logo após escrita; o cache nunca fica velho. |
+| **Write-through** | Escreve no cache e na fonte na mesma operação. | Dados lidos logo após escrita; o cache só fica velho se alguém escrever na fonte por outro caminho. |
 | **Write-behind** | Escreve no cache e grava na fonte depois, em lote. | Escrita muito intensa e tolerância a perda (contadores). |
 | **Write-around** | Escreve só na fonte; o cache é preenchido na próxima leitura. | Dados escritos e raramente relidos. |
 
 ## Expiração e despejo
 
+**Expiração** tira um dado porque ele ficou velho demais; **despejo** (eviction) tira um dado porque a memória acabou.
+
 - **TTL**: o dado expira após um tempo. Simples, e limita quanto tempo um dado pode ficar velho.
-- **LRU**: remove o que não é usado há mais tempo. Bom padrão geral.
-- **LFU**: remove o menos usado. Protege itens populares de serem expulsos por uma varredura pontual.
+- **LRU** (least recently used): remove o que não é usado há mais tempo. Bom padrão geral.
+- **LFU** (least frequently used): remove o que teve menos acessos no total. Protege itens populares de serem expulsos por uma varredura pontual.
 - **Invalidação explícita**: ao escrever, apaga ou atualiza a chave. Mais fresco, porém mais acoplado.
 
 Na prática, combine invalidação na escrita com um TTL como rede de segurança.
 
 ## Avalanche de misses (cache stampede)
 
-Uma chave muito acessada expira. No mesmo milissegundo, 3 mil requisições perdem o cache e vão ao banco ao mesmo tempo para recalcular o mesmo valor. O banco cai, e o cache nunca é repreenchido.
+Uma chave lida 15 mil vezes por segundo expira. Recalcular o valor leva 200 ms, e nesse intervalo cerca de 3 mil requisições perdem o cache e vão ao banco calcular a mesma coisa. O banco satura, o recálculo fica ainda mais lento e o cache não consegue ser repreenchido.
 
 Defesas:
 
 - **Request coalescing**: só uma requisição recalcula; as outras esperam o resultado (lock por chave ou *single flight*).
-- **TTL com jitter**: espalhe as expirações (`TTL = 300 s ± 10%`) para que chaves criadas juntas não expirem juntas.
+- **TTL com jitter**: protege contra a versão em massa do problema, quando muitas chaves criadas juntas (num aquecimento, por exemplo) expiram no mesmo instante. Espalhe as expirações com `TTL = 300 s ± 10%`.
 - **Expiração antecipada probabilística**: perto do fim do TTL, uma requisição aleatória renova a chave antes que ela expire.
 - **Stale-while-revalidate**: sirva o valor vencido enquanto um processo em segundo plano busca o novo.
 
@@ -119,7 +125,7 @@ Se o sistema não funciona com o cache vazio, o cache virou um banco sem durabil
   ]}
 />
 
-<Related slugs={['data/consistency-models', 'data/databases-indexing', 'performance/littles-law', 'architecture/load-balancing']} />
+<Related slugs={['data/consistency-models', 'data/databases-indexing', 'architecture/cdn-edge', 'architecture/load-balancing']} />
 
 ## Para aprofundar
 

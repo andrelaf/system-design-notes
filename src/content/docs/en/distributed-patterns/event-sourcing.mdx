@@ -19,7 +19,7 @@ Instead of overwriting a row with the current state, the system **appends immuta
 | **Current state** | `account 42: balance = 730` | "What is the balance now?" | "What was the balance on March 3, and why?" |
 | **Event sourcing** | `Opened(0)`, `Deposit(1000)`, `Withdrawal(200)`, `Withdrawal(70)` | "What happened and when?" | "Which accounts have a balance above 500?" (needs a projection) |
 
-Accounting ledgers have worked this way for centuries: nobody erases an entry, you correct it with a new one.
+Your bank statement already works this way: a refund shows up as a new line, never as a deleted one.
 
 ## How it works
 
@@ -35,6 +35,8 @@ flowchart LR
     ES --> P3["Projection: fraud detection"]
 ```
 
+The **aggregate** is the object that holds the rules for one business entity, here account 42, and decides whether a command is accepted. An aggregate's events form a **stream**: the ordered sequence of everything that happened to it.
+
 1. A command arrives for account 42.
 2. The aggregate loads the account's events and applies them in order to get the current state (**rehydration**).
 3. It checks the business rule against that state (enough balance?).
@@ -43,11 +45,11 @@ flowchart LR
 
 ## Concurrency control
 
-Each stream has a version. When writing, the aggregate says "I expect the last version to be 17". If another command wrote version 18 first, the write is rejected and the command is retried with the new state. This avoids locks and ensures two concurrent decisions are not based on the same state.
+Each stream has a version. When writing, the aggregate says "I expect the last version to be 17". If another command wrote version 18 first, the write is rejected and the command is retried with the new state. This avoids locks: two decisions may start from the same state, but only the first is stored, and the second is redone against the new state.
 
 ## Snapshots
 
-An account with 80 thousand events cannot be rebuilt from scratch on every command. A **snapshot** stores the computed state up to a version, for example every 500 events. Rehydration loads the latest snapshot and applies only the events after it.
+An account with 80 thousand events should not be rebuilt from scratch on every command. A **snapshot** stores the computed state up to a version, for example every 500 events. Rehydration loads the latest snapshot and applies only the events after it.
 
 Snapshots are an optimization: they can be deleted and recreated from events at any time.
 
@@ -64,20 +66,18 @@ Events are forever, but their shape changes. Strategies:
 
 - Order is guaranteed **within a stream** (one aggregate), not across streams. Projections combining several aggregates must tolerate events out of global order.
 - Projections store the position of the last processed event and skip duplicates, since delivery is usually "at least once".
-- In projections that receive the same entity from different sources, a *last-write-wins* rule based on event version keeps a late event from overwriting a newer one.
+- In projections that keep only the latest state, events for the same entity may arrive out of order. The projection stores the last applied version of each stream and discards events with an equal or lower version (*last-write-wins* by version). That way a late event never overwrites a newer one.
 
 <Tradeoffs
   pros={[
     'Full, native auditing: nothing is lost.',
     'Time travel: rebuild state at any instant for debugging or analysis.',
     'New projections can be built from the entire history.',
-    'Append-only writes are simple and fast.',
   ]}
   cons={[
     'Queries need projections, usually eventually consistent.',
     'Versioning events is ongoing, permanent work.',
-    'A steep learning curve for the team.',
-    'Immutable personal data conflicts with the right to be forgotten (needs techniques like crypto-shredding).',
+    'Immutable personal data conflicts with the right to be forgotten; the usual fix is crypto-shredding: encrypt each person\'s data with its own key and delete the key.',
   ]}
 />
 
@@ -95,7 +95,7 @@ Events are forever, but their shape changes. Strategies:
 />
 
 <Pitfall title="Events that describe tables, not facts">
-`OrderUpdated { changed fields }` is just a CRUD log. Useful events carry business intent: `DeliveryAddressCorrected`, `OrderCancelledByCustomer`. Those are what allow new readings of the past.
+`OrderUpdated { changed fields }` is just a CRUD log. Useful events carry business intent: `DeliveryAddressCorrected`, `OrderCanceledByCustomer`. Those are what allow new readings of the past.
 </Pitfall>
 
 <Pitfall title="The event store as an integration bus">
@@ -107,7 +107,7 @@ Exposing an aggregate's internal events directly to other services couples all o
 <Flashcards
   cards={[
     { q: 'What is rehydration?', a: 'Rebuilding an aggregate\'s current state by applying all its events in order, or the latest snapshot plus the events after it.' },
-    { q: 'What are snapshots for?', a: 'To avoid replaying thousands of events on every command. They are a disposable optimization, always recreatable from events.' },
+    { q: 'Snapshot or projection: what is the difference?', a: 'A snapshot stores one aggregate\'s state at a version, only to speed up rehydration on the write side. A projection is a read view built from events to answer queries.' },
     { q: 'How does event sourcing handle concurrent writes to the same aggregate?', a: 'With optimistic version control: the write states the expected version and is rejected if another write got there first.' },
     { q: 'How do you fix a wrong event?', a: 'By appending a compensating or correcting event. Stored events are not changed.' },
   ]}

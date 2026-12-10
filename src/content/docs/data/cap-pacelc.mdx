@@ -40,7 +40,7 @@ A frase popular sugere três combinações equivalentes (CA, CP, AP). Não são.
 - **P não é opcional.** Redes perdem pacotes, switches reiniciam, zonas de nuvem se isolam. Um sistema distribuído não escolhe se terá partições; escolhe apenas como se comportar durante elas.
 - **"CA" só existe sem distribuição.** Um banco em um único nó é "CA" porque não há rede entre réplicas para falhar. Basta adicionar uma réplica síncrona para a escolha voltar.
 - **A escolha não é global.** O mesmo sistema pode ser CP para "debitar saldo" e AP para "contar curtidas". A decisão é por operação, e às vezes por requisição.
-- **O mundo não é binário.** Entre "linearizável" e "qualquer coisa" existem vários níveis: leitura das próprias escritas, leituras monotônicas, consistência causal, staleness limitado.
+- **O mundo não é binário.** Entre "linearizável" e "qualquer coisa" existem vários níveis: leitura das próprias escritas, leituras monotônicas, consistência causal, atraso limitado (bounded staleness).
 
 Uma leitura mais útil do CAP é:
 
@@ -52,17 +52,19 @@ Partições são raras. O custo de consistência, por outro lado, é pago em **t
 
 > Se há **P**artição, escolha entre **A** e **C**; **E**lse (senão), escolha entre **L**atência e **C**onsistência.
 
-Por que existe troca sem falha? Porque para garantir que uma escrita é visível em todas as réplicas antes de confirmar, o líder precisa esperar a confirmação delas. Cada viagem de rede entre regiões custa dezenas de milissegundos. Confirmar só localmente e replicar depois é rápido, mas abre uma janela em que leitores podem ver o valor antigo.
+Por que existe troca sem falha? Porque para garantir que uma escrita é visível em todas as réplicas antes de confirmar, o líder precisa esperar que elas, ou um quórum delas, confirmem o recebimento. Cada viagem de rede entre regiões custa dezenas de milissegundos. Confirmar só localmente e replicar depois é rápido, mas abre uma janela em que leitores podem ver o valor antigo.
 
 ```mermaid
 flowchart TB
     accTitle: Diagrama: PACELC: o que acontece no dia a dia
-    accDescr: Elementos: Existe partição de rede agora?, Responder com o que tenho (prioriza A), Recusar ou esperar (prioriza C), Confirmar logo e replicar depois (prioriza L), Esperar as réplicas (prioriza C).
+    accDescr: Elementos: Existe partição de rede agora?, sim, Na partição: A ou C?, A: Responder com o que tenho, C: Recusar ou esperar, não, Sem partição: L ou C?, L: Confirmar logo e replicar depois, C: Esperar as réplicas.
     Q{"Existe partição<br/>de rede agora?"}
-    Q -- sim --> PA["Responder com o que tenho<br/>(prioriza A)"]
-    Q -- sim --> PC["Recusar ou esperar<br/>(prioriza C)"]
-    Q -- não --> EL["Confirmar logo e replicar depois<br/>(prioriza L)"]
-    Q -- não --> EC["Esperar as réplicas<br/>(prioriza C)"]
+    Q -->|"sim"| P{"Na partição:<br/>A ou C?"}
+    Q -->|"não"| E{"Sem partição:<br/>L ou C?"}
+    P -->|"A"| PA["Responder com o que tenho"]
+    P -->|"C"| PC["Recusar ou esperar"]
+    E -->|"L"| EL["Confirmar logo,<br/>replicar depois"]
+    E -->|"C"| EC["Esperar as réplicas"]
 ```
 
 ### Classificação de sistemas conhecidos
@@ -72,9 +74,9 @@ A tabela descreve o comportamento **padrão**. Quase todos permitem ajustar por 
 | Perfil | Comportamento | Exemplos típicos |
 |---|---|---|
 | **PA/EL** | Disponível na falha, rápido no dia a dia. Converge depois. | Cassandra, DynamoDB (leitura eventual), Riak |
-| **PC/EC** | Consistente sempre. Paga em latência e em indisponibilidade parcial. | Spanner, CockroachDB, etcd, ZooKeeper |
+| **PC/EC** | Consistente sempre. Paga em latência e em indisponibilidade parcial. | Spanner, CockroachDB, etcd |
 | **PA/EC** | Consistente no normal, mas prefere responder durante a falha. | MongoDB em algumas configurações |
-| **PC/EL** | Rápido no normal, mas se fecha durante a falha. | Raro; aparece em sistemas com cache local agressivo |
+| **PC/EL** | Rápido no normal, mas se fecha durante a falha. | Raro; o exemplo citado por Abadi é o PNUTS, do Yahoo |
 
 ## Ajustando o ponteiro: quóruns
 
@@ -84,6 +86,8 @@ Em sistemas com N réplicas, você escolhe quantas precisam confirmar uma escrit
 - Se **R + W ≤ N**, leituras podem não encontrar a última escrita. Você ganha velocidade e tolerância a falhas.
 
 Com N = 3, a configuração W = 2 e R = 2 tolera a perda de uma réplica e ainda garante sobreposição. W = 1 e R = 1 responde mais rápido, mas aceita leituras velhas.
+
+Sobreposição de quórum não equivale a linearizabilidade: escritas concorrentes ou que falharam pela metade ainda podem gerar leituras divergentes. Para isso é preciso consenso (veja [consenso e quórum](../../distributed-patterns/consensus-quorum/)).
 
 <Tradeoffs
   pros={[
@@ -128,7 +132,7 @@ Uma réplica assíncrona usada para leitura é uma escolha EL. Se o usuário sal
   ]}
 />
 
-<Related slugs={['data/replication', 'data/consistency-models', 'data/sharding', 'performance/littles-law']} />
+<Related slugs={['data/replication', 'data/consistency-models', 'data/sharding', 'distributed-patterns/consensus-quorum']} />
 
 ## Para aprofundar
 

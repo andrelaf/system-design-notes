@@ -52,17 +52,19 @@ Partitions are rare. The cost of consistency, however, is paid on **every** requ
 
 > If there is a **P**artition, choose between **A** and **C**; **E**lse, choose between **L**atency and **C**onsistency.
 
-Why is there a trade-off without failures? To guarantee that a write is visible on every replica before acknowledging it, the leader has to wait for them. Each network round trip between regions costs tens of milliseconds. Acknowledging locally and replicating later is fast, but opens a window in which readers may see the old value.
+Why is there a trade-off without failures? To guarantee that a write is visible on every replica before acknowledging it, the leader has to wait for them, or for a quorum of them, to acknowledge. Each network round trip between regions costs tens of milliseconds. Acknowledging locally and replicating later is fast, but opens a window in which readers may see the old value.
 
 ```mermaid
 flowchart TB
     accTitle: Diagram: PACELC: what happens on a normal day
-    accDescr: Elements: Is there a network partition right now?, Answer with what I have (favors A), Refuse or wait (favors C), Acknowledge now, replicate later (favors L), Wait for replicas (favors C).
+    accDescr: Elements: Is there a network partition right now?, yes, Partitioned: A or C?, A: Answer with what I have, C: Refuse or wait, no, Normal operation: L or C?, L: Acknowledge now, replicate later, C: Wait for replicas.
     Q{"Is there a network<br/>partition right now?"}
-    Q -- yes --> PA["Answer with what I have<br/>(favors A)"]
-    Q -- yes --> PC["Refuse or wait<br/>(favors C)"]
-    Q -- no --> EL["Acknowledge now, replicate later<br/>(favors L)"]
-    Q -- no --> EC["Wait for replicas<br/>(favors C)"]
+    Q -->|"yes"| P{"Partitioned:<br/>A or C?"}
+    Q -->|"no"| E{"Normal operation:<br/>L or C?"}
+    P -->|"A"| PA["Answer with what I have"]
+    P -->|"C"| PC["Refuse or wait"]
+    E -->|"L"| EL["Acknowledge now,<br/>replicate later"]
+    E -->|"C"| EC["Wait for replicas"]
 ```
 
 ### Classifying well-known systems
@@ -72,9 +74,9 @@ The table describes **default** behavior. Almost all of them can be tuned per op
 | Profile | Behavior | Typical examples |
 |---|---|---|
 | **PA/EL** | Available under failure, fast day to day. Converges later. | Cassandra, DynamoDB (eventual reads), Riak |
-| **PC/EC** | Always consistent. Pays in latency and partial unavailability. | Spanner, CockroachDB, etcd, ZooKeeper |
+| **PC/EC** | Always consistent. Pays in latency and partial unavailability. | Spanner, CockroachDB, etcd |
 | **PA/EC** | Consistent normally, but prefers to answer during failure. | MongoDB in some configurations |
-| **PC/EL** | Fast normally, but closes during failure. | Rare; shows up with aggressive local caching |
+| **PC/EL** | Fast normally, but closes during failure. | Rare; Abadi's example is Yahoo's PNUTS |
 
 ## Moving the dial: quorums
 
@@ -84,6 +86,8 @@ With N replicas, you choose how many must acknowledge a write (W) and how many a
 - If **R + W ≤ N**, reads may miss the latest write. You gain speed and fault tolerance.
 
 With N = 3, W = 2 and R = 2 tolerates losing one replica and still guarantees overlap. W = 1 and R = 1 answers faster but accepts stale reads.
+
+Quorum overlap is not linearizability: concurrent or partially failed writes can still produce divergent reads. That takes consensus (see [consensus and quorums](../../distributed-patterns/consensus-quorum/)).
 
 <Tradeoffs
   pros={[
@@ -128,7 +132,7 @@ An asynchronous replica used for reads is an EL choice. If a user saves their pr
   ]}
 />
 
-<Related slugs={['data/replication', 'data/consistency-models', 'data/sharding', 'performance/littles-law']} />
+<Related slugs={['data/replication', 'data/consistency-models', 'data/sharding', 'distributed-patterns/consensus-quorum']} />
 
 ## Further reading
 

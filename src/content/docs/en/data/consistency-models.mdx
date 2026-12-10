@@ -14,7 +14,7 @@ Consistency is not a switch, it is a ruler. At the strong end, the system behave
 
 ## The problem
 
-A user edits their display name, clicks save and the page reloads showing the old name. They save again. Then they see the new name, refresh, and the old one is back. No data was lost, but the experience is of a broken system. All of this fits inside "eventual consistency". Intermediate models exist to rule out exactly these behaviors without paying the full price of strong consistency.
+A user edits their display name, clicks save and the page reloads showing the old name. They save again. Then they see the new name, refresh, and the old one is back. No data was lost, but it feels like the system is broken. All of this fits inside "eventual consistency". Intermediate models exist to rule out exactly these behaviors without paying the full price of strong consistency.
 
 ## The ruler
 
@@ -31,7 +31,7 @@ From left to right: less coordination, lower latency, more availability, and mor
 |---|---|---|
 | **Linearizable** | Every operation appears to happen at a single instant between call start and end. Reads see the latest write in real time. | Consensus or a single leader per key; quorum latency. |
 | **Sequential** | Everyone sees operations in the same order, consistent with each client's order, but not necessarily with wall-clock time. | Global ordering. |
-| **Causal** | If one operation may have influenced another, everyone sees both in that order. Independent operations may appear in different orders. | Tracking dependencies (version vectors). |
+| **Causal** | If one operation may have influenced another, everyone sees both in that order. Independent operations may appear in different orders. | Tracking dependencies (version vectors, see [logical clocks](../../data-advanced/logical-clocks/)). |
 | **Eventual** | With no new writes, replicas converge. | Minimal. |
 
 ## Session guarantees
@@ -43,13 +43,13 @@ These are promises made **per client**, not to the whole system. Cheap and very 
 | **Read your writes** | Saving and not seeing your own change. | Read from the leader for a few seconds after writing; or send the written version and require a replica at that version or later. |
 | **Monotonic reads** | Seeing new data, then old data. | Pin the client to a replica (sticky) or track the last version read. |
 | **Monotonic writes** | Writes from the same client applied out of order. | A per-session sequence number. |
-| **Writes follow reads** | Replying to a comment others cannot see yet. | Carry the causal dependency with the write. |
+| **Writes follow reads** | Others seeing your reply before the comment it answers. | Carry the causal dependency with the write. |
 
 ## Causality in practice
 
-On a social network, Ana posts "Lost my dog" and later "Found him, he was at the neighbor's". Bruno comments "What a relief!" on the second post. Without causal consistency, Carla might see Bruno's comment before the post it answers, or see "What a relief!" next to "Lost my dog".
+In an order's chat, the store writes "Your order is out for delivery" and, after reading it, the customer replies "Great, I'm home until 6 pm". Without causal consistency, the courier, reading from another replica, may get the customer's reply before the store's message, or without it.
 
-Causal consistency fixes this without requiring a global order for everything: posts from people who do not interact may arrive in any order.
+Causal consistency fixes this without requiring a global order for everything: messages from unrelated orders may arrive in any order.
 
 ## Bounded staleness
 
@@ -94,7 +94,7 @@ Clocks on different machines drift by milliseconds or more. Ordering writes by w
 <Flashcards
   cards={[
     { q: 'What is the difference between linearizable and sequential?', a: 'Both impose a single global order. Linearizable requires that order to respect real time: if A finished before B started, A comes first. Sequential only requires respecting each client\'s own order.' },
-    { q: 'How do you implement "read your writes" with asynchronous replicas?', a: 'After a write, route that user\'s reads to the leader for a while; or store the write version (LSN) and only read from replicas that have applied it.' },
+    { q: 'How do you implement "read your writes" with asynchronous replicas?', a: 'After a write, route that user\'s reads to the leader for a while; or store the write\'s position in the replication log (its LSN, log sequence number) and only read from replicas that have applied it.' },
     { q: 'What does causal consistency allow that linearizability does not?', a: 'Concurrent operations with no causal relation may be seen in different orders by different clients. That removes the need for global coordination.' },
     { q: 'Why are session guarantees cheap?', a: 'Because they only apply to the client asking. The system does not coordinate every replica; it only ensures that client reads from a sufficiently up-to-date place.' },
   ]}

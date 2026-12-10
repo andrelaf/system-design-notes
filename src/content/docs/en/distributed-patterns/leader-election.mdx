@@ -9,10 +9,16 @@ sidebar:
 import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-Many tasks need **a single owner** at a time: a scheduled job, a database primary, a partition owner. **Leader election** ensures that; **consensus** (Raft, Paxos) is the mechanism that lets a group agree even as nodes fail. The golden rule is the **majority**: only whoever holds votes from more than half leads, so two leaders can never both have a majority.
+Many tasks need **a single owner** at a time: a scheduled job, a database primary, a partition owner. **Leader election** ensures that; **consensus** (Raft, Paxos) is the mechanism that lets a group agree even as nodes fail. The golden rule is the **majority**: only a node that wins votes from more than half becomes leader, so one election never picks two leaders. An old leader that was cut off or paused may still think it leads, so the protected resource must reject its writes.
 </TLDR>
 
+## The problem
+
+A billing service runs on 3 replicas so it survives losing a machine. Every night at 1 a.m., a job generates the day's charges. If all 3 replicas run it, every customer is charged 3 times. If one fixed replica runs it, the job stops when that replica dies. The replicas must pick **a single owner** on their own, and switch owners when it fails.
+
 ## Ways to elect
+
+Almost every approach relies on a **lease**: a lock with an expiry (say, 10 s) that the owner must renew before it runs out. If the leader dies, it stops renewing, the lease expires and another node takes over. etcd, Consul and ZooKeeper are coordination services that run consensus internally and offer this lock ready-made.
 
 | Approach | How | When |
 |---|---|---|
@@ -26,16 +32,17 @@ Many tasks need **a single owner** at a time: a scheduled job, a database primar
 ```mermaid
 stateDiagram-v2
     accTitle: Diagram: Raft on one page
-    accDescr: Elements: Follower, Candidate, timeout without hearing the leader, Leader, majority of votes, another leader with a higher term, discovers a higher term.
+    accDescr: Elements: Follower, Candidate, timeout without hearing the leader, Leader, majority of votes, hears a leader of current or higher term, timeout without a majority (new election), discovers a higher term.
     [*] --> Follower
     Follower --> Candidate: timeout without hearing the leader
     Candidate --> Leader: majority of votes
-    Candidate --> Follower: another leader with a higher term
+    Candidate --> Follower: hears a leader of current or higher term
+    Candidate --> Candidate: timeout without a majority (new election)
     Leader --> Follower: discovers a higher term
 ```
 
 - Time is split into numbered **terms**. Each term has at most one leader.
-- A follower that gets no heartbeat within a **randomized timeout** becomes a candidate and asks for votes.
+- A follower that gets no heartbeat (a periodic message from the leader saying it is alive) within a **randomized timeout** becomes a candidate and asks for votes.
 - Each node votes once per term. With a majority, the candidate becomes leader.
 - The leader replicates log entries; an entry is **committed** once a majority has stored it.
 
@@ -49,7 +56,7 @@ Three nodes tolerate one failure; five tolerate two. Four nodes tolerate only on
 
 ## Fencing tokens
 
-A leader can pause (long GC, frozen VM), lose its lease without noticing and come back writing as if it still led. The protection is a **fencing token**: a number that grows with each new election (the term). The protected resource rejects writes with a token lower than the last one it saw.
+Back to the billing job. Replica A is leader and freezes for 15 s during a VM migration; its 10 s lease expires. Replica B takes over and generates the charges. When A resumes, it still believes it leads and writes duplicate charges. The protection is a **fencing token**: a number that grows with every change of leader (the term in Raft, the key revision in etcd, the zxid in ZooKeeper). The protected resource rejects writes with a token lower than the last one it saw.
 
 <Tradeoffs
   pros={[
@@ -85,13 +92,13 @@ A lease based on the local clock assumes clocks move together and the process ne
 <Flashcards
   cards={[
     { q: 'Why does requiring a majority prevent two leaders?', a: 'Any two majorities of the same group share at least one node, and each node votes only once per term.' },
-    { q: 'How many nodes are needed to tolerate two failures?', a: 'Five (2f + 1 with f = 2).' },
+    { q: 'A lease in etcd or built-in Raft: when to use each?', a: 'A lease in etcd when the application only needs one owner at a time and can delegate consensus to an existing service. Built-in Raft when the system itself replicates data and needs leader and log to agree, as in distributed databases.' },
     { q: 'What is a fencing token for?', a: 'Letting the resource reject writes from an old leader that came back from a pause thinking it still leads.' },
     { q: 'Why is Raft\'s election timeout randomized?', a: 'To avoid several followers becoming candidates at once and splitting the vote indefinitely.' },
   ]}
 />
 
-<Related slugs={['data/replication', 'reliability/resilience-patterns', 'data/cap-pacelc', 'architecture/service-discovery']} />
+<Related slugs={['distributed-patterns/consensus-quorum', 'data/replication', 'reliability/resilience-patterns', 'architecture/service-discovery']} />
 
 ## Further reading
 
