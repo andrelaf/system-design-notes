@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Quando o produtor envia mais rápido do que o consumidor processa, a diferença vira fila, e uma fila sem limite cresce até acabar a memória ou até cada item esperar mais do que vale. **Backpressure** é o consumidor sinalizar "mais devagar" a quem envia. Quando não dá para desacelerar a origem, o sistema faz **descarte de carga**: recusa cedo o excesso, de preferência o menos importante. Mensagens que falham sempre vão para uma **fila de mensagens mortas** em vez de travar as outras.
+Quando o produtor envia mais rápido do que o consumidor processa, a diferença vira fila, e uma fila sem limite cresce até acabar a memória ou até cada item esperar mais do que vale. **Backpressure** é o consumidor sinalizar "mais devagar" a quem envia. Quando não dá para desacelerar a origem, o sistema faz **descarte de carga** (*load shedding*): recusa cedo o excesso, de preferência o menos importante. Mensagens que falham sempre vão para uma **fila de mensagens mortas** (*dead letter queue*, DLQ) em vez de travar as outras.
 </TLDR>
 
 ## O problema
@@ -23,28 +23,30 @@ O erro não foi o banco ficar lento. Foi aceitar trabalho sem limite enquanto n�
 ```mermaid
 flowchart TB
     accTitle: Diagrama: Como funciona
-    accDescr: Elementos: Produtor, Fila limitada (10 mil itens), Consumidor, cheia: espere ou receba 429/503, falhou 5 vezes, Fila de mensagens mortas.
-    P["Produtor"] --> Q[["Fila limitada<br/>(10 mil itens)"]]
+    accDescr: Elementos: Produtor, Fila limitada (~1.000 itens), Consumidor, cheia: espere ou receba 429/503, falhou 5 vezes, Fila de mensagens mortas.
+    P["Produtor"] --> Q[["Fila limitada<br/>(~1.000 itens)"]]
     Q --> C["Consumidor"]
     Q -.->|"cheia: espere ou<br/>receba 429/503"| P
     C -.->|"falhou 5 vezes"| D[["Fila de<br/>mensagens mortas"]]
 ```
 
 1. **Limite tudo**: filas, pools de conexão, número de requisições em andamento. Um limite transforma "morrer devagar" em "recusar rápido".
-2. **Propague o sinal**: quando o limite enche, o produtor recebe um sinal claro. Pode ser bloquear (o produtor espera), recusar (`429` ou `503` com `Retry-After`) ou reduzir a janela de envio.
-3. **Descarte o que não vale mais**: um pedido cujo cliente já desistiu (timeout de 2 segundos passado) não deve ser processado.
+2. **Propague o sinal**: quando o limite enche, o produtor recebe um sinal claro. Pode ser bloquear (o produtor espera), recusar (`429` ou `503` com `Retry-After`) ou reduzir a janela de envio (quantos itens o produtor pode mandar sem esperar confirmação).
+3. **Descarte o que não vale mais**: uma requisição cujo cliente já desistiu (timeout de 2 segundos passado) não deve ser processado.
 4. **Isole as mensagens venenosas**: uma mensagem que falha sempre vai para a fila de mensagens mortas, com o motivo, para análise e reprocessamento manual.
+
+No caso dos webhooks de pagamento: o serviço grava cada confirmação numa fila durável antes de responder `200`, e essa fila tem limite. Quando ela enche, o serviço responde `503` com `Retry-After`, e o provedor reenvia mais tarde, já que provedores de webhook costumam repetir com backoff. Nada que recebeu `200` fica só na memória.
 
 <Formula
   name="Lei de Little"
-  expr="itens na fila = taxa de chegada × tempo de espera"
+  expr="itens na fila = vazão × tempo de espera"
   terms={[
-    { sym: 'taxa de chegada', desc: 'itens por segundo que entram no sistema' },
+    { sym: 'vazão', desc: 'itens por segundo que passam pela fila; numa fila cheia, é a taxa em que o consumidor atende' },
     { sym: 'tempo de espera', desc: 'quanto cada item fica até ser atendido' },
   ]}
 />
 
-A Lei de Little dá o tamanho certo do limite. Se o consumidor atende 500 por segundo e cada item pode esperar no máximo 2 segundos, a fila não precisa de mais de ~1.000 itens. Qualquer item além disso vai esperar mais do que o permitido.
+A Lei de Little dá o tamanho certo do limite. Numa fila cheia, só entra um item quando outro sai, então a vazão é a do consumidor, e não a da chegada. Se o consumidor atende 500 por segundo e cada item pode esperar no máximo 2 segundos, a fila não precisa de mais de ~1.000 itens. Qualquer item além disso vai esperar mais do que o permitido.
 
 ## Formas de sinalizar
 
@@ -61,11 +63,11 @@ A Lei de Little dá o tamanho certo do limite. Se o consumidor atende 500 por se
 Quando é preciso recusar, recuse primeiro o que menos importa:
 
 - **Prioridade por tipo**: checkout e login passam; recomendações e telemetria são descartadas.
-- **Prioridade por idade**: pedidos que já esperaram mais que o timeout do cliente saem da fila sem processar.
-- **LIFO sob pressão**: em sobrecarga, atender os pedidos mais novos primeiro evita gastar tempo com pedidos cujo cliente já foi embora.
+- **Prioridade por idade**: requisições que já esperaram mais que o timeout do cliente saem da fila sem processar.
+- **LIFO sob pressão**: em sobrecarga, trocar a ordem da fila para último a chegar, primeiro a sair (LIFO) e atender as requisições mais novas primeiro. Isso evita gastar tempo com requisições cujo cliente já foi embora.
 
 <Pitfall title="Fila sem limite como amortecedor">
-Uma fila infinita parece absorver picos, mas só adia o problema e piora a latência de todos. Quando o pico passa, o sistema ainda vai levar minutos processando pedidos que ninguém espera mais. Defina um limite calculado pela Lei de Little e trate o excesso de forma explícita.
+Uma fila infinita parece absorver picos, mas só adia o problema e piora a latência de todos. Quando o pico passa, o sistema ainda vai levar minutos processando requisições que ninguém espera mais. Defina um limite calculado pela Lei de Little e trate o excesso de forma explícita.
 </Pitfall>
 
 <Pitfall title="Retry automático sobre uma mensagem venenosa">

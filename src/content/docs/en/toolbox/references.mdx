@@ -1,0 +1,99 @@
+---
+title: Reference sources
+description: Maps, guides and open standards architects consult day to day, organized by area, with what each one answers and when to use it.
+level: fundamental
+sidebar:
+  order: 5
+---
+
+import { TLDR, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Nobody memorizes the whole ecosystem. What sets an architect apart is knowing **where to look** and **what each source answers**. This page gathers open references maintained by foundations, cloud providers or the original authors: **ecosystem maps** (CNCF Landscape, Technology Radar), **security risk lists** (OWASP Top 10, CWE Top 25), **best-practice frameworks** (Well-Architected, the SRE books) and **pattern catalogs**. Use them as a starting point and always check the date of the latest revision.
+</TLDR>
+
+## How to use these sources
+
+- **A map is not a recommendation**: being on the CNCF Landscape means a project exists, not that it is mature. If the CNCF hosts the project, its level (sandbox, incubating or graduated) signals maturity. Most entries on the map are not CNCF projects and carry no such label.
+- **Risk lists are a floor, not a ceiling**: covering the OWASP Top 10 is the minimum. A verification standard such as ASVS says what to test in detail.
+- **The pillars apply beyond the vendor's cloud**: the Well-Architected pillars (reliability, security, cost...) make a good review checklist even outside AWS.
+- **Prefer the primary source**: the specification, RFC or official documentation before third-party articles.
+
+## Ecosystem overviews
+
+| Reference | What it answers | When to consult it |
+|---|---|---|
+| [**CNCF Landscape**](https://landscape.cncf.io/) | Which cloud native tools exist in each category (orchestration, observability, service mesh, databases) | When looking for alternatives to a piece of the platform |
+| [**CNCF projects**](https://www.cncf.io/projects/) | The maturity level of each project: sandbox, incubating or graduated | Before adopting a project in production |
+| [**Thoughtworks Technology Radar**](https://www.thoughtworks.com/radar) | Techniques, tools and platforms rated adopt, trial, assess or hold. It is one consultancy's opinion, not a neutral survey | To calibrate the hype around a new technology |
+
+## Security
+
+| Reference | What it answers | When to consult it |
+|---|---|---|
+| [**OWASP Top 10**](https://owasp.org/www-project-top-ten/) | The most critical risks in web applications, such as broken access control and injection | Security review of any web application |
+| [**OWASP API Security Top 10**](https://owasp.org/API-Security/) | Risks specific to APIs, such as broken object level authorization | When designing or reviewing a public API |
+| [**OWASP Top 10 for LLMs**](https://genai.owasp.org/llm-top-10/) | Risks of applications built on language models, such as prompt injection | When putting an LLM into production |
+| [**OWASP ASVS**](https://owasp.org/www-project-application-security-verification-standard/) | Application Security Verification Standard: a verifiable list of security requirements at three levels of rigor | To turn "be secure" into testable criteria |
+| [**OWASP Cheat Sheet Series**](https://cheatsheetseries.owasp.org/) | How to implement authentication, sessions, cryptography and other topics correctly | While writing the code |
+| [**CWE Top 25**](https://cwe.mitre.org/top25/) | The most dangerous software weaknesses in the CWE (Common Weakness Enumeration) catalog. A weakness is a type of flaw, such as SQL injection; a concrete flaw in a product gets a CVE | To prioritize findings from analysis tools |
+| [**MITRE ATT&CK**](https://attack.mitre.org/) | Tactics and techniques used by real attackers | Threat modeling and detection design |
+| [**NIST Cybersecurity Framework**](https://www.nist.gov/cyberframework) | A risk management model with six functions: govern, identify, protect, detect, respond and recover | To organize a security program |
+| [**SLSA**](https://slsa.dev/) | Supply-chain Levels for Software Artifacts: levels of assurance that a published artifact came from the expected source and build | When securing build pipelines and dependencies |
+
+## Architecture and cloud
+
+| Reference | What it answers | When to consult it |
+|---|---|---|
+| [**AWS Well-Architected**](https://aws.amazon.com/architecture/well-architected/) | Review questions organized into pillars: operational excellence, security, reliability, performance, cost and sustainability | Periodic review of an architecture |
+| [**Azure Architecture Center**](https://learn.microsoft.com/en-us/azure/architecture/) | Documented reference architectures and cloud patterns | When looking for a reference design for a scenario |
+| [**Google Cloud Architecture Center**](https://cloud.google.com/architecture) | Guides and reference architectures, including the Google Cloud Well-Architected Framework | Same, for Google Cloud |
+| [**The Twelve-Factor App**](https://12factor.net/) | Twelve practices for apps that run well in the cloud, such as storing config in environment variables | When preparing a service for containers |
+| [**C4 model**](https://c4model.com/) | How to draw architecture at four zoom levels: context, containers (apps and data stores, not Docker), components and code | When documenting a system |
+| [**arc42**](https://arc42.org/) | An architecture documentation template with standard sections | To structure a project's documentation |
+| [**Martin Fowler: Architecture**](https://martinfowler.com/architecture/) | Essays on microservices, evolving architecture and patterns | To understand where a pattern came from and its limits |
+
+## Patterns and integration
+
+| Reference | What it answers | When to consult it |
+|---|---|---|
+| [**microservices.io**](https://microservices.io/patterns/) | A catalog of microservice patterns, such as saga, outbox and API gateway | When splitting a system into services |
+| [**Enterprise Integration Patterns**](https://www.enterpriseintegrationpatterns.com/) | The classic messaging vocabulary: channels, routers, translators | When designing asynchronous integrations |
+| [**Google API Design Guide**](https://cloud.google.com/apis/design) | How to model resources, methods, errors and versions in APIs | When defining an API contract |
+| [**Microsoft REST API Guidelines**](https://github.com/microsoft/api-guidelines) | Microsoft's REST API guidelines, now split into Azure and Microsoft Graph: URLs, pagination, errors and versioning | To standardize APIs across teams |
+| [**RFC Editor**](https://www.rfc-editor.org/) | The official text of internet protocols: HTTP, TLS, OAuth, DNS | When the question is about the exact behavior of a protocol |
+
+## Reliability and operations
+
+| Reference | What it answers | When to consult it |
+|---|---|---|
+| [**Google SRE books**](https://sre.google/books/) | SLOs, error budgets, on-call, postmortems and removing toil | When building operations and reliability practices |
+| [**DORA**](https://dora.dev/) | Software delivery metrics from the DORA research program (deployment frequency, lead time, change failure rate and recovery time) and the capabilities that improve them | To measure and improve the delivery flow |
+| [**OpenTelemetry**](https://opentelemetry.io/docs/) | The open standard for traces, metrics and logs | When instrumenting services |
+| [**USE method**](https://www.brendangregg.com/usemethod.html) | A performance diagnosis checklist by utilization, saturation and errors | When investigating resource bottlenecks |
+
+## Data and distributed systems
+
+| Reference | What it answers | When to consult it |
+|---|---|---|
+| [**Jepsen analyses**](https://jepsen.io/analyses) | Independent tests of databases and queues under faults such as network partitions, process crashes and clock skew, showing whether advertised guarantees hold | Before trusting the consistency a database promises |
+| [**Use The Index, Luke**](https://use-the-index-luke.com/) | How SQL indexes work and how to write queries that use them | When tuning slow queries |
+| [**Papers We Love**](https://paperswelove.org/) | A community repository of computer science papers, with a distributed systems section (Paxos, Raft, Dynamo) | To read the original source of an idea |
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the CNCF Landscape?', a: 'An interactive map of cloud native projects and products, organized by category. It shows what exists, not what is mature. Only projects hosted by the CNCF have a maturity level (sandbox, incubating, graduated).' },
+    { q: 'Why is the OWASP Top 10 not enough as a security requirement?', a: 'It is an awareness document listing the most critical risks, not a verifiable standard. ASVS defines testable requirements, at three levels of rigor, that cover those risks and many more.' },
+    { q: 'Well-Architected or the C4 model: when do you use each?', a: 'Well-Architected is for reviewing the quality of an architecture with questions per pillar. C4 is for drawing and communicating the architecture at zoom levels.' },
+    { q: 'What should you do if a database promises strong consistency and you need to rely on it?', a: 'Check whether there is a Jepsen analysis for the version you use and read the cases where the guarantees failed, before basing business rules on them.' },
+  ]}
+/>
+
+<Related slugs={['architecture-practice/c4-model', 'security/authn-authz', 'reliability/observability', 'architecture-practice/adr-rfc']} />
+
+## Further reading
+
+- Every note on this site ends with the primary sources for its own topic; this page gathers the general-purpose ones.
+- [Azure cloud design patterns](https://learn.microsoft.com/en-us/azure/architecture/patterns/), with the problem, solution and caveats of each pattern.

@@ -1,0 +1,99 @@
+---
+title: Referências de consulta
+description: Mapas, guias e padrões abertos que arquitetos consultam no dia a dia, organizados por área, com o que cada um responde e quando usar.
+level: fundamental
+sidebar:
+  order: 5
+---
+
+import { TLDR, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Ninguém decora o ecossistema inteiro. O que diferencia um arquiteto é saber **onde consultar** e **o que cada fonte responde**. Esta página reúne referências abertas, mantidas por fundações, fornecedores de nuvem ou pelos próprios autores: **mapas do ecossistema** (CNCF Landscape, Technology Radar), **listas de riscos de segurança** (OWASP Top 10, CWE Top 25), **frameworks de boas práticas** (Well-Architected, livros de SRE) e **catálogos de padrões**. Use-as como ponto de partida e confira sempre a data da última revisão.
+</TLDR>
+
+## Como usar estas fontes
+
+- **Mapa não é recomendação**: estar no CNCF Landscape significa que o projeto existe, não que ele seja maduro. Se o projeto for hospedado pela CNCF, o nível dele (sandbox, incubating ou graduated) indica a maturidade. A maioria dos itens do mapa não é da CNCF e não tem esse selo.
+- **Listas de risco são piso, não teto**: cobrir o OWASP Top 10 é o mínimo. Um padrão de verificação, como o ASVS, diz o que testar em detalhe.
+- **Os pilares valem fora da nuvem do fornecedor**: os pilares do Well-Architected (confiabilidade, segurança, custo...) servem como roteiro de revisão mesmo fora da AWS.
+- **Prefira a fonte primária**: especificação, RFC ou documentação oficial antes de artigos de terceiros.
+
+## Panoramas do ecossistema
+
+| Referência | O que responde | Quando consultar |
+|---|---|---|
+| [**CNCF Landscape**](https://landscape.cncf.io/) | Quais ferramentas cloud native existem em cada categoria (orquestração, observabilidade, service mesh, bancos) | Ao procurar alternativas para uma peça da plataforma |
+| [**Projetos da CNCF**](https://www.cncf.io/projects/) | O nível de maturidade de cada projeto: sandbox, incubating ou graduated | Antes de adotar um projeto em produção |
+| [**Thoughtworks Technology Radar**](https://www.thoughtworks.com/radar) | Técnicas, ferramentas e plataformas classificadas em adotar, experimentar, avaliar ou segurar (usar com cautela). É a opinião de uma consultoria, não um levantamento neutro | Para separar moda de maturidade numa tecnologia nova |
+
+## Segurança
+
+| Referência | O que responde | Quando consultar |
+|---|---|---|
+| [**OWASP Top 10**](https://owasp.org/www-project-top-ten/) | Os riscos mais críticos em aplicações web, como controle de acesso quebrado e injeção | Revisão de segurança de qualquer aplicação web |
+| [**OWASP API Security Top 10**](https://owasp.org/API-Security/) | Os riscos específicos de APIs, como autorização por objeto quebrada | Ao projetar ou revisar uma API pública |
+| [**OWASP Top 10 para LLMs**](https://genai.owasp.org/llm-top-10/) | Riscos de aplicações com modelos de linguagem, como prompt injection | Ao colocar um LLM em produção |
+| [**OWASP ASVS**](https://owasp.org/www-project-application-security-verification-standard/) | Application Security Verification Standard: uma lista verificável de requisitos de segurança, em três níveis de rigor | Para transformar "ser seguro" em critérios testáveis |
+| [**OWASP Cheat Sheet Series**](https://cheatsheetseries.owasp.org/) | Como implementar corretamente autenticação, sessões, criptografia e outros temas | Na hora de escrever o código |
+| [**CWE Top 25**](https://cwe.mitre.org/top25/) | As fraquezas de software mais perigosas do catálogo CWE (Common Weakness Enumeration). Uma fraqueza é um tipo de erro, como injeção de SQL; a falha concreta num produto recebe um CVE | Para priorizar achados de ferramentas de análise |
+| [**MITRE ATT&CK**](https://attack.mitre.org/) | Táticas e técnicas usadas por atacantes reais | Ao modelar ameaças e criar regras de detecção |
+| [**NIST Cybersecurity Framework**](https://www.nist.gov/cyberframework) | Um modelo de gestão de risco em seis funções: governar, identificar, proteger, detectar, responder e recuperar | Para organizar um programa de segurança |
+| [**SLSA**](https://slsa.dev/) | Supply-chain Levels for Software Artifacts: níveis de garantia de que o artefato publicado veio do código e do build esperados | Ao proteger pipelines de build e dependências |
+
+## Arquitetura e nuvem
+
+| Referência | O que responde | Quando consultar |
+|---|---|---|
+| [**AWS Well-Architected**](https://aws.amazon.com/architecture/well-architected/) | Perguntas de revisão organizadas em pilares: excelência operacional, segurança, confiabilidade, desempenho, custo e sustentabilidade | Revisão periódica de uma arquitetura |
+| [**Azure Architecture Center**](https://learn.microsoft.com/en-us/azure/architecture/) | Arquiteturas de referência e padrões de nuvem documentados | Ao procurar um desenho de referência para um cenário |
+| [**Google Cloud Architecture Center**](https://cloud.google.com/architecture) | Guias e arquiteturas de referência, incluindo o Google Cloud Well-Architected Framework | Idem, no ecossistema Google Cloud |
+| [**The Twelve-Factor App**](https://12factor.net/) | Doze práticas para aplicações que rodam bem em nuvem, como guardar a configuração em variáveis de ambiente | Ao preparar um serviço para containers |
+| [**Modelo C4**](https://c4model.com/) | Como desenhar arquitetura em quatro níveis de zoom: contexto, contêineres (apps e bancos, não Docker), componentes e código | Ao documentar um sistema |
+| [**arc42**](https://arc42.org/) | Um modelo de documentação de arquitetura em seções padronizadas | Para estruturar a documentação de um projeto |
+| [**Martin Fowler: Architecture**](https://martinfowler.com/architecture/) | Ensaios sobre microsserviços, evolução de arquitetura e padrões | Para entender a origem e os limites de um padrão |
+
+## Padrões e integração
+
+| Referência | O que responde | Quando consultar |
+|---|---|---|
+| [**microservices.io**](https://microservices.io/patterns/) | Catálogo de padrões de microsserviços, como saga, outbox e API gateway | Ao decompor um sistema em serviços |
+| [**Enterprise Integration Patterns**](https://www.enterpriseintegrationpatterns.com/) | O vocabulário clássico de mensageria: canais, roteadores, tradutores | Ao desenhar integrações assíncronas |
+| [**Google API Design Guide**](https://cloud.google.com/apis/design) | Como modelar recursos, métodos, erros e versões em APIs | Ao definir o contrato de uma API |
+| [**Microsoft REST API Guidelines**](https://github.com/microsoft/api-guidelines) | Diretrizes da Microsoft para APIs REST, hoje divididas em Azure e Microsoft Graph: URLs, paginação, erros e versionamento | Para padronizar APIs entre times |
+| [**RFC Editor**](https://www.rfc-editor.org/) | O texto oficial dos protocolos da internet: HTTP, TLS, OAuth, DNS | Quando a dúvida é sobre o comportamento exato de um protocolo |
+
+## Confiabilidade e operação
+
+| Referência | O que responde | Quando consultar |
+|---|---|---|
+| [**Livros de SRE do Google**](https://sre.google/books/) | SLOs, orçamento de erros, plantão, postmortems e eliminação de trabalho manual | Ao montar práticas de operação e confiabilidade |
+| [**DORA**](https://dora.dev/) | As métricas de entrega de software do programa de pesquisa DORA (frequência de deploy, lead time, taxa de falha e tempo de recuperação) e as capacidades que as melhoram | Para medir e melhorar o fluxo de entrega |
+| [**OpenTelemetry**](https://opentelemetry.io/docs/) | O padrão aberto para traces, métricas e logs | Ao instrumentar serviços |
+| [**Método USE**](https://www.brendangregg.com/usemethod.html) | Um roteiro de diagnóstico de desempenho por utilização, saturação e erros | Ao investigar gargalos de recursos |
+
+## Dados e sistemas distribuídos
+
+| Referência | O que responde | Quando consultar |
+|---|---|---|
+| [**Análises do Jepsen**](https://jepsen.io/analyses) | Testes independentes de bancos e filas sob falhas como partição de rede, queda de processo e relógios dessincronizados, mostrando se as garantias anunciadas se sustentam | Antes de confiar na consistência prometida por um banco |
+| [**Use The Index, Luke**](https://use-the-index-luke.com/) | Como índices SQL funcionam e como escrever consultas que os usam | Ao otimizar consultas lentas |
+| [**Papers We Love**](https://paperswelove.org/) | Um repositório comunitário de artigos acadêmicos de ciência da computação, com uma seção de sistemas distribuídos (Paxos, Raft, Dynamo) | Para ler a fonte original de uma ideia |
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é o CNCF Landscape?', a: 'Um mapa interativo dos projetos e produtos cloud native, organizados por categoria. Ele mostra o que existe, não o que é maduro. Só os projetos hospedados pela CNCF têm nível de maturidade (sandbox, incubating, graduated).' },
+    { q: 'Por que o OWASP Top 10 não basta como requisito de segurança?', a: 'Porque é um documento de conscientização com os riscos mais críticos, não um padrão verificável. O ASVS define requisitos testáveis, em três níveis de rigor, que cobrem esses riscos e muitos outros.' },
+    { q: 'Quando usar Well-Architected e quando usar o modelo C4?', a: 'O Well-Architected serve para revisar a qualidade de uma arquitetura com perguntas por pilar. O C4 serve para desenhar e comunicar a arquitetura em níveis de zoom.' },
+    { q: 'O que fazer se um banco promete consistência forte e você precisa confiar nisso?', a: 'Consultar se há uma análise do Jepsen para a versão usada e ler os casos em que as garantias falharam, antes de basear regras de negócio nelas.' },
+  ]}
+/>
+
+<Related slugs={['architecture-practice/c4-model', 'security/authn-authz', 'reliability/observability', 'architecture-practice/adr-rfc']} />
+
+## Para aprofundar
+
+- Cada nota do site termina com as fontes primárias do próprio tema; esta página reúne as de uso geral.
+- [Catálogo de padrões de nuvem do Azure](https://learn.microsoft.com/en-us/azure/architecture/patterns/), com o problema, a solução e os cuidados de cada padrão.

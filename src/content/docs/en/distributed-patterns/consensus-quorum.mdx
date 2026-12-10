@@ -14,7 +14,7 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 
 ## The problem
 
-Three replicas hold an account balance. A network partition cuts replica A off from replicas B and C. One client reaches A and debits 80; another reaches B and debits 50 from the same balance of 100. If each side accepts the write on its own, when the network heals there are two incompatible histories and no rule says which one wins.
+Three replicas hold an account balance. A network partition cuts replica A off from replicas B and C. One client reaches A and debits 80; another reaches B and debits 50 from the same balance of 100. Together the debits add up to 130. If each side accepts the write on its own, when the network heals there are two incompatible histories and no rule says which one wins.
 
 The way out is to require that every decision is approved by a group that **always overlaps** any other group able to decide. With 3 nodes, that is the majority: 2. The side holding only A cannot decide anything.
 
@@ -36,7 +36,7 @@ The way out is to require that every decision is approved by a group that **alwa
 | 5 | 3 | 2 | Allows maintenance with one failure at the same time |
 | 7 | 4 | 3 | Rare: every write waits for more nodes |
 
-Consensus clusters have an **odd** size because one more node on an even count does not raise tolerance, only latency.
+Consensus clusters have an **odd** size because going from an odd count to the next even one (3 to 4, say) does not raise fault tolerance: it only raises the quorum and the latency.
 
 ## Replicated log
 
@@ -52,24 +52,24 @@ sequenceDiagram
     L->>F1: append entry 41 to the log
     L->>F2: append entry 41 to the log
     F1-->>L: written
-    Note over L: 2 of 3 wrote it: entry 41 committed
+    Note over L: leader + Follower 1 = 2 of 3: entry 41 committed
     L-->>C: ok
     F2-->>L: written (late, no problem)
 ```
 
 Instead of agreeing on each value in isolation, the nodes agree on the **order of a log** of commands. Each node applies the log in the same order to its copy of the state, and they all reach the same result. This is **state machine replication**.
 
-- **Commit**: an entry is committed only once a majority has written it to disk. The slow follower does not delay the answer.
-- **Terms**: each leader mandate has a number. Messages from an old term are refused, which stops an isolated leader from going on deciding.
-- **Reads**: reading from the leader without checking can return stale data if it already lost its role without knowing. Linearizable reads confirm leadership with a majority before answering, or rely on a **lease** with bounded clock drift.
+- **Commit**: an entry is committed only once a majority has written it to disk, and the leader counts as one vote. The slow follower does not delay the answer.
+- **Terms**: every election starts a new, numbered term. Nodes refuse messages from an older term, and a leader that sees a higher term steps down. An old leader coming back from a partition can no longer get anything written.
+- **Reads**: reading from the leader without checking can return stale data if it has already been replaced without knowing it. A **linearizable** read (one that always sees the latest committed write) confirms leadership with a majority before answering. The alternative is a **lease**: the majority promises not to elect another leader for a few seconds, and the leader answers on its own during that window, as long as clock drift stays within a known bound.
 
 ## Paxos in one sentence
 
-Paxos solves the same problem in two phases: a proposer asks a majority to promise to ignore older proposals (**prepare**) and then asks them to accept a value (**accept**), inheriting any value a member of that majority already accepted. Raft reorganizes these ideas around a strong leader and a log, which makes it easier to implement and explain.
+Paxos solves the same problem in two phases: a proposer asks a majority to promise to ignore older proposals (**prepare**) and then asks them to accept a value (**accept**); if any member of that majority has already accepted a value, the proposer must reuse the one from the highest-numbered proposal instead of its own. Raft reorganizes these ideas around a strong leader and a log, which makes it easier to implement and explain.
 
 ## Quorums in leaderless databases
 
-Dynamo-style databases have no leader. Each write goes to N replicas and waits for W answers; each read asks R replicas.
+Dynamo-style databases such as Cassandra and Riak have no leader. Each write goes to N replicas and waits for W answers; each read asks R replicas.
 
 <Formula
   name="A read sees the latest committed write"
@@ -81,7 +81,7 @@ Dynamo-style databases have no leader. Each write goes to N replicas and waits f
   ]}
 />
 
-With N = 3, W = 2 and R = 2, every read overlaps at least one replica holding the latest write. With W = 1 and R = 1 everything is faster and more available, but reads may return stale data. Unlike Raft, this does not order concurrent writes: conflicts are settled with timestamps, vector clocks or CRDTs.
+With N = 3, W = 2 and R = 2, every read overlaps at least one replica holding the latest write. With W = 1 and R = 1 everything is faster and more available, but reads may return stale data. Unlike Raft, this does not order concurrent writes: conflicts are settled with timestamps (last write wins), vector clocks (which detect concurrent writes so the application can decide) or CRDTs (data types that merge on their own without conflicts).
 
 <Pitfall title="A consensus cluster split across two regions">
 With 4 nodes, 2 in each region, a network failure between the regions leaves each side with 2 nodes and neither has a majority: the system stops accepting writes. Use an odd count spread over at least three locations (for example 2 + 2 + 1), so that losing a whole location still leaves a majority.
@@ -112,7 +112,7 @@ Every committed write needs at least one round trip to a majority and a disk wri
   ]}
   avoid={[
     'Data where losing the order between concurrent writes is acceptable and availability comes first.',
-    'Building your own protocol instead of using etcd, ZooKeeper or the database consensus layer.',
+    'Building your own protocol instead of using etcd, ZooKeeper or the database\'s built-in consensus.',
   ]}
 />
 

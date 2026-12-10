@@ -23,15 +23,15 @@ What you want is the opposite: growing from 8 to 9 nodes should only move the sl
 ```mermaid
 flowchart TB
     accTitle: Diagram: How it works
-    accDescr: Elements: Key: session-42, hash of the key, Position 0x7A on the ring, Ring from 0 to 2^32, nodes at fixed positions, First node going clockwise, Node B, vnode B-3, replicas, The next 2, distinct nodes.
+    accDescr: Elements: Key: session-42, hash of the key, Position 0x7A on the ring, Ring from 0 to 2^32 − 1, nodes at fixed positions, First node going clockwise, Node B, vnode B-3, replicas, The next 2, distinct nodes.
     K["Key: session-42"] -->|"hash of the key"| P["Position 0x7A on the ring"]
-    A["Ring from 0 to 2^32<br/>nodes at fixed positions"] --> W
+    A["Ring from 0 to 2^32 − 1<br/>nodes at fixed positions"] --> W
     P --> W{"First node going<br/>clockwise"}
     W --> B["Node B<br/>(vnode B-3)"]
     B -.->|"replicas"| R["The next 2<br/>distinct nodes"]
 ```
 
-1. **The ring** is the output space of the hash function (say 0 to 2³²) with its ends joined.
+1. **The ring** is the output space of the hash function (say 0 to 2³² − 1) with its ends joined.
 2. **Each node** gets one or more positions on the ring, computed by hashing its identifier.
 3. **Each key** goes through the same hash and walks clockwise to the first node. That node owns it.
 4. **When a node joins**, it takes over only the slice between its position and the previous node. When it leaves, its slice passes to the next neighbor. The rest of the ring is untouched.
@@ -48,7 +48,7 @@ flowchart TB
 
 With one position per node, ring slices come out very uneven, and one node can hold twice the keys of another. The fix is **virtual nodes** (vnodes): each physical machine takes tens or hundreds of positions (`B-1`, `B-2`, ...).
 
-- **Balance**: with 100 to 200 vnodes per machine, the load gap between nodes drops to a few percent.
+- **Balance**: with 100 to 200 vnodes per machine, each node's load usually stays within 10% of the average, versus 2x gaps or worse with a single position.
 - **Uneven capacity**: a machine with twice the memory gets twice the vnodes.
 - **Gentle failure**: when a node dies, its slices spread across many neighbors instead of landing on one.
 
@@ -61,22 +61,22 @@ To keep 3 copies, the owner is the first node clockwise and the replicas are the
 | Technique | Idea | Good for | Limit |
 |---|---|---|---|
 | **Ring with vnodes** | Key goes to the next node on the ring | Clusters that change size, neighbor-based replicas | Must keep the position table |
-| **Rendezvous (HRW)** | For each key, compute `hash(key, node)` for every node and pick the highest | Few nodes, nothing to store | O(N) cost per key |
-| **Jump hash** | A function mapping key and N to a bucket, no table | Perfect, very fast distribution | Nodes can only join or leave at the end of the list |
+| **Rendezvous (HRW, highest random weight)** | For each key, compute `hash(key, node)` for every node and pick the highest | Few nodes, nothing to store | O(N) cost per key |
+| **Jump hash** | A function mapping key and N to a bucket, no table | Near-perfect balance, very fast | Nodes can only join or leave at the end of the list |
 | **Directory** | Explicit table from key or range to node | Moving specific customers | The directory becomes a critical dependency |
 
 ## Where it shows up
 
-- **Distributed caches**: Memcached and Redis clients use the ring to pick a server without a coordinator.
+- **Distributed caches**: Memcached clients (such as ketama-based ones) use the ring to pick a server without a coordinator. Redis Cluster takes another route: it splits keys into 16,384 fixed slots and moves whole slots between nodes.
 - **Leaderless databases**: Cassandra and the Dynamo model use the ring to decide owner and replicas.
-- **Load balancers with affinity**: send the same user to the same server even as the pool changes.
+- **Load balancers with affinity**: send the same user to the same server, and only a small fraction moves when the pool grows or shrinks.
 
 <Pitfall title="Replicas on the same machine">
 With vnodes, the next points on the ring may belong to the same physical server. If replica selection does not skip repeats, all three copies of a key end up on one machine and a single failure loses them all. Walk the ring until you find N distinct machines, ideally in distinct zones.
 </Pitfall>
 
 <Pitfall title="A hot key stays hot">
-Consistent hashing spreads keys, not traffic. A single heavily read key (a celebrity profile, the product on sale) still goes to the same node. Handle that with a local cache, extra replicas for that key only, or salting.
+Consistent hashing spreads keys, not traffic. A single heavily read key (a celebrity profile, the product on sale) still goes to the same node. Handle that with a local cache, extra replicas for that key only, or salting (suffixing the key, like `product-9#0..7`, to spread it over several nodes).
 </Pitfall>
 
 <Tradeoffs
@@ -111,7 +111,7 @@ Consistent hashing spreads keys, not traffic. A single heavily read key (a celeb
     { q: 'What is consistent hashing?', a: 'A scheme where keys and nodes take positions on the same hash ring, and each key belongs to the first node clockwise. Changing a node only moves keys in the neighboring slice.' },
     { q: 'Why use virtual nodes?', a: 'One position per node produces uneven slices. Many positions per machine balance the load and spread the data of a failed node across many neighbors.' },
     { q: 'Ring with vnodes or rendezvous hashing?', a: 'The ring scales well to many nodes and makes neighbor-based replicas easy. Rendezvous is simpler and stateless, but computes one hash per node for every key.' },
-    { q: 'What happens if two clients have different node lists?', a: 'They compute different owners for the same key: one writes to a node and the other reads from another. Membership must be distributed consistently, via gossip or a configuration service.' },
+    { q: 'What happens if two clients have different node lists?', a: 'They compute different owners for the same key: one writes to a node and the other reads from another. Membership must be distributed consistently, via gossip (nodes swapping the member list with each other) or a configuration service.' },
   ]}
 />
 

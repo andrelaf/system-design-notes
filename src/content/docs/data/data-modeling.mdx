@@ -9,12 +9,12 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Modelar dados é decidir **como o dado é guardado** a partir de **como ele é lido e escrito**. Bancos relacionais partem das entidades e **normalizam** (cada fato num lugar só), deixando os joins resolverem as consultas. Bancos de documento e de colunas largas partem dos **padrões de acesso** e **desnormalizam** (duplicam dados para que cada leitura toque um lugar só). A boa modelagem começa listando as perguntas, não as tabelas.
+Modelar dados é decidir **como o dado é guardado** a partir de **como ele é lido e escrito**. Bancos relacionais partem das entidades e **normalizam** (cada fato num lugar só), deixando os joins resolverem as consultas. Bancos de documento e de colunas largas (como Cassandra e DynamoDB, que agrupam linhas por uma chave de partição) partem dos **padrões de acesso** e **desnormalizam** (duplicam dados para que cada leitura toque um lugar só). A boa modelagem começa listando as perguntas, não as tabelas.
 </TLDR>
 
 ## O problema
 
-Um e-commerce guarda pedidos num banco de documentos, cada pedido com o nome e o endereço do cliente embutidos. Funciona bem até o dia em que um cliente muda de endereço e o suporte precisa saber "todos os pedidos ainda não enviados deste cliente". O dado está espalhado em milhares de documentos, sem índice por cliente, e cada um com uma cópia diferente do endereço.
+Um e-commerce guarda pedidos num banco de documentos, cada um com o endereço de entrega embutido. Funciona bem até o dia em que um cliente muda de endereço e o suporte precisa de "todos os pedidos ainda não enviados deste cliente". Os pedidos dele estão misturados a milhões de outros, sem índice por cliente, e achá-los exige varrer a coleção inteira.
 
 O modelo não estava errado em si. Ele foi desenhado para uma pergunta ("mostre este pedido") e ignorou outra ("pedidos de um cliente").
 
@@ -23,9 +23,9 @@ O modelo não estava errado em si. Ele foi desenhado para uma pergunta ("mostre 
 ```mermaid
 flowchart TB
     accTitle: Diagrama: Como funciona
-    accDescr: Elementos: Listar as perguntas e a frequência de cada uma, Entidades, relações e cardinalidades, Os dados são lidos sempre juntos?, sim, Embutir ou duplicar num mesmo registro, não, Normalizar e relacionar por chave, Índices para cada pergunta frequente.
+    accDescr: Elementos: Listar as perguntas e a frequência de cada uma, Entidades, relações e cardinalidades, Lidos juntos e com tamanho limitado?, sim, Embutir ou duplicar num mesmo registro, não, Normalizar e relacionar por chave, Índices para cada pergunta frequente.
     Q["Listar as perguntas<br/>e a frequência de cada uma"] --> E["Entidades, relações<br/>e cardinalidades"]
-    E --> D{"Os dados são lidos<br/>sempre juntos?"}
+    E --> D{"Lidos juntos e<br/>com tamanho limitado?"}
     D -->|"sim"| EM["Embutir ou duplicar<br/>num mesmo registro"]
     D -->|"não"| N["Normalizar e<br/>relacionar por chave"]
     EM --> I["Índices para cada<br/>pergunta frequente"]
@@ -36,6 +36,8 @@ flowchart TB
 2. **Entidades e cardinalidades**: um cliente tem muitos pedidos (1:N), um pedido tem muitos itens (1:N), produtos e categorias são N:N.
 3. **Juntar ou separar**: o que é lido sempre junto e muda junto tende a ficar junto. O que muda independentemente ou cresce sem limite fica separado.
 4. **Índices**: cada pergunta frequente precisa de um caminho de acesso direto.
+
+No caso da loja, a pergunta esquecida pedia um índice por `clienteId`. O endereço embutido continua certo: ele registra para onde cada pedido vai, e só os pedidos não enviados precisam ser atualizados.
 
 ## Normalizar ou desnormalizar
 
@@ -69,7 +71,7 @@ Com essa chave, "pedidos do cliente 42 em dezembro" vira uma leitura por prefixo
 
 ## Evolução do modelo
 
-O modelo muda com o produto. Mudanças seguras seguem o padrão **expandir e contrair**: adicione o campo novo, escreva nos dois formatos, migre os dados antigos em lotes, passe a ler do novo e só então remova o antigo. Cada passo é um deploy separado e reversível.
+O modelo muda com o produto. Mudanças seguras seguem o padrão **expandir e contrair**: adicione o campo novo, escreva nos dois formatos, migre os dados antigos em lotes, passe a ler do novo e só então remova o antigo. Cada passo é um deploy separado, e todos são reversíveis até a remoção final.
 
 <Pitfall title="Array que cresce sem limite">
 Embutir comentários, eventos ou seguidores dentro de um documento parece prático até ele chegar ao limite de tamanho do banco (16 MB no MongoDB, 400 KB por item no DynamoDB). Antes disso, cada leitura já carrega dados que ninguém pediu. Filhos sem limite de quantidade ficam em registros próprios, referenciados pela chave do pai.

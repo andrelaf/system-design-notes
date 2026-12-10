@@ -14,7 +14,7 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 
 ## O problema
 
-Três réplicas guardam o saldo de uma conta. Uma partição de rede separa a réplica A das réplicas B e C. Um cliente consegue falar com A e debita 80; outro fala com B e debita 50 do mesmo saldo de 100. Se cada lado aceita a escrita sozinho, quando a rede volta há duas histórias incompatíveis e nenhuma regra diz qual vale.
+Três réplicas guardam o saldo de uma conta. Uma partição de rede separa a réplica A das réplicas B e C. Um cliente consegue falar com A e debita 80; outro fala com B e debita 50 do mesmo saldo de 100. Juntos, os débitos somam 130. Se cada lado aceita a escrita sozinho, quando a rede volta há duas histórias incompatíveis e nenhuma regra diz qual vale.
 
 A saída é exigir que toda decisão tenha o aval de um grupo que **sempre se sobrepõe** a qualquer outro grupo capaz de decidir. Com 3 nós, isso é a maioria: 2. O lado com só A não consegue decidir nada.
 
@@ -36,7 +36,7 @@ A saída é exigir que toda decisão tenha o aval de um grupo que **sempre se so
 | 5 | 3 | 2 | Permite manutenção com uma falha ao mesmo tempo |
 | 7 | 4 | 3 | Raro: cada escrita espera mais nós |
 
-Clusters de consenso têm tamanho **ímpar** porque um nó a mais num número par não aumenta a tolerância, só a latência.
+Clusters de consenso têm tamanho **ímpar** porque passar de um número ímpar para o par seguinte (de 3 para 4, por exemplo) não aumenta a tolerância a falhas: só aumenta o quórum e a latência.
 
 ## Log replicado
 
@@ -52,24 +52,24 @@ sequenceDiagram
     L->>F1: anexar entrada 41 ao log
     L->>F2: anexar entrada 41 ao log
     F1-->>L: gravado
-    Note over L: 2 de 3 gravaram: entrada 41 confirmada
+    Note over L: líder + Seguidor 1 = 2 de 3: entrada 41 confirmada
     L-->>C: ok
     F2-->>L: gravado (atrasado, sem problema)
 ```
 
 Em vez de concordar sobre cada valor isolado, os nós concordam sobre a **ordem de um log** de comandos. Cada nó aplica o log na mesma ordem à sua cópia do estado, e todos chegam ao mesmo resultado. É a **replicação de máquina de estados**.
 
-- **Confirmação**: uma entrada só é confirmada quando a maioria a gravou em disco. O seguidor lento não atrasa a resposta.
-- **Termos**: cada mandato de líder tem um número. Mensagens de um termo antigo são recusadas, o que impede um líder isolado de continuar decidindo.
-- **Leituras**: ler do líder sem checar pode devolver dado velho se ele já perdeu o posto sem saber. Leituras linearizáveis confirmam a liderança com a maioria antes de responder, ou usam um **lease** com relógio limitado.
+- **Confirmação**: uma entrada só é confirmada quando a maioria a gravou em disco, e o líder conta como um dos votos. O seguidor lento não atrasa a resposta.
+- **Termos**: cada eleição abre um novo termo, numerado. Os nós recusam mensagens de um termo antigo, e um líder que vê um termo maior deixa o posto. Assim, um líder antigo que volta de uma partição não consegue mais gravar nada.
+- **Leituras**: ler do líder sem checar pode devolver dado velho se ele já perdeu o posto sem saber. Uma leitura **linearizável** (que sempre vê a escrita confirmada mais recente) confirma a liderança com a maioria antes de responder. A alternativa é um **lease**: a maioria promete não eleger outro líder por alguns segundos, e o líder responde sozinho nesse intervalo, desde que os relógios não se desviem além de um limite conhecido.
 
 ## Paxos em uma frase
 
-Paxos resolve o mesmo problema em duas fases: um proponente pede a uma maioria a promessa de ignorar propostas mais antigas (**prepare**) e depois pede que aceitem o valor (**accept**), herdando qualquer valor que algum membro da maioria já tenha aceitado. Raft reorganiza essas ideias em torno de um líder forte e de um log, o que o torna mais fácil de implementar e explicar.
+Paxos resolve o mesmo problema em duas fases: um proponente pede a uma maioria a promessa de ignorar propostas mais antigas (**prepare**) e depois pede que aceitem o valor (**accept**); se algum membro dessa maioria já tiver aceitado um valor, o proponente é obrigado a reaproveitar o da proposta de número mais alto em vez do seu. Raft reorganiza essas ideias em torno de um líder forte e de um log, o que o torna mais fácil de implementar e explicar.
 
 ## Quóruns em bancos sem líder
 
-Bancos no estilo Dynamo não têm líder. Cada escrita vai para N réplicas e espera W respostas; cada leitura consulta R réplicas.
+Bancos no estilo Dynamo, como Cassandra e Riak, não têm líder. Cada escrita vai para N réplicas e espera W respostas; cada leitura consulta R réplicas.
 
 <Formula
   name="Leitura vê a última escrita confirmada"
@@ -81,7 +81,7 @@ Bancos no estilo Dynamo não têm líder. Cada escrita vai para N réplicas e es
   ]}
 />
 
-Com N = 3, W = 2 e R = 2, toda leitura cruza pelo menos uma réplica que tem a última escrita. Com W = 1 e R = 1, tudo fica mais rápido e mais disponível, mas leituras podem voltar dados velhos. Diferente do Raft, isso não ordena escritas concorrentes: conflitos são resolvidos por timestamps, relógios vetoriais ou CRDTs.
+Com N = 3, W = 2 e R = 2, toda leitura cruza pelo menos uma réplica que tem a última escrita. Com W = 1 e R = 1, tudo fica mais rápido e mais disponível, mas leituras podem voltar dados velhos. Diferente do Raft, isso não ordena escritas concorrentes: conflitos são resolvidos por timestamps (a última escrita vence), relógios vetoriais (que detectam escritas concorrentes para a aplicação decidir) ou CRDTs (tipos de dados que se fundem sozinhos sem conflito).
 
 <Pitfall title="Cluster de consenso espalhado por duas regiões">
 Com 4 nós, 2 em cada região, uma falha de rede entre as regiões deixa os dois lados com 2 nós, e nenhum tem maioria: o sistema para de aceitar escritas. Use um número ímpar distribuído em pelo menos três locais (por exemplo 2 + 2 + 1), para que a perda de um local inteiro ainda deixe a maioria.
@@ -99,7 +99,7 @@ Cada escrita confirmada exige ao menos uma ida e volta até a maioria e uma grav
   ]}
   cons={[
     'Cada escrita custa uma ida e volta até a maioria e uma gravação em disco.',
-    'Sem maioria, o sistema para de aceitar escritas (escolhe consistência a disponibilidade).',
+    'Sem maioria, o sistema para de aceitar escritas (prefere consistência a disponibilidade).',
     'Implementar do zero é muito arriscado; use bibliotecas e serviços maduros.',
   ]}
 />

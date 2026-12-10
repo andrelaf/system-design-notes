@@ -14,7 +14,7 @@ O "I" do ACID não é tudo ou nada. Cada banco oferece **níveis de isolamento**
 
 ## O problema
 
-Uma clínica exige que pelo menos um médico fique de plantão. Ana e Bruno estão escalados e, no mesmo segundo, os dois pedem para sair. Cada transação faz a mesma coisa: conta quantos médicos estão de plantão, vê 2, e remove o próprio nome. As duas confirmam. Resultado: zero médicos, e nenhuma transação fez nada errado sozinha.
+Um cliente tem conta corrente e poupança, e o banco permite saldo negativo em uma delas desde que a soma das duas fique positiva. Com R$ 100 em cada, chegam ao mesmo tempo um saque de R$ 150 na corrente e outro de R$ 150 na poupança. Cada transação soma os saldos, vê R$ 200 e debita a própria conta. As duas confirmam. Resultado: soma de −R$ 100, e nenhuma transação fez nada errado sozinha.
 
 Esse é o **write skew**, e ele passa ileso em Read Committed e até em Snapshot Isolation. Entender os níveis é saber qual regra de negócio cada um protege.
 
@@ -22,7 +22,7 @@ Esse é o **write skew**, e ele passa ileso em Read Committed e até em Snapshot
 
 - **Leitura suja**: ler um dado que outra transação escreveu e ainda não confirmou. Se ela desfizer, você agiu sobre algo que nunca existiu.
 - **Leitura não repetível**: ler a mesma linha duas vezes na transação e ver valores diferentes, porque outra transação confirmou no meio.
-- **Fantasma**: repetir uma consulta por condição (`WHERE plantao = true`) e ver linhas novas ou sumidas.
+- **Fantasma**: repetir uma consulta por condição (`WHERE clienteId = 7`) e ver linhas novas ou sumidas.
 - **Atualização perdida**: duas transações leem o saldo 100, cada uma soma 10 e grava 110. Uma das somas desaparece.
 - **Write skew**: duas transações leem o mesmo conjunto, decidem com base nele e escrevem em linhas **diferentes**, violando juntas uma regra que cada uma respeitou.
 
@@ -31,20 +31,22 @@ Esse é o **write skew**, e ele passa ileso em Read Committed e até em Snapshot
 ```mermaid
 flowchart TB
     accTitle: Diagrama: Os níveis
-    accDescr: Elementos: Read Uncommitted permite quase tudo, Read Committed sem leitura suja, Snapshot / Repeatable Read cada transação vê uma foto, Serializable equivale a uma fila.
+    accDescr: Elementos: Read Uncommitted permite quase tudo, Read Committed sem leitura suja, Snapshot / Repeatable Read cada transação vê uma foto, Serializable como se rodassem uma de cada vez.
     RU["Read Uncommitted<br/>permite quase tudo"] --> RC["Read Committed<br/>sem leitura suja"]
     RC --> SI["Snapshot / Repeatable Read<br/>cada transação vê uma foto"]
-    SI --> SR["Serializable<br/>equivale a uma fila"]
+    SI --> SR["Serializable<br/>como se rodassem<br/>uma de cada vez"]
 ```
 
 | Nível | Impede | Ainda permite | Como costuma ser implementado |
 |---|---|---|---|
 | **Read Uncommitted** | Quase nada | Todas as anomalias | Raramente usado |
 | **Read Committed** | Leitura suja | Não repetível, fantasma, atualização perdida, write skew | Cada comando lê a versão confirmada mais recente |
-| **Snapshot Isolation** | Leitura suja, não repetível, a maior parte dos fantasmas, atualização perdida (em muitos bancos) | Write skew | MVCC: a transação inteira lê de uma foto do início |
+| **Snapshot Isolation** (Repeatable Read no PostgreSQL e no MySQL) | Leitura suja, não repetível, fantasmas na releitura, atualização perdida (em muitos bancos) | Write skew | MVCC: a transação inteira lê de uma foto do início |
 | **Serializable** | Todas | Nada | Bloqueio em duas fases (2PL) ou SSI, que aborta transações em conflito |
 
-O padrão do PostgreSQL e do Oracle é Read Committed. O do MySQL InnoDB é Repeatable Read, que na prática se comporta como snapshot nas leituras simples. O nome do nível não garante o mesmo comportamento entre bancos: confira a documentação do seu.
+**MVCC** (controle de concorrência multiversão) guarda várias versões de cada linha, e cada transação lê a versão válida para ela. **2PL** (bloqueio em duas fases) trava tudo o que a transação lê ou escreve até o fim dela. **SSI** (Serializable Snapshot Isolation) deixa todos rodarem sobre snapshots e aborta quem formou um ciclo de dependências perigoso.
+
+O padrão do PostgreSQL e do Oracle é Read Committed. O do MySQL InnoDB é Repeatable Read, que se comporta como snapshot nas leituras simples, mas não aborta atualizações perdidas como o PostgreSQL faz. O nome do nível não garante o mesmo comportamento entre bancos: confira a documentação do seu.
 
 ## Como corrigir sem ir para Serializable
 
@@ -54,16 +56,16 @@ UPDATE contas SET saldo = saldo + 10 WHERE contaId = 7;
 
 -- Write skew: trave as linhas que a decisão leu
 BEGIN;
-SELECT medicoId FROM plantao WHERE turnoId = 12 AND ativo = true FOR UPDATE;
--- conta, decide e só então remove o próprio nome
-UPDATE plantao SET ativo = false WHERE turnoId = 12 AND medicoId = 3;
+SELECT contaId, saldo FROM contas WHERE clienteId = 7 FOR UPDATE;
+-- soma os saldos, decide e só então debita a própria conta
+UPDATE contas SET saldo = saldo - 150 WHERE contaId = 71;
 COMMIT;
 ```
 
 - **Escrita atômica**: `saldo = saldo + 10` elimina a leitura que abria espaço para a perda.
-- **`SELECT ... FOR UPDATE`**: trava as linhas lidas, e a segunda transação espera a primeira.
+- **`SELECT ... FOR UPDATE`**: trava as linhas lidas, e a segunda transação espera a primeira. Ele não trava linhas que ainda não existem: se a regra é "não pode haver outra reserva nesse horário", use uma restrição no banco ou Serializable.
 - **Versão otimista**: grave com `WHERE versao = 4` e trate zero linhas afetadas como conflito.
-- **Restrição no banco**: uma `UNIQUE` ou `CHECK` transforma a regra em algo que o banco garante sozinho.
+- **Restrição no banco**: quando a regra cabe numa linha ou numa chave, uma `UNIQUE` ou `CHECK` faz o banco garanti-la sozinho.
 
 <Pitfall title="Confiar no nível padrão">
 Muitas equipes nunca mudaram o nível e assumem que "transação" significa "seguro". Em Read Committed, o padrão ler, calcular e gravar perde atualizações sob concorrência, e o bug só aparece em pico. Revise cada fluxo que lê para decidir e escreve depois.
@@ -88,7 +90,7 @@ Em Serializable com SSI, o banco aborta uma das transações em conflito com um 
 
 <WhenToUse
   use={[
-    'Serializable para regras que dependem de várias linhas (escalas, reservas, limites de crédito).',
+    'Serializable para regras que dependem de várias linhas (saldo combinado entre contas, reservas, limites de crédito).',
     'Snapshot para relatórios e leituras longas que precisam de uma foto consistente.',
     'Read Committed com escritas atômicas e travas explícitas no caminho quente.',
   ]}

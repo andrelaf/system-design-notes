@@ -9,12 +9,12 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-Data modeling is deciding **how data is stored** based on **how it is read and written**. Relational databases start from entities and **normalize** (each fact in one place), letting joins answer queries. Document and wide-column databases start from **access patterns** and **denormalize** (duplicate data so that each read touches one place). Good modeling starts by listing the questions, not the tables.
+Data modeling is deciding **how data is stored** based on **how it is read and written**. Relational databases start from entities and **normalize** (each fact in one place), letting joins answer queries. Document and wide-column databases (such as Cassandra and DynamoDB, which group rows under a partition key) start from **access patterns** and **denormalize** (duplicate data so that each read touches one place). Good modeling starts by listing the questions, not the tables.
 </TLDR>
 
 ## The problem
 
-An online store keeps orders in a document database, each order with the customer name and address embedded. It works until a customer moves and support needs "every unshipped order for this customer". The data is spread over thousands of documents, with no index by customer, each holding a different copy of the address.
+An online store keeps orders in a document database, each with the shipping address embedded. It works until a customer moves and support needs "every unshipped order for this customer". That customer's orders are mixed in with millions of others, with no index by customer, and finding them means scanning the whole collection.
 
 The model was not wrong in itself. It was designed for one question ("show this order") and ignored another ("orders for a customer").
 
@@ -23,9 +23,9 @@ The model was not wrong in itself. It was designed for one question ("show this 
 ```mermaid
 flowchart TB
     accTitle: Diagram: How it works
-    accDescr: Elements: List the questions and how often each runs, Entities, relations and cardinalities, Is the data always read together?, yes, Embed or duplicate in one record, no, Normalize and relate by key, Indexes for each frequent question.
+    accDescr: Elements: List the questions and how often each runs, Entities, relations and cardinalities, Read together and bounded in size?, yes, Embed or duplicate in one record, no, Normalize and relate by key, Indexes for each frequent question.
     Q["List the questions<br/>and how often each runs"] --> E["Entities, relations<br/>and cardinalities"]
-    E --> D{"Is the data always<br/>read together?"}
+    E --> D{"Read together and<br/>bounded in size?"}
     D -->|"yes"| EM["Embed or duplicate<br/>in one record"]
     D -->|"no"| N["Normalize and<br/>relate by key"]
     EM --> I["Indexes for each<br/>frequent question"]
@@ -37,6 +37,8 @@ flowchart TB
 3. **Together or apart**: what is always read together and changes together tends to live together. What changes independently or grows without bound lives apart.
 4. **Indexes**: every frequent question needs a direct access path.
 
+For the store, the missing question called for an index on `customerId`. The embedded address is still right: it records where each order ships, and only unshipped orders need updating.
+
 ## Normalize or denormalize
 
 | Aspect | **Normalized** | **Denormalized** |
@@ -47,7 +49,7 @@ flowchart TB
 | New questions | Easy, with SQL | May need a new model or index |
 | Typical risk | Expensive joins at scale | Copies drifting apart |
 
-A useful rule: duplicate data that **almost never changes** or that must be **frozen at the time of the event**. The product price inside an order is a good example: it must stay as it was at purchase, even if the catalogue changes later.
+A useful rule: duplicate data that **almost never changes** or that must be **frozen at the time of the event**. The product price inside an order is a good example: it must stay as it was at purchase, even if the catalog changes later.
 
 ## Models by database type
 
@@ -69,7 +71,7 @@ With that key, "orders for customer 42 in December" becomes a prefix read inside
 
 ## Evolving the model
 
-The model changes as the product changes. Safe changes follow **expand and contract**: add the new field, write both formats, migrate old data in batches, switch reads to the new field, and only then remove the old one. Each step is a separate, reversible deploy.
+The model changes as the product changes. Safe changes follow **expand and contract**: add the new field, write both formats, migrate old data in batches, switch reads to the new field, and only then remove the old one. Each step is a separate deploy, and all of them are reversible until the final removal.
 
 <Pitfall title="An array that grows without bound">
 Embedding comments, events or followers inside a document feels handy until it hits the database size limit (16 MB in MongoDB, 400 KB per item in DynamoDB). Well before that, every read drags along data nobody asked for. Children with no upper bound get their own records, referenced by the parent key.
@@ -109,7 +111,7 @@ A denormalized model that is perfect for the current screen can make the next qu
 <Flashcards
   cards={[
     { q: 'What does it mean to normalize?', a: 'Organizing data so each fact is stored in a single place, linked to the rest by keys, avoiding copies that can drift apart.' },
-    { q: 'Why copy the product price into the order?', a: 'The order must reflect the price at the moment of purchase. If it pointed at the catalogue, a price change would rewrite old orders.' },
+    { q: 'Why copy the product price into the order?', a: 'The order must reflect the price at the moment of purchase. If it pointed at the catalog, a price change would rewrite old orders.' },
     { q: 'Embed or reference in a document database?', a: 'Embed what is read together and has a bounded count, such as order items. Reference what grows without bound or changes on its own, such as comments.' },
     { q: 'What happens when a question appears that the access-driven model did not plan for?', a: 'It becomes an expensive scan or needs a new index, table or projection. That is why it pays to keep a source from which new models can be rebuilt.' },
   ]}

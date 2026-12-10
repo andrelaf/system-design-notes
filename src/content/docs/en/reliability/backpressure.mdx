@@ -14,7 +14,7 @@ When the producer sends faster than the consumer can process, the difference bec
 
 ## The problem
 
-A payments service receives confirmations from a provider by webhook and puts them in an in-memory queue to process. One Friday the database slows down for 10 minutes. The service keeps accepting 2 thousand confirmations per second, processes 500, and the queue grows by 1,500 items per second. In 6 minutes memory runs out, the process dies and takes 540 thousand confirmations that lived only in memory.
+A payments service receives confirmations from a provider by webhook and puts them in an in-memory queue to process. One Friday the database slows down for 10 minutes. The service keeps accepting 2 thousand confirmations per second, processes 500, and the queue grows by 1,500 items per second. In 6 minutes memory runs out, the process dies and takes with it 540 thousand confirmations that lived only in memory.
 
 The mistake was not the slow database. It was accepting unbounded work while there was no way to do it.
 
@@ -23,34 +23,36 @@ The mistake was not the slow database. It was accepting unbounded work while the
 ```mermaid
 flowchart TB
     accTitle: Diagram: How it works
-    accDescr: Elements: Producer, Bounded queue (10 thousand items), Consumer, full: wait or get 429/503, failed 5 times, Dead letter queue.
-    P["Producer"] --> Q[["Bounded queue<br/>(10 thousand items)"]]
+    accDescr: Elements: Producer, Bounded queue (~1,000 items), Consumer, full: wait or get 429/503, failed 5 times, Dead letter queue.
+    P["Producer"] --> Q[["Bounded queue<br/>(~1,000 items)"]]
     Q --> C["Consumer"]
     Q -.->|"full: wait or<br/>get 429/503"| P
     C -.->|"failed 5 times"| D[["Dead letter<br/>queue"]]
 ```
 
 1. **Bound everything**: queues, connection pools, requests in flight. A limit turns "dying slowly" into "refusing quickly".
-2. **Propagate the signal**: when the limit is hit, the producer gets a clear signal. It can block (the producer waits), refuse (`429` or `503` with `Retry-After`) or shrink the send window.
+2. **Propagate the signal**: when the limit is hit, the producer gets a clear signal. It can block (the producer waits), refuse (`429` or `503` with `Retry-After`) or shrink the send window (how many items the producer may send without waiting for an acknowledgement).
 3. **Drop what is no longer worth doing**: a request whose client already gave up (its 2-second timeout has passed) should not be processed.
 4. **Isolate poison messages**: a message that always fails goes to the dead letter queue, with the reason, for analysis and manual replay.
 
+For the payment webhooks: the service writes each confirmation to a durable, bounded queue before answering `200`. When the queue is full it answers `503` with `Retry-After`, and the provider sends it again later, since webhook providers usually retry with backoff. Nothing that got a `200` lives only in memory.
+
 <Formula
   name="Little's law"
-  expr="items in queue = arrival rate × waiting time"
+  expr="items in queue = throughput × waiting time"
   terms={[
-    { sym: 'arrival rate', desc: 'items per second entering the system' },
+    { sym: 'throughput', desc: 'items per second passing through the queue; when the queue is full, the rate at which the consumer serves them' },
     { sym: 'waiting time', desc: 'how long each item waits before being served' },
   ]}
 />
 
-Little's law gives the right size for the limit. If the consumer serves 500 per second and each item may wait at most 2 seconds, the queue needs no more than ~1,000 items. Any item beyond that will wait longer than allowed.
+Little's law gives the right size for the limit. In a full queue an item gets in only when another leaves, so the throughput is the consumer's rate, not the arrival rate. If the consumer serves 500 per second and each item may wait at most 2 seconds, the queue needs no more than ~1,000 items. Any item beyond that will wait longer than allowed.
 
 ## Ways to signal
 
 | Mechanism | How it signals | Where it shows up |
 |---|---|---|
-| **Blocking queue** | The producer stops until there is room | In-memory threads and channels |
+| **Blocking queue** | The producer stops until there is room | Between threads, in-memory channels |
 | **Credit-based flow control** | The consumer says how many items it accepts; the producer stays within it | TCP window, HTTP/2, gRPC, Reactive Streams |
 | **Pull instead of push** | The consumer fetches when it has capacity | Kafka consumers, workers pulling from queues |
 | **Refusal with a status code** | `429` or `503` with `Retry-After` | HTTP APIs, gateways |
@@ -62,7 +64,7 @@ When you must refuse, refuse what matters least first:
 
 - **Priority by type**: checkout and login go through; recommendations and telemetry are dropped.
 - **Priority by age**: requests that already waited longer than the client timeout leave the queue unprocessed.
-- **LIFO under pressure**: in overload, serving the newest requests first avoids spending time on requests whose client has already left.
+- **LIFO under pressure**: in overload, switch the queue to last in, first out (LIFO) and serve the newest requests first. That avoids spending time on requests whose client has already left.
 
 <Pitfall title="An unbounded queue as a shock absorber">
 An infinite queue seems to absorb spikes, but it only postpones the problem and worsens latency for everyone. When the spike passes, the system still spends minutes processing requests nobody is waiting for. Set a limit sized with Little's law and handle the excess explicitly.

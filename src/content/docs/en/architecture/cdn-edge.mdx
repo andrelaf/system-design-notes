@@ -14,50 +14,50 @@ A **CDN** is a network of servers spread around the world (**points of presence*
 
 ## The problem
 
-A store hosted in São Paulo launches a campaign that goes viral in Portugal. Every product image crosses the Atlantic at ~200 ms round trip, and the page takes 4 seconds to load. At the same time 40 thousand people ask for the same images, and the origin servers spend the day serving identical bytes.
+A store hosted in São Paulo launches a campaign that goes viral in Portugal. Every product image crosses the Atlantic at ~200 ms round trip, and the page takes 4 seconds to load. At the same time 40,000 people ask for the same images, and the origin servers spend the day serving identical bytes.
 
 ## How it works
 
 ```mermaid
 flowchart TB
     accTitle: Diagram: How it works
-    accDescr: Elements: User in Lisbon, DNS or anycast, Lisbon PoP, In cache and fresh?, yes, no, Origin shield (regional cache), Origin in São Paulo.
+    accDescr: Elements: User in Lisbon, DNS or anycast, Lisbon PoP, In cache and fresh?, yes, no, Origin shield (cache near the origin), Origin in São Paulo.
     U(["User in Lisbon"]) -->|"DNS or anycast"| E["Lisbon PoP"]
     E --> C{"In cache<br/>and fresh?"}
     C -->|"yes"| U
-    C -->|"no"| S["Origin shield<br/>(regional cache)"]
+    C -->|"no"| S["Origin shield<br/>(cache near the origin)"]
     S --> O["Origin in São Paulo"]
 ```
 
-1. **Routing**: the CDN DNS or **anycast** (the same IP announced from many places) sends the user to the nearest PoP.
+1. **Routing**: the CDN's DNS or **anycast** (the same IP announced from many places) sends the user to the nearest PoP.
 2. **Hit**: if the object is cached and still fresh, the PoP answers in a few milliseconds.
-3. **Miss**: the PoP asks the **origin shield**, an intermediate cache that funnels requests from many PoPs. Only the shield talks to the origin.
+3. **Miss**: the PoP asks the **origin shield**, an intermediate cache near the origin that funnels requests from many PoPs. Only the shield talks to the origin.
 4. **Store**: the response comes back, is kept according to its headers and serves the next users.
 
 ## Controlling the cache
 
 | Header or concept | What it does | Example |
 |---|---|---|
-| **Cache-Control: max-age** | How long the browser may use the copy | `max-age=60` |
-| **s-maxage** | How long the CDN may use the copy, separate from the browser | `s-maxage=86400` |
+| **Cache-Control: max-age** | How long any cache (browser and CDN) may use the copy | `max-age=60` |
+| **s-maxage** | How long shared caches such as the CDN may use the copy; overrides max-age there | `s-maxage=86400` |
 | **stale-while-revalidate** | Serves the stale copy while fetching a new one in the background | `stale-while-revalidate=30` |
 | **ETag and If-None-Match** | Revalidates without downloading again, answering 304 | `ETag: "v7"` |
-| **Cache key** | What tells two copies apart: URL, some headers, cookies | URL + language |
+| **Cache key** | What tells two copies apart: URL, some headers, cookies | URL + language (`Vary: Accept-Language`) |
 | **Purge** | Deletes copies before they expire | By URL or by tag |
 
-The most robust strategy for static files is to put a **content hash in the file name** (`app.3f9a1c.js`) and cache for a year. A new version has a new name, so you never need to invalidate.
+The most robust strategy for static files is to put a **content hash in the file name** (`app.3f9a1c.js`) and cache for a year (`max-age=31536000, immutable`). A new version has a new name, so you never need to invalidate. The HTML that references those files keeps a short cache, so it points to the new names quickly.
 
 ## What you can cache
 
 - **Versioned static assets**: JavaScript, CSS, fonts and images. Long cache, no worries.
-- **Public pages**: catalogue and articles, with a short TTL and `stale-while-revalidate`.
+- **Public pages**: catalog and articles, with a short TTL (how long a copy stays valid) and `stale-while-revalidate`.
 - **Public API responses**: product lists, quotes with an acceptable delay.
 - **Video**: streaming segments are the largest share of traffic for many CDNs.
 - **Never without care**: responses with user data. Either do not cache (`private`, `no-store`) or put what identifies the user in the key.
 
 ## Edge computing
 
-Modern CDNs run small functions in every PoP, starting in milliseconds. Common uses:
+Modern CDNs run small functions in every PoP; the ones built on isolates start in a few milliseconds. Common uses:
 
 - **Redirects and URL rewrites** without touching the origin.
 - **A/B tests and flags**: pick the variant at the edge and cache each one separately.
@@ -67,7 +67,7 @@ Modern CDNs run small functions in every PoP, starting in milliseconds. Common u
 The limit is state: an edge function sees little or no local database. Logic that needs consistent data stays at the origin.
 
 <Pitfall title="Caching another user's page">
-A response with `Cache-Control: public` that includes the user name or cart gets stored and served to the next visitor. It is a classic data leak caused by a wrong default header. Mark personalized responses as `private` and review the cache key whenever you add personalization.
+A response with `Cache-Control: public` that includes the user's name or cart gets stored and served to the next visitor. It is a classic data leak caused by a wrong default header. Mark personalized responses as `private` and review the cache key whenever you add personalization.
 </Pitfall>
 
 <Pitfall title="Cache keys full of cookies and useless query strings">
@@ -106,7 +106,7 @@ If the key includes every cookie or tracking parameter (`utm_source`), each visi
     { q: 'What is an origin shield?', a: 'An intermediate cache between the PoPs and the origin. It funnels cache misses from many PoPs so the origin receives one request instead of dozens.' },
     { q: 'Why put a content hash in the file name?', a: 'Every version gets a new name. You can cache for a year without worry and never need to invalidate.' },
     { q: 'Difference between max-age and s-maxage?', a: 'max-age applies to any cache, including the browser. s-maxage applies only to shared caches such as the CDN, letting the edge keep a copy longer than the browser.' },
-    { q: 'What happens if a page with the user cart is marked public?', a: 'The CDN stores the page and serves it to other visitors, exposing personal data. Personalized responses must be private or carry the user in the cache key.' },
+    { q: 'What happens if a page with the user\'s cart is marked public?', a: 'The CDN stores the page and serves it to other visitors, exposing personal data. Personalized responses must be private or carry the user in the cache key.' },
   ]}
 />
 

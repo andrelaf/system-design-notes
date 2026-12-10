@@ -14,16 +14,16 @@ HTTP was built for the client to ask and the server to answer. For the server to
 
 ## The problem
 
-A delivery app shows the courier on a map. With the app asking every 2 seconds, 500 thousand clients generate 250 thousand requests per second, and most of them answer "nothing changed". Raise the interval to 30 seconds and the car "jumps" across the map. What you want is for the server to tell the client only when something is new.
+A delivery app shows the courier on a map. With the app asking every 2 seconds, 500 thousand clients generate 250 thousand requests per second, and most responses say "nothing changed". Raise the interval to 30 seconds and the car "jumps" across the map. What you want is for the server to tell the client only when something is new.
 
 ## The four techniques
 
 | Technique | Direction | How it works | Good for | Limit |
 |---|---|---|---|---|
 | **Polling** | Client asks | A request every N seconds | Rare updates, trivial to build | Waste and up to N seconds of delay |
-| **Long polling** | Server answers when there is news | The request stays open until an event arrives or it times out | Networks that block long connections, compatibility | A new request for every message |
+| **Long polling** | Server to client, on the client's request | The request stays open until an event arrives or it times out | Proxies that hold back streamed responses, compatibility | A new request for every message |
 | **Server-Sent Events** | Server to client | An HTTP response that never ends, as `text/event-stream` | Feeds, notifications, progress, LLM responses | Text only, one direction |
-| **WebSocket** | Both directions | An HTTP connection upgraded to a two-way TCP channel | Chat, collaboration, games | Its own protocol; proxies and load balancers must support it |
+| **WebSocket** | Both directions | An HTTP connection upgraded to its own two-way message protocol over TCP | Chat, collaboration, games | Its own protocol; proxies and load balancers must support it |
 
 ```mermaid
 flowchart TB
@@ -35,15 +35,15 @@ flowchart TB
     SSE -.->|"network blocks streams"| LP["Long polling"]
 ```
 
-A practical rule: start with **SSE** when only the server sends. It uses plain HTTP, reconnects on its own and resumes from the last event through the `Last-Event-ID` header. Move to **WebSocket** when the client also sends a lot, as in a chat or a collaborative editor.
+A practical rule: start with **SSE** when only the server sends. It uses plain HTTP, and the browser reconnects on its own, sending a `Last-Event-ID` header with the last event it received. Replaying what came after is up to the server. Move to **WebSocket** when the client also sends a lot, as in a chat or a collaborative editor. Two SSE caveats: over HTTP/1.1 browsers open at most ~6 connections per domain, so several tabs with SSE exhaust it (HTTP/2 fixes this); and the `EventSource` API cannot send custom headers, so authentication goes through a cookie or a token in the URL.
 
 ## Scaling connections
 
 Every open connection is state pinned to one instance. With 2 million users connected, the question becomes: when a message arrives for user 42, which server holds that connection?
 
 - **A separate connection tier**: servers dedicated to holding connections (gateways), with no business logic. Each one handles tens to hundreds of thousands of idle connections.
-- **Internal pub/sub**: the business service publishes on channel `user:42`; the gateway holding that connection subscribed to the channel and forwards the message.
-- **Presence registry**: a user to gateway map (in Redis, for example) when you want to send directly instead of broadcasting.
+- **Internal pub/sub** (publish and subscribe: the publisher does not know who receives): the business service publishes on channel `user:42`. The gateway holding that connection subscribed to the channel when the user connected, and forwards the message.
+- **Presence registry**: a user to gateway map (in Redis, for example) when you want to send straight to the right gateway instead of broadcasting to all of them.
 - **Load balancing**: the balancer must support long-lived connections and spread by active connections, not by requests.
 
 ## Connections drop
@@ -66,7 +66,7 @@ A message sent over a connection that drops one second later simply vanishes. If
   pros={[
     'Delivery in milliseconds, without the waste of asking all the time.',
     'SSE reuses HTTP and the existing infrastructure.',
-    'WebSocket allows continuous two-way interaction with little overhead per message.',
+    'WebSocket allows continuous two-way interaction with little extra cost per message.',
   ]}
   cons={[
     'Stateful connections complicate load balancing, deploys and scaling.',
@@ -79,7 +79,7 @@ A message sent over a connection that drops one second later simply vanishes. If
   use={[
     'SSE for notifications, feeds, task progress and streamed responses.',
     'WebSocket for chat, collaborative editing, games and interactive dashboards.',
-    'Long polling when corporate proxies block long connections.',
+    'Long polling when corporate proxies buffer or cut streamed responses.',
   ]}
   avoid={[
     'Open connections for data that changes every few minutes: polling is enough.',
@@ -92,8 +92,8 @@ A message sent over a connection that drops one second later simply vanishes. If
 <Flashcards
   cards={[
     { q: 'What is long polling?', a: 'The client sends a request that the server answers only when there is news or a timeout passes. On receiving the answer, the client immediately opens another one.' },
-    { q: 'Why prefer SSE when only the server sends?', a: 'It is plain HTTP: it goes through proxies and CDNs, reconnects by itself and resumes from the last event with Last-Event-ID, without the extra protocol of WebSocket.' },
-    { q: 'How does a message reach the right gateway among hundreds?', a: 'Through pub/sub: each gateway subscribes to the channels of the users connected to it, and the service publishes on the recipient channel. Another option is a user to gateway registry.' },
+    { q: 'Why prefer SSE when only the server sends?', a: 'It is plain HTTP and reuses existing infrastructure. The browser reconnects by itself and sends Last-Event-ID so the server can resume from the right point, without the extra protocol of WebSocket.' },
+    { q: 'Pub/sub or a presence registry to find the right gateway?', a: 'Pub/sub is simpler: each gateway subscribes to its users\' channels and the service just publishes. A user to gateway registry allows direct sends, but must be updated on every connect and disconnect.' },
     { q: 'What happens if every client reconnects at the same time?', a: 'The wave of connections and authentications knocks over the remaining gateways. Reconnecting with exponential backoff and jitter spreads the load.' },
   ]}
 />

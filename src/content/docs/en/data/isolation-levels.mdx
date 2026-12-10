@@ -14,7 +14,7 @@ The "I" in ACID is not all or nothing. Every database offers **isolation levels*
 
 ## The problem
 
-A clinic requires at least one doctor on call. Ana and Bruno are both scheduled and, in the same second, both ask to leave. Each transaction does the same thing: count the doctors on call, see 2, and remove its own name. Both commit. Result: zero doctors, and no single transaction did anything wrong.
+A customer has a checking and a savings account, and the bank allows one of them to go negative as long as the sum stays positive. With $100 in each, a $150 withdrawal from checking and a $150 withdrawal from savings arrive at the same time. Each transaction adds up the balances, sees $200 and debits its own account. Both commit. Result: a sum of −$100, and no single transaction did anything wrong.
 
 That is **write skew**, and it slips through Read Committed and even Snapshot Isolation. Knowing the levels means knowing which business rule each one protects.
 
@@ -22,7 +22,7 @@ That is **write skew**, and it slips through Read Committed and even Snapshot Is
 
 - **Dirty read**: reading data another transaction wrote but has not committed. If it rolls back, you acted on something that never existed.
 - **Non-repeatable read**: reading the same row twice in a transaction and seeing different values, because another transaction committed in between.
-- **Phantom**: rerunning a query by condition (`WHERE on_call = true`) and seeing rows appear or vanish.
+- **Phantom**: rerunning a query by condition (`WHERE customerId = 7`) and seeing rows appear or vanish.
 - **Lost update**: two transactions read a balance of 100, each adds 10 and writes 110. One of the additions disappears.
 - **Write skew**: two transactions read the same set, decide based on it and write to **different** rows, together breaking a rule that each one respected.
 
@@ -31,20 +31,22 @@ That is **write skew**, and it slips through Read Committed and even Snapshot Is
 ```mermaid
 flowchart TB
     accTitle: Diagram: The levels
-    accDescr: Elements: Read Uncommitted allows almost everything, Read Committed no dirty reads, Snapshot / Repeatable Read each transaction sees a snapshot, Serializable same as running in a queue.
+    accDescr: Elements: Read Uncommitted allows almost everything, Read Committed no dirty reads, Snapshot / Repeatable Read each transaction sees a snapshot, Serializable as if run one at a time.
     RU["Read Uncommitted<br/>allows almost everything"] --> RC["Read Committed<br/>no dirty reads"]
     RC --> SI["Snapshot / Repeatable Read<br/>each transaction sees a snapshot"]
-    SI --> SR["Serializable<br/>same as running in a queue"]
+    SI --> SR["Serializable<br/>as if run<br/>one at a time"]
 ```
 
 | Level | Prevents | Still allows | Usual implementation |
 |---|---|---|---|
 | **Read Uncommitted** | Almost nothing | Every anomaly | Rarely used |
 | **Read Committed** | Dirty reads | Non-repeatable reads, phantoms, lost updates, write skew | Each statement reads the latest committed version |
-| **Snapshot Isolation** | Dirty and non-repeatable reads, most phantoms, lost updates (in many databases) | Write skew | MVCC: the whole transaction reads from a snapshot taken at the start |
+| **Snapshot Isolation** (Repeatable Read in PostgreSQL and MySQL) | Dirty and non-repeatable reads, phantoms on reread, lost updates (in many databases) | Write skew | MVCC: the whole transaction reads from a snapshot taken at the start |
 | **Serializable** | Everything | Nothing | Two-phase locking (2PL) or SSI, which aborts conflicting transactions |
 
-The default in PostgreSQL and Oracle is Read Committed. MySQL InnoDB defaults to Repeatable Read, which in practice behaves like a snapshot for plain reads. The level name does not guarantee the same behavior across databases: check your own documentation.
+**MVCC** (multiversion concurrency control) keeps several versions of each row, and each transaction reads the version valid for it. **2PL** (two-phase locking) holds locks on everything a transaction reads or writes until it ends. **SSI** (Serializable Snapshot Isolation) lets everyone run on snapshots and aborts any transaction that forms a dangerous dependency cycle.
+
+PostgreSQL and Oracle default to Read Committed. MySQL InnoDB defaults to Repeatable Read, which behaves like a snapshot for plain reads but, unlike PostgreSQL, does not abort lost updates. The level name does not guarantee the same behavior across databases: check your own documentation.
 
 ## Fixing it without going Serializable
 
@@ -54,16 +56,16 @@ UPDATE accounts SET balance = balance + 10 WHERE accountId = 7;
 
 -- Write skew: lock the rows the decision read
 BEGIN;
-SELECT doctorId FROM on_call WHERE shiftId = 12 AND active = true FOR UPDATE;
--- count, decide, and only then remove your own name
-UPDATE on_call SET active = false WHERE shiftId = 12 AND doctorId = 3;
+SELECT accountId, balance FROM accounts WHERE customerId = 7 FOR UPDATE;
+-- add up the balances, decide, and only then debit your own account
+UPDATE accounts SET balance = balance - 150 WHERE accountId = 71;
 COMMIT;
 ```
 
 - **Atomic write**: `balance = balance + 10` removes the read that left room for the loss.
-- **`SELECT ... FOR UPDATE`**: locks the rows read, so the second transaction waits for the first.
-- **Optimistic version**: write with `WHERE version = 4` and treat zero affected rows as a conflict.
-- **Database constraint**: a `UNIQUE` or `CHECK` turns the rule into something the database enforces by itself.
+- **`SELECT ... FOR UPDATE`**: locks the rows read, so the second transaction waits for the first. It cannot lock rows that do not exist yet: if the rule is "no other booking in this slot", use a database constraint or Serializable.
+- **Optimistic versioning**: write with `WHERE version = 4` and treat zero affected rows as a conflict.
+- **Database constraint**: when the rule fits in one row or one key, a `UNIQUE` or `CHECK` makes the database enforce it by itself.
 
 <Pitfall title="Trusting the default level">
 Many teams never changed the level and assume "transaction" means "safe". Under Read Committed, the read, compute, write pattern loses updates under concurrency, and the bug only shows up at peak. Review every flow that reads to decide and then writes.
@@ -88,7 +90,7 @@ Under Serializable with SSI, the database aborts one of the conflicting transact
 
 <WhenToUse
   use={[
-    'Serializable for rules that depend on several rows (shifts, bookings, credit limits).',
+    'Serializable for rules that depend on several rows (combined balance across accounts, bookings, credit limits).',
     'Snapshot for reports and long reads that need a consistent picture.',
     'Read Committed with atomic writes and explicit locks on the hot path.',
   ]}
