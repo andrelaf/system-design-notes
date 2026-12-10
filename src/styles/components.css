@@ -668,3 +668,22 @@
 	background: linear-gradient(90deg, var(--sdn-coral) var(--fill), rgb(242 238 230 / 0.2) var(--fill));
 }
 .sdn-notecover .sdn-readtime { color: var(--sdn-paper-dim); }
+
+/* Cover illustration (CoverArt.astro) */
+.sdn-cover-svg .cv-grid line { stroke: rgb(214 194 156 / 0.09); stroke-width: 1; }
+.sdn-cover-svg .cv-shadow { fill: rgb(6 20 27 / 0.35); }
+.sdn-cover-svg .cv-edge { fill: none; stroke: rgb(255 248 235 / 0.55); stroke-width: 1; stroke-linejoin: round; }
+.sdn-cover-svg .cv-route polyline { fill: none; stroke: #b64a22; stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; }
+.sdn-cover-svg .cv-flow polyline {
+	fill: none;
+	stroke: #ffb08f;
+	stroke-width: 3;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	stroke-dasharray: 2 16;
+}
+/* Replication flowing from the leader: the one moving part of the cover. */
+@media (prefers-reduced-motion: no-preference) {
+	.sdn-cover-svg .cv-flow polyline { animation: sdn-flow 1.6s linear infinite; }
+}
+@keyframes sdn-flow { to { stroke-dashoffset: -18; } }
