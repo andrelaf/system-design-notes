@@ -178,8 +178,3 @@ h1#_top {
 }
 
 /* Site name in the header uses the cover's display face */
-.site-title {
-	font-family: var(--sdn-font-display);
-	font-weight: 800;
-	letter-spacing: -0.02em;
-}

@@ -1,0 +1,47 @@
+---
+/**
+ * Site title override: the logo mark plus the title set like the home cover,
+ * words in the text colour and the last word ("Notes") in the accent.
+ */
+import { logos } from 'virtual:starlight/user-images';
+import config from 'virtual:starlight/user-config';
+const { siteTitle, siteTitleHref } = Astro.locals.starlightRoute;
+const words = siteTitle.split(' ');
+const last = words.pop();
+---
+
+<a href={siteTitleHref} class="site-title sl-flex">
+	{config.logo && logos.dark && (
+		<img alt={config.logo.alt} src={logos.dark.src} width={logos.dark.width} height={logos.dark.height} />
+	)}
+	<span translate="no">{words.join(' ')} <span class="sdn-title-accent">{last}</span></span>
+</a>
+
+<style>
+	.site-title {
+		align-items: center;
+		gap: 0.65rem;
+		font-family: var(--sdn-font-display);
+		font-size: var(--sl-text-h4);
+		font-weight: 800;
+		letter-spacing: -0.025em;
+		color: var(--sl-color-white);
+		text-decoration: none;
+		white-space: nowrap;
+		min-width: 0;
+	}
+	span {
+		overflow: hidden;
+	}
+	.sdn-title-accent {
+		color: #e2552c;
+	}
+	:global([data-theme='dark']) .sdn-title-accent {
+		color: #f0643c;
+	}
+	img {
+		height: calc(var(--sl-nav-height) - 2 * var(--sl-nav-pad-y));
+		width: auto;
+		border-radius: 22%;
+	}
+</style>

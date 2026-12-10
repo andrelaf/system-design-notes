@@ -91,6 +91,7 @@ export default defineConfig({
 			components: {
 				PageTitle: './src/components/PageTitle.astro',
 				Hero: './src/components/Hero.astro',
+				SiteTitle: './src/components/SiteTitle.astro',
 			},
 			customCss: [
 				'@fontsource-variable/geist',
