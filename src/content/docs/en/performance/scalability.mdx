@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 **Performance** is how fast the system serves a request. **Capacity** is how much work it handles before degrading. **Scalability** is how well capacity grows when you add resources. A system can be fast and not scale, or scale well and be slow. Scaling has mathematical limits (Amdahl, USL), and the **Scale Cube** organizes the three ways to grow: clone, decompose and partition.
 </TLDR>
 
+## The problem
+
+A food delivery app expects twice the orders on a holiday and doubles its API from 4 to 8 instances. In the test, maximum throughput rises only 15% and latency gets worse. The API was not the bottleneck: every request writes to the same database, which was already saturated. To avoid repeating the mistake, you need to separate three questions: how fast, how much and how well it grows when you add machines.
+
 ## Three concepts, three questions
 
 | Concept | Question | Metrics |
@@ -64,12 +68,16 @@ Neil Gunther added a second brake: **coherency**, the cost of nodes talking to e
 
 With β > 0, the curve peaks and then **drops**: adding nodes starts to reduce capacity. That is why some clusters get worse as they grow.
 
-```mermaid
-flowchart LR
-    accTitle: Diagram: Universal Scalability Law (USL)
-    accDescr: Elements: Linear: ideal, Amdahl: flattens due to contention, USL: peaks and regresses due to coherency.
-    A["Linear: ideal"] --- B["Amdahl: flattens<br/>due to contention"] --- C["USL: peaks<br/>and regresses due to coherency"]
-```
+An example with α = 0.05 and β = 0.001, compared with Amdahl's Law at the same contention (5% serial):
+
+| Nodes (N) | Linear | Amdahl | USL |
+|---|---|---|---|
+| 8 | 8× | 5.9× | 5.7× |
+| 16 | 16× | 9.1× | 8.0× |
+| 32 | 32× | 12.5× | 9.0× |
+| 64 | 64× | 15.4× | 7.8× |
+
+The USL peaks near 31 nodes. Beyond that, each extra node reduces capacity.
 
 ## Scale Cube
 
@@ -134,8 +142,8 @@ Doubling API instances does not help if the database is already saturated: it on
 <Flashcards
   cards={[
     { q: 'What is the difference between latency and throughput?', a: 'Latency is the time of a single operation. Throughput is how many operations finish per unit of time. Parallelism raises throughput without necessarily lowering latency.' },
-    { q: 'With 90% of the work parallelizable, what is the maximum gain under Amdahl\'s Law?', a: '1 ÷ (1 − 0.9) = 10×, even with infinite nodes.' },
-    { q: 'What does the USL add to Amdahl\'s Law?', a: 'The coherency term: the cost of synchronizing nodes with each other. It makes capacity peak and then fall with more nodes.' },
+    { q: 'A reporting job is 90% parallelizable. What happens if you go from 10 to 100 nodes?', a: 'The speedup goes from about 5.3× to 9.2×: ten times the nodes for less than twice the speed, because the serial part caps the gain at 10×.' },
+    { q: 'Why can adding nodes reduce a cluster\'s capacity?', a: 'Because of coherency: every pair of nodes must stay in sync (locks, cache invalidation, consensus), and that cost grows with N². Past a certain size, it eats more than the new node adds.' },
     { q: 'What are the three axes of the Scale Cube?', a: 'X: clone identical copies. Y: decompose by function. Z: partition by data or customer.' },
   ]}
 />

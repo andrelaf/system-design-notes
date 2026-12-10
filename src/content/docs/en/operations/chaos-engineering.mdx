@@ -9,14 +9,14 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-Timeouts, retries and replicas exist on the diagram, but you only learn whether they work when something breaks. **Chaos engineering** means causing that break on purpose, under control: you define the system's **steady state** with a business metric, state the **hypothesis** that it holds during a failure, and inject the failure with a **small blast radius** and a stop condition. If the hypothesis fails, you found a weakness before your users did.
+Timeouts, retries and replicas exist on the diagram, but you only learn whether they work when something breaks. **Chaos engineering** means causing that break on purpose, under control: you define the system's **steady state** with a business metric, state the **hypothesis** that it holds during a failure, and inject the failure with a **small blast radius** (few users or little traffic exposed) and a stop condition. If the hypothesis fails, you found a weakness before your users did.
 </TLDR>
 
 ## The problem
 
-The inventory service has three replicas and checkout has a [circuit breaker](../../reliability/resilience-patterns/) in front of it. On paper, losing a replica affects nobody. The first time it really happens, the load balancer takes 90 seconds to notice, checkout's connection pool runs dry and sales stop for 4 minutes.
+The inventory service has three replicas and checkout has a [circuit breaker](../../reliability/resilience-patterns/) in front of it. On paper, losing a replica affects nobody. The first time it really happens, the load balancer takes 90 seconds to notice and keeps sending a third of the calls to the dead replica. Those calls hang until they time out and tie up checkout's connection pool (the fixed set of connections it reuses) until it runs dry. The circuit breaker never opens, because two thirds of the calls still succeed, and sales stop for 4 minutes.
 
-No unit test would catch this: the defect lies in the **interaction** between timeouts, health checks and pools, under real traffic. Only an experiment that kills the replica shows the true behavior.
+No unit test would catch this: the defect lies in the **interaction** between timeouts, health checks (the periodic probes the load balancer uses to decide whether a replica is alive) and pools, under real traffic. Only an experiment that kills the replica shows the true behavior.
 
 ## How it works
 
@@ -51,7 +51,7 @@ Start with the failures that are most likely and cheapest to test (instance, lat
 
 ## From game day to automation
 
-- **Game day**: the team schedules a session, injects the failure in staging or production with everyone watching, and practises [incident](../incident-management/) response at the same time.
+- **Game day**: the team schedules a session, injects the failure in staging or production with everyone watching, and practices [incident](../incident-management/) response at the same time.
 - **Continuous experiments**: once an experiment passes consistently, it becomes routine and runs automatically, guarding against regressions.
 - **Production is the destination**: staging doesn't have the same traffic, data or configuration. The goal is to reach production with a small radius, not to stay in staging forever.
 
@@ -92,7 +92,7 @@ A system with no timeouts, no replicas and no [observability](../../reliability/
 
 <Flashcards
   cards={[
-    { q: 'What is the steady state in chaos engineering?', a: 'A metric that represents healthy behavior as users see it, such as orders completed per minute, used to tell whether the injected failure had an impact.' },
+    { q: 'What is the steady state in chaos engineering?', a: 'A metric that represents healthy behavior as users see it, such as completed checkouts per minute, used to tell whether the injected failure had an impact.' },
     { q: 'Why experiment in production?', a: 'Staging doesn\'t reproduce real traffic, data and configuration, and many weaknesses only show up under those conditions. A small radius and a stop condition keep the risk under control.' },
     { q: 'Game day or continuous experiment?', a: 'A game day is a scheduled session with the team watching, good for discovery and practice. A continuous experiment runs automatically and guards against regressions once the weakness is fixed.' },
     { q: 'What happens if the experiment has no stop condition?', a: 'If the impact grows without anyone noticing, the experiment becomes a real incident that affects users.' },

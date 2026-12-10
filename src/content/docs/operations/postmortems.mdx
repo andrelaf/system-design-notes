@@ -14,7 +14,7 @@ Um incidente custa caro; não aprender com ele custa duas vezes. O **postmortem*
 
 ## O problema
 
-Uma engenheira roda um script de limpeza no banco de produção achando que estava em staging, e 2 mil pedidos somem. A resposta instintiva é "erro humano, mais atenção da próxima vez". Três meses depois, outra pessoa comete o mesmo erro.
+Uma engenheira roda um script de limpeza no banco de produção achando que estava em staging, e 2 mil pedidos somem. A restauração do backup leva 4 horas, e nesse tempo a loja não consegue consultar esses pedidos. A resposta instintiva é "erro humano, mais atenção da próxima vez". Três meses depois, outra pessoa comete o mesmo erro.
 
 Culpar a pessoa encerra a investigação cedo demais. As perguntas úteis são outras: por que os dois ambientes parecem idênticos no terminal? Por que um script destrutivo roda sem confirmação? Por que o backup levou 4 horas para ser restaurado? E quem é punido aprende a esconder o próximo erro, o que tira do time a informação de que ele mais precisa.
 
@@ -31,7 +31,7 @@ flowchart LR
     REV -.-> COM["Compartilhado<br/>com a empresa"]
 ```
 
-1. **Rascunho em até ~5 dias úteis**, enquanto a memória está fresca. Quem participou do incidente escreve, com a linha do tempo registrada pelo escriba.
+1. **Rascunho em até ~5 dias úteis**, enquanto a memória está fresca. Quem participou do incidente escreve, com a linha do tempo registrada pelo escriba (quem anotou os horários durante o incidente).
 2. **Revisão em grupo**: as pessoas envolvidas e os times donos dos sistemas leem e discutem. O moderador corta qualquer frase que procure culpado.
 3. **Ações**: cada uma vira um item no backlog do time dono, com responsável e data.
 4. **Acompanhamento**: as ações abertas são revistas periodicamente, como qualquer outro trabalho.
@@ -42,7 +42,7 @@ flowchart LR
 | Seção | O que escrever |
 |---|---|
 | **Resumo** | Duas ou três frases: o que aconteceu, quem foi afetado, por quanto tempo |
-| **Impacto** | Números: usuários afetados, pedidos perdidos, minutos de SLO consumidos |
+| **Impacto** | Números: usuários afetados, pedidos perdidos, quanto do error budget (a margem de falha que o SLO permite no período) foi consumido |
 | **Linha do tempo** | Eventos com horário, da causa até a recuperação, incluindo decisões e hipóteses descartadas |
 | **Fatores contribuintes** | As condições que juntas permitiram o incidente |
 | **O que funcionou e o que atrapalhou** | Detecção, ferramentas, comunicação, runbooks |
@@ -52,7 +52,7 @@ flowchart LR
 
 Incidentes em sistemas complexos raramente têm uma causa só. No caso do script, os fatores foram: ambientes indistinguíveis, script sem confirmação, credencial de produção disponível no notebook e restauração de backup nunca testada. Remover qualquer um deles teria reduzido o estrago.
 
-Por isso, técnicas como os "5 porquês" ajudam a aprofundar, mas são perigosas se usadas como uma corrente única: elas param no primeiro porquê que parece satisfatório, muitas vezes uma pessoa.
+Por isso, técnicas como os "5 porquês" (perguntar "por quê?" várias vezes seguidas, e cada resposta vira a próxima pergunta) ajudam a aprofundar, mas são perigosas se usadas como uma corrente única: elas param no primeiro porquê que parece satisfatório, muitas vezes uma pessoa.
 
 Boas ações cobrem três frentes:
 

@@ -12,9 +12,13 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Um teste de performance responde perguntas que a arquitetura sozinha não responde: **quanto aguenta, onde quebra, como quebra e como se recupera**. Cada tipo de teste responde uma pergunta diferente. Um bom teste tem objetivo escrito, ambiente parecido com produção, carga realista e critérios de aprovação definidos antes de rodar.
 </TLDR>
 
+## O problema
+
+Um e-commerce espera 5 vezes o tráfego normal na Black Friday. A equipe dobra as instâncias da API e confia nos gráficos de CPU, que mostram 40% de uso. No dia, o checkout cai em 15 minutos: o gargalo era o pool de 50 conexões do banco, que nenhum gráfico de CPU mostrava. Um teste de carga com tráfego realista teria achado esse limite semanas antes.
+
 ## Perguntas que um teste deve responder
 
-- Qual a vazão máxima mantendo o SLO de latência?
+- Qual a vazão máxima mantendo o SLO de latência (a meta combinada, como "99% das requisições abaixo de 300 ms")?
 - Qual recurso satura primeiro (CPU, pool de conexões, banco, rede)?
 - O que acontece acima do limite: degrada com elegância ou cai de vez?
 - Depois que a carga volta ao normal, o sistema se recupera sozinho?
@@ -30,6 +34,8 @@ flowchart LR
     S["Smoke<br/>carga mínima"] --> L["Carga<br/>tráfego esperado"] --> ST["Estresse<br/>além do esperado"] --> B["Breakpoint<br/>até quebrar"]
 ```
 
+O diagrama mostra a escada usual: confirme que o script funciona (smoke), valide o tráfego esperado (carga), passe dele (estresse) e suba até quebrar (breakpoint). Spike, soak e escalabilidade são variações da forma ou da duração da carga.
+
 | Tipo | Formato da carga | Pergunta |
 |---|---|---|
 | **Smoke** | Poucos usuários, poucos minutos | O script e o ambiente funcionam? |
@@ -43,7 +49,7 @@ flowchart LR
 ## Métricas para coletar
 
 - **Do lado do gerador**: vazão alcançada, distribuição de latência (p50, p95, p99), taxa de erro por tipo.
-- **Do lado do sistema**: utilização e saturação de cada recurso (método USE), tamanho de filas e pools, pausas de GC, lag de consumidores.
+- **Do lado do sistema**: utilização, saturação e erros de cada recurso (método USE: Utilization, Saturation e Errors), tamanho de filas e pools, pausas de GC, lag de consumidores.
 - **De negócio**: pedidos concluídos, não só requisições HTTP com status 200.
 
 ## Preparação
@@ -61,7 +67,7 @@ flowchart LR
 | Ferramenta | Estilo | Destaque |
 |---|---|---|
 | **k6** | Scripts em JavaScript | Leve, bom para CI, thresholds no código |
-| **Gatling** | Scala, Java ou Kotlin | Alto desempenho, relatórios detalhados |
+| **Gatling** | Java, Kotlin, Scala ou JavaScript | Alto desempenho, relatórios detalhados |
 | **JMeter** | Interface gráfica e XML | Muitos protocolos, ecossistema grande |
 | **Locust** | Python | Comportamento de usuário em código simples |
 
@@ -116,7 +122,7 @@ Se a máquina que gera carga satura CPU ou rede, os números refletem o gerador,
 <Flashcards
   cards={[
     { q: 'Qual a diferença entre teste de carga e de estresse?', a: 'O de carga valida o comportamento no tráfego esperado. O de estresse vai além do esperado para ver como o sistema degrada e se recupera.' },
-    { q: 'Para que serve um teste soak?', a: 'Para encontrar problemas que só aparecem com o tempo: vazamento de memória, conexões não devolvidas, crescimento de filas e degradação gradual.' },
+    { q: 'Num teste de 8 horas a 50% do pico, o p99 sobe de 150 ms para 900 ms e a memória cresce sem parar. O que isso indica?', a: 'Um vazamento ou uma degradação lenta, como memória ou conexões não devolvidas. É o que um teste soak existe para revelar, e um teste de carga curto não pegaria.' },
     { q: 'O que é omissão coordenada?', a: 'Um viés de geradores em loop fechado que deixam de enviar requisições enquanto o sistema está lento, escondendo a latência real dos piores momentos.' },
     { q: 'Por que usar dados realistas no banco de teste?', a: 'Porque o volume e a distribuição dos dados mudam planos de consulta, uso de índices e taxa de acerto de cache, alterando completamente os resultados.' },
   ]}

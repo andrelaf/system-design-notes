@@ -12,13 +12,17 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Laws such as Brazil's **LGPD** and Europe's **GDPR** turn privacy into an architecture requirement: knowing **where** personal data lives, collecting **only what is needed**, keeping it **only as long as necessary**, fulfilling access and deletion requests and proving who accessed what. It is far cheaper when designed in from the start (**privacy by design**) than bolted on later.
 </TLDR>
 
+## The problem
+
+A customer of an online store asks, under the LGPD, for her data to be deleted. The team deletes the row in the customers table and replies that it is done. Three months later she gets a campaign email: her address was still in the data lake (the central store for analytics data), in the marketing tool and in 90 days of backups. Deleting a person's data starts with knowing every place it went.
+
 ## Principles that become requirements
 
 | Principle | Technical requirement |
 |---|---|
 | **Purpose and minimization** | Collect only the fields needed for a declared purpose |
 | **Limited retention** | Expiry policies per data type, enforced automatically |
-| **Data subject rights** | Export and delete one person's data across all systems |
+| **Data subject rights** (the person the data is about) | Export, correct and delete one person's data across all systems |
 | **Security** | Encryption, access control, pseudonymization |
 | **Accountability** | Audit logs and records of processing |
 
@@ -43,15 +47,15 @@ flowchart LR
     T --> CF
 ```
 
-- Publish a deletion event and track confirmation from each system (a saga-like pattern).
+- The diagram shows a **privacy orchestrator**: it sends the request to every system, third parties included, and only closes the case when all of them confirm. It works like a saga: if a system fails, the orchestrator retries until it gets the confirmation.
 - Some data must be kept by legal obligation (invoices): **anonymize** whatever is not required.
-- **Crypto-shredding**: encrypt each person's data with their own key; deleting the key makes everything else unreadable, including in backups and immutable event logs.
+- **Crypto-shredding**: encrypt each person's data with their own key; deleting the key makes everything else unreadable, including in backups and immutable event logs. This only works if the key itself does not survive in key-store backups: their retention must be short and known.
 
 ## Protection techniques
 
 | Technique | What it does | Example |
 |---|---|---|
-| **Pseudonymization** | Replaces identifiers with codes reversible with a separate key | Analytics with `user_8f3a` instead of a tax ID |
+| **Pseudonymization** | Replaces identifiers with codes reversible with a separate key; the result is still personal data | Analytics with `user_8f3a` instead of a tax ID |
 | **Anonymization** | Removes the possibility of re-identification | Aggregate statistics by region |
 | **Masking** | Hides part of the value on display | `***.***.123-45` |
 | **Tokenization** | Keeps the real value in an isolated vault | Card number |
@@ -101,7 +105,7 @@ A debug log that records request bodies spreads names, documents and addresses a
     { q: 'What is crypto-shredding?', a: 'Encrypting each data subject\'s data with their own key and deleting the key to make it unreadable everywhere, including backups and immutable logs.' },
     { q: 'What is the difference between pseudonymization and anonymization?', a: 'With pseudonymization, re-identification is possible using information kept separately. With anonymization, it is no longer possible.' },
     { q: 'Why is a data map a prerequisite for data protection laws?', a: 'You cannot export, correct or delete personal data without knowing which systems, copies and third parties hold it.' },
-    { q: 'What should an audit log record?', a: 'Who acted, what they did, when, from where and the result, without exposing the sensitive data itself.' },
+    { q: 'A customer requests deletion but has invoices issued in the past year. What should the system do?', a: 'Keep the tax data for the period the law requires, anonymize or delete everything else and tell the data subject what was kept and why.' },
   ]}
 />
 
@@ -111,5 +115,6 @@ A debug log that records request bodies spreads names, documents and addresses a
 
 - Brazil, [*General Data Protection Law (LGPD, Law 13,709/2018)*](https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709.htm), in Portuguese.
 - European Union, [*General Data Protection Regulation (GDPR)*](https://eur-lex.europa.eu/eli/reg/2016/679/oj).
+- ANPD (Brazil's data protection authority), [*Guides and guidance*](https://www.gov.br/anpd/pt-br), in Portuguese.
 - Ann Cavoukian, *Privacy by Design: The 7 Foundational Principles* (2009).
 - OWASP, [*Logging Cheat Sheet*](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html).

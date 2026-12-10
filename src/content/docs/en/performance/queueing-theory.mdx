@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 Every resource with variable demand forms a queue. Queueing theory shows that waiting time does not grow linearly with utilization: it **explodes** as utilization approaches 100%. Beyond utilization, the **variability** of arrivals and service increases waiting, and **pooling servers behind a single queue** cuts waiting compared to separate queues.
 </TLDR>
 
+## The problem
+
+The shipping-quote service runs at 70% utilization with a 67 ms mean response time. A campaign raises traffic by 30%. Intuition says latency should rise about 30% too; instead it jumps past 200 ms. Utilization went from 70% to 91%, and near 100% every extra point of load costs far more waiting than the one before.
+
 ## Vocabulary
 
 | Symbol | Meaning |
@@ -21,8 +25,9 @@ Every resource with variable demand forms a queue. Queueing theory shows that wa
 | **ρ = λ ÷ μ** | Utilization: fraction of time the server is busy |
 | **c** | Number of servers |
 | **W** | Total time in the system (wait + service) |
+| **Wq** | Queue wait only, without service (W = Wq + service time) |
 
-Kendall's notation describes each model: **M/M/1** means random (Markovian) arrivals, random service time and 1 server. **M/M/c** has c servers sharing one queue.
+Kendall's notation describes each model: **M/M/1** means Markovian arrivals (memoryless: the time to the next arrival does not depend on the past, as in a Poisson process), exponential service times and 1 server. **M/M/c** has c servers sharing one queue.
 
 ## The curve behind incidents
 
@@ -74,11 +79,11 @@ Two services with the same mean service time can have very different latencies. 
 Waiting is the product of three factors: **utilization × variability × service time**. Reducing any of them helps. In particular:
 
 - Very heterogeneous requests in the same queue (one takes 5 ms, another 3 s) raise Cs. Split them into separate queues or pools.
-- Bursty arrivals (jobs scheduled on the full minute, synchronized retries) raise Ca. Spread them with jitter.
+- Bursty arrivals (jobs scheduled on the full minute, synchronized retries) raise Ca. Spread them with jitter (a small random delay on each trigger).
 
 ## One queue, many servers
 
-Compare 4 supermarket checkouts with 4 separate lines versus 4 checkouts with **a single line**. With one line, no cashier sits idle while customers wait in another line, and one slow customer does not hold up everyone behind them.
+Picture a bank's support chat with 4 agents. If each agent has their own queue of conversations, a customer can wait behind a long dispute while another agent sits free. With **a single queue**, the next conversation goes to the first free agent: nobody sits idle while people wait, and a slow case ties up only one agent.
 
 In systems: a shared pool of workers consuming from one queue (M/M/c) waits less than splitting traffic statically across servers with their own queues. The same argument favors *least connections* load balancing over random distribution.
 
@@ -122,10 +127,10 @@ If the autoscaler only adds instances when CPU passes 90%, the system is already
 
 <Flashcards
   cards={[
-    { q: 'In an M/M/1 with a 10 ms service time, what is the time in system at 75% utilization?', a: 'W = S ÷ (1 − ρ) = 10 ÷ 0.25 = 40 ms.' },
+    { q: 'An M/M/1 service with a 10 ms service time runs at 75% utilization. What happens to time in system if traffic climbs to 95%?', a: 'It goes from 40 ms (10 ÷ 0.25) to 200 ms (10 ÷ 0.05): about 27% more traffic multiplies latency by five.' },
     { q: 'Why does latency explode near 100% utilization?', a: 'There is no spare capacity to absorb variation: any burst forms a queue, and the queue only drains through the small remaining slack, which tends to zero.' },
     { q: 'What does Kingman\'s formula teach beyond utilization?', a: 'That variability of arrivals and service multiplies waiting. Reducing bursts and separating heterogeneous requests shrinks queues without changing utilization.' },
-    { q: 'Why is a single queue with many servers better than separate queues?', a: 'No server sits idle while work is waiting, and one slow item does not block a whole queue.' },
+    { q: 'One shared queue for 4 workers, or 4 queues, one per worker?', a: 'One shared queue (M/M/c): no worker sits idle while work is waiting, and a slow item ties up only one worker instead of stalling its whole queue.' },
   ]}
 />
 

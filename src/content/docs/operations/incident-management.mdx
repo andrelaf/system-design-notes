@@ -38,7 +38,7 @@ stateDiagram-v2
     RE --> PM
 ```
 
-1. **Detectado**: um alerta de [SLO](../../reliability/observability/) dispara ou um cliente reclama. Quanto antes, melhor: o tempo até detectar (MTTD) costuma ser o maior pedaço do incidente.
+1. **Detectado**: um alerta de [SLO](../../reliability/observability/) (a meta de confiabilidade do serviço, como 99,9% dos pagamentos sem erro) dispara ou um cliente reclama. Quanto antes, melhor: nenhuma mitigação começa antes da detecção, e o tempo até detectar (MTTD) costuma ser uma parte grande do incidente.
 2. **Triagem**: a pessoa de plantão (*on-call*) reconhece o alerta, avalia o impacto e define a severidade. Se for grave, abre um canal dedicado e convoca os papéis.
 3. **Mitigação**: o objetivo é parar o sofrimento do usuário, não achar a causa. Reverter o último deploy, desligar uma [feature flag](../../delivery/deployment-strategies/), tirar uma zona do balanceador ou escalar réplicas.
 4. **Monitorando**: o impacto foi contido; o time observa as métricas antes de declarar o fim.
@@ -91,7 +91,7 @@ Os engenheiros estão ocupados e ninguém atualiza o suporte nem a página de st
     'Simulações (game days) para o time treinar o processo sem pressão real.',
   ]}
   avoid={[
-    'Abrir chamada com cinco papéis para um SEV3 que cabe num ticket.',
+    'Abrir chamada com quatro papéis para um SEV3 que cabe num ticket.',
     'Acionar o plantão por alertas sem ação possível: eles só geram fadiga.',
   ]}
 />

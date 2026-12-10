@@ -12,6 +12,10 @@ import { TLDR, Formula, LittleCalculator, Tradeoffs, WhenToUse, Pitfall, Flashca
 In any stable system, **items inside = arrival rate × time spent inside**. Know two of them and you get the third. The most useful consequence: if latency doubles and traffic stays the same, concurrency doubles too, and that is how thread and connection pools run dry.
 </TLDR>
 
+## The problem
+
+At 8 p.m. on a Friday, the orders service starts returning timeouts. Traffic matches yesterday's, 600 queries/s to the database, and the pool still has 20 connections. The only change was a deploy that made one query 10 times slower. Why does a slower query drain a pool that had plenty of headroom? The answer fits in one multiplication.
+
 ## The equation
 
 <Formula
@@ -49,7 +53,7 @@ If each instance comfortably handles 16 concurrent requests, you need at least 3
 
 ### 2. Estimate queue wait
 
-A consumer processes **300 messages/s** and the queue holds **9,000 messages**. At steady state, a message arriving now waits about:
+A consumer processes **300 messages/s** and the queue holds **9,000 messages**. If the system is stable, as much enters as leaves, so λ = 300 messages/s and the boundary is the queue. A message arriving now waits about:
 
 W = 9,000 ÷ 300 = **30 seconds**.
 
@@ -75,7 +79,7 @@ This is the insight that shows up most in incidents. Go back to the 20-connectio
 |---|---|---|---|
 | Normal | 12 ms | 7.2 | Yes, comfortably |
 | Missing index after a deploy | 30 ms | 18 | At the limit |
-| Database lock contention | 120 ms | 72 | No: 52 queries waiting |
+| Database lock contention | 120 ms | 72 needed | No: the pool only serves 20 ÷ 0.12 ≈ 167 queries/s, so the queue grows without bound |
 
 Traffic did not change. Only one dependency got slower, and the service now has more work in flight than resources to hold it. Threads block waiting for connections, timeouts fire, clients retry, λ grows, and the loop feeds itself.
 
@@ -120,14 +124,14 @@ If average L is 43, you cannot set concurrency to exactly 43. Near 100% utilizat
 
 <Flashcards
   cards={[
-    { q: 'A service receives 1,000 req/s with 50 ms average latency. How many requests are in flight?', a: 'L = 1,000 × 0.05 = 50 concurrent requests, on average.' },
+    { q: 'What does Little\'s Law say?', a: 'That in a stable system, the average number of items inside (L) equals the arrival rate (λ) times the average time each item spends inside (W): L = λ × W.' },
     { q: 'If a dependency latency triples and traffic does not change, what happens to concurrency?', a: 'It triples too. That is why a slow dependency drains thread and connection pools even without more traffic.' },
-    { q: 'A queue holds 12,000 messages and consumers process 400/s. What is the estimated wait?', a: 'W = 12,000 ÷ 400 = 30 seconds, assuming the arrival rate does not exceed the processing rate.' },
+    { q: 'Little\'s Law or queueing theory to predict a queue\'s p99?', a: 'Queueing theory. Little\'s Law only relates averages: it tells you how many items are in the queue, not how waiting is distributed or how it grows near 100% utilization.' },
     { q: 'Why does the law require a stable system?', a: 'Because it relates long-run averages. If more arrives than leaves, L grows indefinitely and there is no stable average to compute.' },
   ]}
 />
 
-<Related slugs={['performance/queueing-theory', 'performance/load-testing', 'reliability/resilience-patterns', 'data/cap-pacelc']} />
+<Related slugs={['performance/queueing-theory', 'performance/load-testing', 'reliability/resilience-patterns', 'performance/scalability']} />
 
 ## Further reading
 

@@ -12,6 +12,10 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 **Performance** é quão rápido o sistema atende uma requisição. **Capacidade** é quanto trabalho ele aguenta antes de degradar. **Escalabilidade** é quão bem a capacidade cresce quando se adicionam recursos. Um sistema pode ser rápido e não escalar, ou escalar bem e ser lento. Escalar tem limites matemáticos (Amdahl, USL), e o **Scale Cube** organiza as três formas de crescer: clonar, decompor e particionar.
 </TLDR>
 
+## O problema
+
+Um app de delivery espera o dobro de pedidos num feriado e dobra a API de 4 para 8 instâncias. No teste, a vazão máxima sobe só 15%, e a latência piora. A API não era o gargalo: toda requisição grava no mesmo banco, que já estava saturado. Para não repetir o erro, é preciso separar três perguntas: quão rápido, quanto aguenta e quanto cresce ao adicionar máquinas.
+
 ## Três conceitos, três perguntas
 
 | Conceito | Pergunta | Métricas |
@@ -64,12 +68,16 @@ Neil Gunther acrescentou um segundo freio: a **coerência**, o custo de os nós 
 
 Com β > 0, a curva atinge um pico e depois **cai**: adicionar nós passa a reduzir a capacidade. É por isso que alguns clusters pioram ao crescer.
 
-```mermaid
-flowchart LR
-    accTitle: Diagrama: Lei Universal de Escalabilidade (USL)
-    accDescr: Elementos: Linear: ideal, Amdahl: achata por contenção, USL: atinge pico e retrocede por coerência.
-    A["Linear: ideal"] --- B["Amdahl: achata<br/>por contenção"] --- C["USL: atinge pico<br/>e retrocede por coerência"]
-```
+Um exemplo com α = 0,05 e β = 0,001, comparado à Lei de Amdahl com a mesma contenção (5% serial):
+
+| Nós (N) | Linear | Amdahl | USL |
+|---|---|---|---|
+| 8 | 8× | 5,9× | 5,7× |
+| 16 | 16× | 9,1× | 8,0× |
+| 32 | 32× | 12,5× | 9,0× |
+| 64 | 64× | 15,4× | 7,8× |
+
+A USL atinge o pico perto de 31 nós. A partir daí, cada nó extra reduz a capacidade.
 
 ## Scale Cube
 
@@ -134,8 +142,8 @@ Dobrar as instâncias da API não ajuda se o banco já está saturado: só aumen
 <Flashcards
   cards={[
     { q: 'Qual a diferença entre latência e vazão?', a: 'Latência é o tempo de uma operação individual. Vazão é quantas operações são concluídas por unidade de tempo. Paralelismo aumenta vazão sem necessariamente reduzir latência.' },
-    { q: 'Com 90% do trabalho paralelizável, qual o ganho máximo pela Lei de Amdahl?', a: '1 ÷ (1 − 0,9) = 10×, mesmo com infinitos nós.' },
-    { q: 'O que a USL acrescenta à Lei de Amdahl?', a: 'O termo de coerência: o custo de sincronizar nós entre si. Ele faz a capacidade atingir um pico e cair com mais nós.' },
+    { q: 'Um job de relatório é 90% paralelizável. O que acontece se você passar de 10 para 100 nós?', a: 'O ganho vai de cerca de 5,3× para 9,2×: dez vezes mais nós para menos que o dobro de velocidade, porque a parte serial limita o ganho a 10×.' },
+    { q: 'Por que adicionar nós pode reduzir a capacidade de um cluster?', a: 'Por causa da coerência: cada par de nós precisa se sincronizar (locks, invalidação de cache, consenso), e esse custo cresce com N². A partir de certo tamanho, ele consome mais do que o nó novo acrescenta.' },
     { q: 'Quais são os três eixos do Scale Cube?', a: 'X: clonar cópias idênticas. Y: decompor por função. Z: particionar por dado ou cliente.' },
   ]}
 />

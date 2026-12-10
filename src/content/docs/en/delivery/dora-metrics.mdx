@@ -28,7 +28,7 @@ Activity metrics such as lines of code or story points don't help: they measure 
 | **Change fail rate** | Instability | What share of deploys needs immediate intervention? | Deploys with a rollback or urgent fix ÷ total deploys |
 | **Deployment rework rate** | Instability | What share of deploys was unplanned and only happened because of an incident? | Unplanned deploys caused by incidents ÷ total deploys |
 
-The first four are the original "four keys"; rework rate was added later. Recovery time was also redefined: it used to measure recovery from any failure (the old MTTR), and now measures only recovery from failures caused by deploys.
+The first four are the original "four keys"; rework rate was added later. Recovery time was also redefined: it used to measure recovery from any failure (the old MTTR, mean time to recovery), and now measures only recovery from failures caused by deploys.
 
 ## Where each metric comes from
 
@@ -47,7 +47,7 @@ flowchart TB
 - **Lead time** is the stretch from commit to deploy. The biggest share is almost always waiting: a stalled review, the pipeline queue, a manual approval.
 - **Change fail rate** is the share of deploys that take the "yes" branch.
 - **Recovery time** runs from the bad deploy to the recovered service.
-- **Rework** counts the hotfix deploys that branch produces.
+- **Rework** counts the hotfix deploys (urgent, unplanned fixes) that branch produces.
 
 The data already exists: version control has the commits, the pipeline has the deploys, and the incident tool links an incident to the deploy that caused it.
 
@@ -56,7 +56,7 @@ The data already exists: version control has the commits, the pipeline has the d
 A team made **40 deploys** in one month:
 
 - 3 required a rollback or urgent fix: change fail rate = 3 ÷ 40 = **7.5%**.
-- 2 deploys were unplanned hotfixes caused by incidents: rework rate = 2 ÷ 40 = **5%**.
+- 2 deploys were unplanned hotfixes that fixed two of the 3 failed deploys (the third was resolved with a rollback). They are part of the 40: rework rate = 2 ÷ 40 = **5%**.
 - Median from commit to deploy: **1.5 days**. Median recovery: **45 minutes**.
 
 A single number says little. What matters is the team's own **trend** over the months, and which metric is holding the others back.
@@ -101,7 +101,7 @@ Comparing the mobile team's lead time with the API team's ignores different cont
     { q: 'What are the five DORA metrics?', a: 'Change lead time, deployment frequency and failed deployment recovery time (throughput); change fail rate and deployment rework rate (instability).' },
     { q: 'Why aren\'t speed and stability opposites?', a: 'Small, frequent changes carry less risk and are easier to diagnose and revert. The fastest teams in the research are also the most stable.' },
     { q: 'Change fail rate or rework rate?', a: 'Change fail rate counts deploys that needed immediate intervention; rework rate counts unplanned deploys that only happened because of an incident.' },
-    { q: 'What happens if the company makes deployment frequency a target?', a: 'Teams inflate the number with deploys that carry no value, and the metric stops signalling real improvement.' },
+    { q: 'What happens if the company makes deployment frequency a target?', a: 'Teams inflate the number with deploys that carry no value, and the metric stops signaling real improvement.' },
   ]}
 />
 

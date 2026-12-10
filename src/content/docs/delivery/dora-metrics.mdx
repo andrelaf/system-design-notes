@@ -28,7 +28,7 @@ Métricas de atividade, como linhas de código ou pontos de história, não ajud
 | **Taxa de falha de mudança** | Instabilidade | Que fração dos deploys exige intervenção imediata? | Deploys com rollback ou correção urgente ÷ total de deploys |
 | **Taxa de retrabalho de deploy** | Instabilidade | Que fração dos deploys não foi planejada e só existiu por causa de um incidente? | Deploys não planejados por incidente ÷ total de deploys |
 
-As quatro primeiras são as "quatro chaves" originais; a taxa de retrabalho entrou depois. O tempo de recuperação também foi redefinido: antes media a recuperação de qualquer falha (o antigo MTTR), agora mede só a de falhas causadas por deploys.
+As quatro primeiras são as "quatro chaves" originais; a taxa de retrabalho entrou depois. O tempo de recuperação também foi redefinido: antes media a recuperação de qualquer falha (o antigo MTTR, tempo médio de recuperação), agora mede só a de falhas causadas por deploys.
 
 ## Onde cada métrica nasce
 
@@ -47,7 +47,7 @@ flowchart TB
 - **Lead time** é o trecho do commit ao deploy. Quase sempre o maior pedaço está em espera: revisão parada, fila do pipeline, aprovação manual.
 - **Taxa de falha** é a fração de deploys que segue pelo ramo "sim".
 - **Tempo de recuperação** vai do deploy com problema até o serviço recuperado.
-- **Retrabalho** conta os deploys de hotfix que esse ramo gera.
+- **Retrabalho** conta os deploys de hotfix (correção urgente, fora do planejado) que esse ramo gera.
 
 Os dados já existem: o controle de versão tem os commits, o pipeline tem os deploys e a ferramenta de incidentes liga um incidente ao deploy que o causou.
 
@@ -56,7 +56,7 @@ Os dados já existem: o controle de versão tem os commits, o pipeline tem os de
 Um time fez **40 deploys** em um mês:
 
 - 3 exigiram rollback ou correção urgente: taxa de falha de mudança = 3 ÷ 40 = **7,5%**.
-- 2 deploys foram hotfixes não planejados por causa de incidentes: taxa de retrabalho = 2 ÷ 40 = **5%**.
+- 2 deploys foram hotfixes não planejados, feitos para corrigir dois dos 3 deploys com falha (o terceiro se resolveu com rollback). Eles fazem parte dos 40: taxa de retrabalho = 2 ÷ 40 = **5%**.
 - Mediana do commit ao deploy: **1,5 dia**. Mediana de recuperação: **45 minutos**.
 
 O número isolado diz pouco. O que importa é a **tendência** do próprio time ao longo dos meses e qual métrica está segurando as outras.

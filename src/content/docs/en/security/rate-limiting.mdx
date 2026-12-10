@@ -9,8 +9,12 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-**Rate limiting** caps how many requests a client can make in an interval, protecting the system from abuse, buggy clients and spikes. The algorithms differ in how they handle bursts and how much memory they use; the **token bucket** is the most common default. In production, the challenge is **enforcing the limit consistently across many servers** and combining several layers: CDN, WAF, gateway and the service itself.
+**Rate limiting** caps how many requests a client can make in an interval, protecting the system from abuse, buggy clients and spikes. The algorithms differ in how they handle bursts and how much memory they use; the **token bucket** is the most common default. In production, the challenge is **enforcing the limit consistently across many servers** and combining several layers: a CDN (edge servers close to users), a WAF (a firewall that inspects HTTP requests), the gateway and the service itself.
 </TLDR>
+
+## The problem
+
+A carrier's public order-tracking API handles 2,000 req/s. A partner deploys a buggy script that polls the same order in a loop, 5,000 times per second, and the API slows down for everyone. Nothing distinguishes that partner from the others, so there is no way to throttle just them. The API needs a per-client cap, enforced the same way on every server.
 
 ## Algorithms
 
@@ -33,6 +37,8 @@ flowchart LR
     C -->|"no"| X["429 Too Many Requests"]
 ```
 
+The diagram shows a token bucket that refills at 10 tokens/s and holds up to 50. An idle client builds up to 50 tokens and can spend them in a burst of 50 requests; after that, it only gets through at the refill rate, 10 req/s. With no token left, the answer is **429 Too Many Requests**.
+
 ## Across many servers
 
 | Approach | How | Trade-off |
@@ -46,7 +52,7 @@ If the central store goes down, decide ahead of time: **fail open** (allow, prot
 ## API good practices
 
 - Respond **429** with a `Retry-After` header.
-- Expose the state: `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`.
+- Expose the limit state. Many APIs use `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`; the current IETF draft standardizes the `RateLimit-Policy` and `RateLimit` fields.
 - Limit by **API key, user or tenant**, not just IP (NAT and proxies share IPs).
 - Different limits per plan and per route cost: a heavy search is worth more "tokens" than a simple read.
 
@@ -54,10 +60,10 @@ If the central store goes down, decide ahead of time: **fail open** (allow, prot
 
 | Layer | Protects against |
 |---|---|
-| **Network and anycast** (provider, CDN) | Volumetric DDoS (layers 3 and 4) |
+| **Network and anycast** (provider, CDN; anycast announces the same IP from many locations and splits the attack among them) | Volumetric DDoS (a distributed attack that tries to exhaust bandwidth, at layers 3 and 4) |
 | **WAF** | Known attack patterns (injection, XSS), bots, IP reputation |
 | **Gateway** | Per-client abuse, quotas, authentication |
-| **Service** | Protecting its own capacity (load shedding, max concurrency) |
+| **Service** | Protecting its own capacity (load shedding, which rejects excess work early, and max concurrency) |
 
 <Tradeoffs
   pros={[
@@ -93,8 +99,8 @@ Clients that retry as soon as they get a 429 turn the limit into a storm. Docume
 <Flashcards
   cards={[
     { q: 'Why is the token bucket so widely used?', a: 'It allows controlled bursts (up to the bucket size) while keeping the average rate, with little memory and a simple implementation.' },
-    { q: 'What is the problem with a fixed window?', a: 'At the window boundary, a client can use the full limit at the end of one minute and again at the start of the next, doubling the rate for a few seconds.' },
-    { q: 'How do you enforce a global limit across instances?', a: 'With counters in a shared store and atomic operations, or with proportional local limits and periodic synchronization.' },
+    { q: 'With a 100 req/min fixed-window limit, what happens if a client sends 100 requests at 10:00:59 and another 100 at 10:01:00?', a: 'All 200 get through in about 1 second, twice the limit, because the counter resets at the minute boundary. A sliding window or a token bucket prevents that spike.' },
+    { q: 'Token bucket or leaky bucket to protect a partner that handles at most 20 req/s?', a: 'Leaky bucket: it queues requests and drains them at a constant rate, with no bursts. A token bucket would let through bursts as large as the bucket, which the partner cannot handle.' },
     { q: 'Why not limit only by IP?', a: 'Many users share IPs behind NAT and proxies, and attackers switch IPs easily. API key, user or tenant are more precise.' },
   ]}
 />

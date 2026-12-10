@@ -12,6 +12,12 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 The database that records orders one by one (**OLTP**) and the one that answers "how much did we sell per region last quarter" (**OLAP**) have opposite workloads. OLTP runs many small operations that touch few rows; OLAP runs few queries that scan millions of rows but only a handful of columns. That is why analytics uses **columnar storage** and lives in a separate system, fed by **ETL, ELT** or [CDC](../cdc/).
 </TLDR>
 
+## The problem
+
+An online shop keeps its orders in PostgreSQL. Every Monday at 9 a.m., the finance team runs a sales-by-region report for the last 12 months directly on the main database. The query scans 400 million rows for 6 minutes, the primary's CPU hits 95%, and checkout, which used to answer in 80 ms, now takes 2 s.
+
+A new index doesn't help: the query has to read almost every row. The database is tuned to touch a few rows at a time, and the analytical question asks for the opposite.
+
 ## Two opposite workloads
 
 | Criterion | OLTP | OLAP |
@@ -33,7 +39,7 @@ SELECT region, SUM(amount) FROM sales GROUP BY region;
 ```
 
 - **Row-oriented** (OLTP): each row sits together on disk, so the database reads all 30 columns to use 2.
-- **Column-oriented** (OLAP): each column lives in its own files, so the database reads only `region` and `amount`, about 15 times less data. Values in the same column look alike, which also gives much better **compression**.
+- **Column-oriented** (OLAP): each column lives in its own files, so the database reads only `region` and `amount`, about 15 times less data, assuming columns of similar size. Values in the same column look alike, which also gives much better **compression**.
 
 The price is that writing or updating a single row touches many files. That is why columnar databases write in batches, not row by row.
 
@@ -52,13 +58,15 @@ flowchart TB
     W --> ML(["Data science"])
 ```
 
+The diagram shows today's most common path. Each service's database is copied into a **data lake** (raw files kept in object storage such as S3, which is cheap and has no fixed schema). From there, SQL transforms build the **warehouse**, the columnar database that analysts and BI tools (*business intelligence*: dashboards and reports) query.
+
 - **ETL** (extract, transform, load): transforms before loading. It was the default when storage and compute were expensive.
 - **ELT** (extract, load, transform): loads raw data and transforms it inside the warehouse with SQL, using tools like dbt. It is today's default: compute is elastic and the original data stays around for reprocessing.
 - **Lakehouse**: open files (Parquet) in object storage, with a table format (Apache Iceberg, Delta Lake, Apache Hudi) that adds transactions and schema evolution. The same data serves BI and machine learning.
 
 ## Star schema
 
-In the warehouse, data is shaped for reading: a **fact** table holds the measurable events (each sale, with amount and quantity), and **dimension** tables describe the context (date, product, store, customer). Queries filter by dimensions and aggregate facts, with few and predictable joins.
+In the warehouse, data is shaped for reading: a **fact** table holds the measurable events (each delivery in a food delivery app, with fee, distance and duration), and **dimension** tables describe the context (day, restaurant, courier, neighborhood). Queries filter by dimensions and aggregate facts, with few and predictable joins.
 
 Some databases try to serve both workloads in one system (**HTAP**, such as TiDB and SingleStore), keeping row and column copies. They help when analysis needs data from seconds ago, but they still separate resources internally.
 

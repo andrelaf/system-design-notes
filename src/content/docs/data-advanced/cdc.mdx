@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Busca, cache, data warehouse e outros serviços precisam saber quando um dado muda no banco principal. **Change Data Capture (CDC)** lê o **log de transações** do banco e transforma cada inserção, atualização e remoção em um evento, **na ordem em que foram confirmadas**. A aplicação não muda, nenhuma alteração confirmada se perde e o banco quase não sente a carga extra.
+Busca, cache, data warehouse (o banco analítico da empresa) e outros serviços precisam saber quando um dado muda no banco principal. **Change Data Capture (CDC)** lê o **log de transações** do banco e transforma cada inserção, atualização e remoção em um evento, **na ordem em que foram confirmadas**. A aplicação não muda, nenhuma alteração confirmada se perde e o banco quase não sente a carga extra.
 </TLDR>
 
 ## O problema
@@ -33,9 +33,9 @@ flowchart LR
     T --> DW[("Data warehouse")]
 ```
 
-1. Todo banco grava as alterações em um log antes de aplicá-las: **WAL** no PostgreSQL, **binlog** no MySQL, **change streams** no MongoDB.
+1. Bancos transacionais registram cada alteração em um log: o **WAL** (*write-ahead log*, gravado antes de a alteração ser aplicada) no PostgreSQL e o **binlog** no MySQL. No MongoDB, o log é o *oplog*, lido pela API de **change streams**.
 2. O conector se apresenta ao banco como uma réplica e lê esse log.
-3. Cada alteração vira um evento com a operação, o estado anterior, o novo estado e a posição no log.
+3. Cada alteração vira um evento com a operação, o estado anterior, o novo estado e a posição no log (no PostgreSQL, o LSN). O estado anterior completo só vem se a tabela estiver com `REPLICA IDENTITY FULL`; no padrão, ele vem vazio ou só com a chave primária.
 4. Os consumidores leem no próprio ritmo. A posição permite retomar exatamente de onde pararam.
 
 Um evento típico, no formato usado pelo Debezium:
@@ -62,6 +62,8 @@ O log não guarda a história inteira da tabela. Ao ligar o CDC em uma tabela qu
 - **Pelo menos uma vez**: depois de uma falha, o conector pode reenviar eventos já publicados. Os consumidores precisam ser [idempotentes](../../distributed-patterns/idempotent-consumer/).
 
 ## CDC das tabelas ou outbox
+
+Na **outbox**, a aplicação grava, na mesma transação do negócio, uma linha em uma tabela `outbox` com o evento que quer publicar, como `PedidoPago`. O CDC lê só essa tabela, então o evento sai no formato escolhido pelo time, não no formato interno das tabelas.
 
 | Abordagem | O que vira evento | Vantagem | Cuidado |
 |---|---|---|---|

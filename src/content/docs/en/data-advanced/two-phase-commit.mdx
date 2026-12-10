@@ -57,7 +57,7 @@ stateDiagram-v2
 
 The dangerous state is **Prepared**. After voting yes, a participant cannot decide alone: if it aborts, another one may already have committed; if it commits, another one may already have aborted. If the coordinator crashes at that moment, the transaction is **in doubt** and the rows stay locked until the coordinator returns and reads its log.
 
-Modern distributed databases work around this by **replicating the coordinator and the participants with consensus**: Spanner, for example, runs 2PC across Paxos groups, so losing one machine doesn't leave a transaction in doubt. Three-phase commit (3PC) tries to avoid blocking, but it relies on network delay bounds that don't hold in practice and is hardly used.
+Modern distributed databases work around this by **replicating the coordinator and the participants with consensus**: Spanner, for example, runs 2PC across Paxos groups (each participant is a set of replicas that agree on every decision through consensus), so losing one machine doesn't leave a transaction in doubt: another replica in the group takes over with the same log. Three-phase commit (3PC) tries to avoid blocking, but it relies on network delay bounds that don't hold in practice and is hardly used.
 
 ## Where 2PC shows up
 
@@ -76,7 +76,7 @@ Modern distributed databases work around this by **replicating the coordinator a
 | **Best place** | Inside one system that controls every participant | Between independent services |
 
 <Pitfall title="XA across microservices">
-A distributed transaction spanning services owned by different teams couples everyone's availability: one slow service keeps the others' rows locked. Many drivers and brokers don't support XA well either. Between services, use a saga with an outbox.
+A distributed transaction spanning services owned by different teams couples everyone's availability: one slow service keeps the others' rows locked. Many drivers and brokers don't support XA well either. Between services, use a saga with an outbox (the event is written in the same local transaction and published afterwards).
 </Pitfall>
 
 <Pitfall title="Forgotten prepared transaction">
@@ -114,7 +114,7 @@ In PostgreSQL, a transaction left in `PREPARE TRANSACTION` by a coordinator that
     { q: 'What happens in each phase of 2PC?', a: 'In prepare, each participant writes, locks and promises it can commit. In commit, the coordinator announces the decision and everyone applies it.' },
     { q: 'Why does 2PC block?', a: 'A participant that voted yes cannot decide alone. If the coordinator disappears, it keeps its locks until the decision arrives.' },
     { q: '2PC or saga between microservices?', a: 'Saga, because it neither locks resources nor needs everyone up. 2PC couples the availability and the locks of every service.' },
-    { q: 'How do databases like Spanner make 2PC acceptable?', a: 'The coordinator and the participants are groups replicated by consensus, so losing one machine doesn\'t leave a transaction in doubt.' },
+    { q: 'The coordinator crashes right after receiving both YES votes, before sending the decision. What happens to shard A?', a: 'It is in doubt: it can neither commit nor abort on its own, and keeps the account rows locked until the coordinator comes back and reads the decision from its log.' },
   ]}
 />
 

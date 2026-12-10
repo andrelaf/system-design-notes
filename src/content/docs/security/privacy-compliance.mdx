@@ -12,13 +12,17 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Leis como a **LGPD** e o **GDPR** transformam privacidade em requisito de arquitetura: saber **onde** estão os dados pessoais, coletar **só o necessário**, guardar **só pelo tempo preciso**, atender pedidos de acesso e exclusão e provar quem acessou o quê. Isso é muito mais barato quando desenhado desde o início (**privacy by design**) do que encaixado depois.
 </TLDR>
 
+## O problema
+
+Uma cliente de um e-commerce pede, com base na LGPD, que seus dados sejam excluídos. A equipe apaga a linha na tabela de clientes e responde que está feito. Três meses depois, ela recebe um e-mail de campanha: o endereço ainda estava no data lake (o repositório central de dados para análise), na ferramenta de marketing e em 90 dias de backups. Excluir os dados de uma pessoa começa por saber todos os lugares por onde eles passaram.
+
 ## Princípios que viram requisitos
 
 | Princípio | Requisito técnico |
 |---|---|
 | **Finalidade e minimização** | Coletar só os campos necessários para um propósito declarado |
 | **Retenção limitada** | Políticas de expiração por tipo de dado, aplicadas automaticamente |
-| **Direitos do titular** | Exportar e excluir os dados de uma pessoa em todos os sistemas |
+| **Direitos do titular** (a pessoa a quem os dados se referem) | Exportar, corrigir e excluir os dados de uma pessoa em todos os sistemas |
 | **Segurança** | Criptografia, controle de acesso, pseudonimização |
 | **Responsabilização** | Registros de auditoria e de tratamento de dados |
 
@@ -43,15 +47,15 @@ flowchart LR
     T --> CF
 ```
 
-- Publique um evento de exclusão e acompanhe a confirmação de cada sistema (um padrão parecido com saga).
+- O diagrama mostra um **orquestrador de privacidade**: ele envia o pedido a cada sistema, inclusive a terceiros, e só fecha o caso quando todos confirmam. Funciona como uma saga: se um sistema falhar, o orquestrador tenta de novo até receber a confirmação.
 - Alguns dados precisam ser mantidos por obrigação legal (notas fiscais): **anonimize** o que não é obrigatório.
-- **Crypto-shredding**: cifre os dados de cada pessoa com uma chave própria; apagar a chave torna ilegível todo o resto, inclusive em backups e em logs de eventos imutáveis.
+- **Crypto-shredding**: cifre os dados de cada pessoa com uma chave própria; apagar a chave torna ilegível todo o resto, inclusive em backups e em logs de eventos imutáveis. Isso só funciona se a própria chave não sobreviver em backups do cofre de chaves: a retenção desses backups precisa ser curta e conhecida.
 
 ## Técnicas de proteção
 
 | Técnica | O que faz | Exemplo |
 |---|---|---|
-| **Pseudonimização** | Troca identificadores por códigos reversíveis com uma chave separada | Analytics com `user_8f3a` em vez de CPF |
+| **Pseudonimização** | Troca identificadores por códigos reversíveis com uma chave separada; o resultado continua sendo dado pessoal | Analytics com `user_8f3a` em vez de CPF |
 | **Anonimização** | Remove a possibilidade de reidentificar | Estatísticas agregadas por região |
 | **Mascaramento** | Esconde parte do dado na exibição | `***.***.123-45` |
 | **Tokenização** | Guarda o dado real num cofre isolado | Número do cartão |
@@ -101,7 +105,7 @@ Um log de depuração que grava o corpo das requisições espalha nomes, documen
     { q: 'O que é crypto-shredding?', a: 'Cifrar os dados de cada titular com uma chave própria e apagar a chave para torná-los ilegíveis em todos os lugares, inclusive backups e logs imutáveis.' },
     { q: 'Qual a diferença entre pseudonimização e anonimização?', a: 'Na pseudonimização, a reidentificação é possível com uma informação guardada à parte. Na anonimização, ela não é mais possível.' },
     { q: 'Por que um mapa de dados é pré-requisito para a LGPD?', a: 'Porque não é possível exportar, corrigir ou excluir dados pessoais sem saber em quais sistemas, cópias e terceiros eles estão.' },
-    { q: 'O que um registro de auditoria deve conter?', a: 'Quem fez a ação, o quê, quando, de onde e o resultado, sem expor os dados sensíveis em si.' },
+    { q: 'Um cliente pede exclusão, mas tem notas fiscais emitidas no último ano. O que o sistema deve fazer?', a: 'Manter os dados fiscais pelo prazo que a lei exige, anonimizar ou excluir todo o resto e informar ao titular o que foi mantido e por quê.' },
   ]}
 />
 
@@ -111,5 +115,6 @@ Um log de depuração que grava o corpo das requisições espalha nomes, documen
 
 - Brasil, [*Lei Geral de Proteção de Dados (Lei nº 13.709/2018)*](https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709.htm).
 - ANPD, [*Guias e orientações*](https://www.gov.br/anpd/pt-br).
+- União Europeia, [*Regulamento Geral sobre a Proteção de Dados (GDPR)*](https://eur-lex.europa.eu/eli/reg/2016/679/oj).
 - Ann Cavoukian, *Privacy by Design: The 7 Foundational Principles* (2009).
 - OWASP, [*Logging Cheat Sheet*](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html).

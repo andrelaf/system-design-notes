@@ -12,6 +12,10 @@ import { TLDR, Formula, LittleCalculator, Tradeoffs, WhenToUse, Pitfall, Flashca
 Em qualquer sistema estável, **itens dentro = taxa de chegada × tempo de permanência**. Conhecendo duas grandezas, você descobre a terceira. A consequência mais útil: se a latência dobra e o tráfego não muda, a concorrência também dobra, e é assim que pools de threads e conexões se esgotam.
 </TLDR>
 
+## O problema
+
+Às 20h de uma sexta, o serviço de pedidos começa a devolver erros de timeout. O tráfego está igual ao de ontem, 600 consultas/s ao banco, e o pool tem as mesmas 20 conexões. A única mudança foi um deploy que deixou uma consulta 10 vezes mais lenta. Por que uma consulta mais lenta esgota um pool que estava com folga? A resposta cabe numa multiplicação.
+
 ## A equação
 
 <Formula
@@ -49,7 +53,7 @@ Se cada instância aguenta 16 requisições simultâneas com conforto, você pre
 
 ### 2. Estimar espera em uma fila
 
-Um consumidor processa **300 mensagens/s** e a fila tem **9.000 mensagens** acumuladas. Em regime estável, quem entra agora espera cerca de:
+Um consumidor processa **300 mensagens/s** e a fila tem **9.000 mensagens** acumuladas. Se o sistema está estável, entra tanto quanto sai, então λ = 300 mensagens/s e a fronteira é a fila. Quem entra agora espera cerca de:
 
 W = 9.000 ÷ 300 = **30 segundos**.
 
@@ -75,7 +79,7 @@ Esse é o insight que mais aparece em incidentes. Volte ao pool de 20 conexões,
 |---|---|---|---|
 | Normal | 12 ms | 7,2 | Sim, com folga |
 | Índice faltando após deploy | 30 ms | 18 | No limite |
-| Banco com lock contention | 120 ms | 72 | Não: 52 consultas esperando |
+| Banco com disputa por locks | 120 ms | 72 necessárias | Não: o pool só atende 20 ÷ 0,12 ≈ 167 consultas/s, e a fila cresce sem parar |
 
 Nada mudou no tráfego. Apenas a latência de uma dependência subiu, e o serviço passou a ter mais trabalho em voo do que recursos para segurá-lo. As threads ficam presas esperando conexão, os timeouts disparam, os clientes fazem retry, o λ aumenta, e o ciclo se alimenta.
 
@@ -120,14 +124,14 @@ Se a média de L é 43, você não pode configurar exatamente 43 de concorrênci
 
 <Flashcards
   cards={[
-    { q: 'Um serviço recebe 1.000 req/s com latência média de 50 ms. Quantas requisições estão em voo?', a: 'L = 1.000 × 0,05 = 50 requisições simultâneas, em média.' },
+    { q: 'O que diz a Lei de Little?', a: 'Que, num sistema estável, o número médio de itens dentro (L) é a taxa de chegada (λ) vezes o tempo médio de permanência (W): L = λ × W.' },
     { q: 'Se a latência de uma dependência triplica e o tráfego não muda, o que acontece com a concorrência?', a: 'Triplica também. É por isso que uma dependência lenta esgota pools de threads e conexões mesmo sem aumento de tráfego.' },
-    { q: 'Uma fila tem 12.000 mensagens e os consumidores processam 400/s. Qual é a espera estimada?', a: 'W = 12.000 ÷ 400 = 30 segundos, assumindo que a taxa de chegada não supera a de processamento.' },
+    { q: 'Lei de Little ou teoria das filas para prever o p99 de uma fila?', a: 'Teoria das filas. A Lei de Little só relaciona médias: diz quantos itens estão na fila, mas não como a espera se distribui nem como cresce perto de 100% de utilização.' },
     { q: 'Por que a lei exige um sistema estável?', a: 'Porque ela relaciona médias de longo prazo. Se chega mais do que sai, L cresce indefinidamente e não existe uma média estável para calcular.' },
   ]}
 />
 
-<Related slugs={['performance/queueing-theory', 'performance/load-testing', 'reliability/resilience-patterns', 'data/cap-pacelc']} />
+<Related slugs={['performance/queueing-theory', 'performance/load-testing', 'reliability/resilience-patterns', 'performance/scalability']} />
 
 ## Para aprofundar
 

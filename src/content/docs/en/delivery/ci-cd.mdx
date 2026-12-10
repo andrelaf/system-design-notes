@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-Merging the work of several developers goes wrong when it happens rarely and in big batches. **Continuous integration (CI)** means merging into the main line several times a day, with an automatic build and tests on every change. **Continuous delivery (CD)** keeps the main line always ready for production, and **continuous deployment** goes one step further: every change the pipeline approves reaches production with no human click. The pipeline produces **a single artifact** and promotes it from one environment to the next.
+Merging the work of several developers goes wrong when it happens rarely and in big batches. **Continuous integration (CI)** means merging into the main line several times a day, with an automatic build and tests on every change. **Continuous delivery (CD, an acronym also used for continuous deployment)** keeps the main line always ready for production, and **continuous deployment** goes one step further: every change the pipeline approves reaches production with no human click. The pipeline produces **a single artifact** and promotes it from one environment to the next.
 </TLDR>
 
 ## The problem
@@ -34,8 +34,8 @@ flowchart TB
 
 1. **Every push triggers the pipeline**: compile, lint, unit tests and security scanning. This stage should finish in under ~10 minutes, or developers stop waiting for the result.
 2. **The build produces an immutable artifact** (for example a container image tagged with the commit hash) and stores it in a registry.
-3. **The same artifact goes to staging**, where slower tests run: integration, contract and an end-to-end smoke test.
-4. **Promotion to production** uses a gradual [deployment strategy](../deployment-strategies/). With continuous delivery a person approves this step; with continuous deployment it is automatic.
+3. **The same artifact goes to staging** (an environment that mirrors production but has no real users), where slower tests run: integration, contract and an end-to-end smoke test (a quick check that the main flows respond).
+4. **Promotion to production** uses a gradual [deployment strategy](../deployment-strategies/), such as a canary, which sends a small fraction of traffic to the new version before releasing it to everyone. With continuous delivery a person approves this step; with continuous deployment it is automatic.
 
 ## CI, continuous delivery and continuous deployment
 
@@ -47,7 +47,7 @@ flowchart TB
 
 ## Practices that hold the pipeline up
 
-- **Trunk-based development**: branches live for hours, not weeks. Unfinished features ship switched off behind a [feature flag](../deployment-strategies/).
+- **Trunk-based development**: branches live for hours, not weeks. Unfinished features ship switched off behind a [feature flag](../deployment-strategies/) (a configuration switch that turns code on without a new deploy).
 - **Build once, deploy many**: the production artifact is the one that passed the tests. Only configuration changes between environments.
 - **Test pyramid**: many unit tests (milliseconds), some integration and [contract](../contract-testing/) tests (seconds), few end-to-end tests (minutes).
 - **A red main line is the team's priority**: whoever broke it fixes or reverts within minutes. Nobody merges on top of a broken build.

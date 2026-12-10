@@ -38,10 +38,10 @@ sequenceDiagram
     Note over D,B: Sem verificação verde, o deploy para
 ```
 
-1. **No consumidor**, o teste descreve as interações que importam: "dado um cliente 123, `GET /clientes/123` responde 200 com `email` do tipo texto". O teste roda contra um mock gerado a partir dessa descrição, e o resultado é um arquivo de contrato.
+1. **No consumidor**, o teste descreve as interações que importam: "dado um cliente 123, `GET /clientes/123` responde 200 com `email` do tipo texto". O teste roda contra um mock (um provedor falso que responde exatamente o que foi descrito), e o resultado é um arquivo de contrato.
 2. **O contrato vai para um broker**, um serviço que guarda contratos e resultados por versão e por ambiente.
 3. **No provedor**, o pipeline baixa os contratos dos consumidores e reproduz cada requisição contra a API real, com o estado preparado (o "cliente 123" existe). Se a resposta não bate, o build do provedor falha.
-4. **Antes de cada deploy**, os dois lados consultam o broker: esta versão é compatível com tudo que está no ambiente de destino?
+4. **Antes de cada deploy**, os dois lados consultam o broker: esta versão é compatível com tudo que está no ambiente de destino? No Pact, essa consulta é o comando `can-i-deploy`; se a resposta for não, o deploy para.
 
 Um contrato do consumidor de pedidos, simplificado:
 
@@ -61,7 +61,7 @@ Um contrato do consumidor de pedidos, simplificado:
 }
 ```
 
-O provedor pode adicionar campos à vontade. Só quebra o build se remover ou mudar o tipo de algo que um consumidor declarou usar.
+O provedor pode adicionar campos à vontade. Só quebra o build se remover algo que um consumidor declarou usar, ou se mudar o tipo, o caminho ou o status dessa parte.
 
 ## Onde cada teste entra
 
@@ -74,7 +74,7 @@ O provedor pode adicionar campos à vontade. Só quebra o build se remover ou mu
 O diff de esquema é o caminho para APIs públicas, em que os consumidores são desconhecidos. Entre times da mesma empresa, contratos orientados ao consumidor dão mais liberdade ao provedor. Veja também [OpenAPI e AsyncAPI](../../open-specs/openapi-asyncapi/) e [evolução de esquemas](../../open-specs/schema-evolution/).
 
 <Pitfall title="Contrato que testa regra de negócio">
-O contrato passa a verificar que um pedido acima de R$ 500 recebe frete grátis. Agora qualquer ajuste de regra no provedor quebra o build do consumidor. O contrato cobre formato e semântica da integração; regra de negócio fica nos testes do próprio provedor.
+O contrato passa a verificar que um cliente com mais de 10 pedidos volta com `categoria: "ouro"`. Agora qualquer ajuste dessa regra no serviço de clientes quebra a verificação do contrato no pipeline do provedor, embora a integração continue compatível. O contrato cobre formato e semântica da integração; regra de negócio fica nos testes do próprio provedor.
 </Pitfall>
 
 <Pitfall title="Contrato que exige valores exatos">

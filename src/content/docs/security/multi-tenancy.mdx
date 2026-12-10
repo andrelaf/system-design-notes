@@ -12,16 +12,25 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Em SaaS, cada cliente (tenant) compartilha parte da infraestrutura com os outros. O desenho decide **quanto compartilhar**: tudo isolado (**silo**), tudo compartilhado (**pool**) ou uma mistura (**bridge**). O isolamento tem duas faces: **de dados** (um tenant nunca vê o do outro) e **de desempenho** (um tenant barulhento não degrada os demais). O identificador do tenant precisa estar presente em **toda** a pilha.
 </TLDR>
 
+## O problema
+
+Um SaaS de gestão de pedidos atende 3 mil lojas pequenas e 5 grandes redes no mesmo banco. Às 10h, uma rede exporta 2 milhões de pedidos e todas as lojas ficam lentas. Na mesma semana, uma consulta sem filtro mostra os pedidos de uma loja para outra. Os dois incidentes têm a mesma raiz: os clientes (tenants) dividem recursos sem fronteiras claras.
+
 ## Modelos
 
 ```mermaid
 flowchart TB
     accTitle: Diagrama: Modelos
-    accDescr: Elementos: Silo: pilha por tenant, App A, Banco A, App B, Banco B, Pool: tudo compartilhado, App, Banco com tenant_id.
+    accDescr: Elementos: Silo: pilha por tenant, App A, Banco A, App B, Banco B, Bridge: app compartilhada, banco por tenant, App, Banco A, Banco B, Pool: tudo compartilhado, App, Banco com tenant_id.
     subgraph SILO["Silo: pilha por tenant"]
         direction LR
         A1["App A"] --> D1[("Banco A")]
         B1["App B"] --> D2[("Banco B")]
+    end
+    subgraph BRIDGE["Bridge: app compartilhada,<br/>banco por tenant"]
+        direction LR
+        AB["App"] --> D3[("Banco A")]
+        AB --> D4[("Banco B")]
     end
     subgraph POOL["Pool: tudo compartilhado"]
         direction LR
@@ -51,7 +60,7 @@ flowchart TB
 |---|---|
 | Vizinho barulhento | Rate limits e quotas por tenant |
 | Tenant gigante | Particionar por tenant; mover para célula ou silo próprio |
-| Jobs pesados | Filas por tenant ou fila justa (fair queuing) |
+| Jobs pesados | Filas por tenant ou fila justa (fair queuing: os workers atendem os tenants em rodízio, não por ordem de chegada) |
 | Falha causada por um tenant | Células: cada uma atende um subconjunto de tenants |
 
 ## Operação
@@ -86,6 +95,10 @@ flowchart TB
   ]}
 />
 
+<Pitfall title="Row-Level Security que não filtra">
+No PostgreSQL, o dono da tabela ignora as políticas de RLS, a menos que a tabela use `FORCE ROW LEVEL SECURITY`, e superusuários e papéis com `BYPASSRLS` as ignoram sempre. O tenant costuma ir numa variável de sessão (`SET app.tenant_id`), e o pool de conexões pode entregar essa sessão à próxima requisição com o tenant anterior. Conecte a aplicação com um usuário que não é dono das tabelas, defina o tenant com `SET LOCAL` dentro de cada transação e teste o acesso cruzado.
+</Pitfall>
+
 <Pitfall title="Cache sem tenant na chave">
 Uma resposta guardada com a chave `relatorio:mensal` em vez de `tenant:42:relatorio:mensal` é servida ao próximo cliente que pedir o mesmo relatório. Vazamentos entre tenants frequentemente acontecem em caches, filas e arquivos temporários, não no banco.
 </Pitfall>
@@ -95,7 +108,7 @@ Uma resposta guardada com a chave `relatorio:mensal` em vez de `tenant:42:relato
 <Flashcards
   cards={[
     { q: 'Qual a diferença entre os modelos silo e pool?', a: 'No silo, cada tenant tem sua própria pilha e dados. No pool, todos compartilham a mesma infraestrutura, separados logicamente por tenant_id.' },
-    { q: 'Como reduzir o risco de vazamento entre tenants no modelo pool?', a: 'Com Row-Level Security no banco, tenant vindo do token autenticado, tenant em todas as chaves de cache e testes que tentam acessar dados alheios.' },
+    { q: 'O que acontece se a API ler o tenant de um campo tenantId enviado no corpo da requisição?', a: 'Qualquer cliente autenticado pode trocar o valor e ler ou gravar dados de outro tenant. O tenant deve vir do token autenticado, com Row-Level Security no banco como segunda barreira.' },
     { q: 'O que é o problema do vizinho barulhento?', a: 'Um tenant consumindo recursos compartilhados a ponto de degradar o desempenho dos demais.' },
     { q: 'Por que combinar modelos por plano?', a: 'Para oferecer isolamento forte a quem paga por ele, mantendo custo baixo para a maioria dos clientes.' },
   ]}

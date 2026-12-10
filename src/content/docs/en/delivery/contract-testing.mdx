@@ -38,10 +38,10 @@ sequenceDiagram
     Note over D,B: No green verification, no deploy
 ```
 
-1. **On the consumer side**, the test describes the interactions that matter: "given customer 123, `GET /customers/123` returns 200 with `email` as a string". The test runs against a mock generated from that description, and the output is a contract file.
+1. **On the consumer side**, the test describes the interactions that matter: "given customer 123, `GET /customers/123` returns 200 with `email` as a string". The test runs against a mock (a fake provider that answers exactly as described), and the output is a contract file.
 2. **The contract goes to a broker**, a service that stores contracts and results by version and environment.
 3. **On the provider side**, the pipeline downloads the consumer contracts and replays each request against the real API, with the state set up ("customer 123" exists). If the response doesn't match, the provider build fails.
-4. **Before every deploy**, both sides ask the broker: is this version compatible with everything in the target environment?
+4. **Before every deploy**, both sides ask the broker: is this version compatible with everything in the target environment? In Pact, that check is the `can-i-deploy` command; if the answer is no, the deploy stops.
 
 A contract from the orders consumer, simplified:
 
@@ -61,7 +61,7 @@ A contract from the orders consumer, simplified:
 }
 ```
 
-The provider can add fields freely. The build only breaks if it removes, or changes the type of, something a consumer said it uses.
+The provider can add fields freely. The build only breaks if it removes something a consumer said it uses, or changes its type, path or status code.
 
 ## Where each test fits
 
@@ -74,7 +74,7 @@ The provider can add fields freely. The build only breaks if it removes, or chan
 Schema diffs are the way to go for public APIs, where consumers are unknown. Between teams in the same company, consumer-driven contracts give the provider more freedom. See also [OpenAPI and AsyncAPI](../../open-specs/openapi-asyncapi/) and [schema evolution](../../open-specs/schema-evolution/).
 
 <Pitfall title="A contract that tests business rules">
-The contract starts checking that an order over $100 gets free shipping. Now any rule tweak in the provider breaks the consumer's build. The contract covers the format and meaning of the integration; business rules belong in the provider's own tests.
+The contract starts checking that a customer with more than 10 orders comes back with `tier: "gold"`. Now any tweak to that rule in the customer service fails contract verification in the provider's pipeline, even though the integration is still compatible. The contract covers the format and meaning of the integration; business rules belong in the provider's own tests.
 </Pitfall>
 
 <Pitfall title="A contract that demands exact values">

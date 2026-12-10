@@ -12,11 +12,17 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **Autenticação** prova quem está chamando; **autorização** decide o que essa identidade pode fazer. Em sistemas distribuídos, a autenticação costuma ser delegada a um **provedor de identidade** (OIDC), que emite tokens; cada serviço valida o token e aplica a autorização **perto do dado**. A decisão central é entre **sessões** (estado no servidor, revogação fácil) e **tokens autocontidos** (sem consulta central, revogação difícil).
 </TLDR>
 
+## O problema
+
+Uma loja online tem site, app mobile e um parceiro de marketplace que precisa ler pedidos. Cada um trata a senha do usuário de um jeito, e o parceiro recebeu a senha de uma conta de serviço com acesso total. Quando um funcionário sai da empresa, ninguém sabe em quantos lugares revogar o acesso dele. Faltam duas coisas separadas: um jeito único de provar quem está chamando e uma regra clara do que cada um pode fazer.
+
 ## Sessão versus token
+
+Um **JWT** (JSON Web Token) é um token autocontido: carrega a identidade e as permissões do usuário em JSON, com uma assinatura que o servidor confere sem consultar ninguém.
 
 | | Sessão com cookie | Token autocontido (JWT) |
 |---|---|---|
-| Onde fica o estado | No servidor (store de sessões) | Dentro do token, assinado |
+| Onde fica o estado | No servidor (repositório de sessões) | Dentro do token, assinado |
 | Validação | Consulta ao store a cada requisição | Verificação local da assinatura |
 | Revogação | Imediata: apaga a sessão | Difícil: vale até expirar |
 | Tamanho | Um identificador pequeno | Centenas de bytes a alguns KB |
@@ -46,6 +52,8 @@ sequenceDiagram
     A->>API: requisição com access_token
     API->>API: valida assinatura, emissor,<br/>audiência e validade
 ```
+
+O diagrama mostra o fluxo Authorization Code. A aplicação manda o usuário ao provedor de identidade, que cuida do login e devolve um código de uso único. A aplicação troca esse código por tokens e chama a API com o access token, que a API valida localmente. O **PKCE** (Proof Key for Code Exchange) protege a troca: a aplicação cria um segredo aleatório no início, e só quem tem esse segredo consegue trocar o código por tokens.
 
 Fluxos recomendados hoje:
 
@@ -92,7 +100,7 @@ Em arquiteturas maiores, a decisão sai do código e vai para um **motor de pol�
     'Autorização perto do dado, além da checagem na borda.',
   ]}
   avoid={[
-    'Guardar dados sensíveis dentro de um JWT: ele é assinado, não criptografado.',
+    'Guardar dados sensíveis dentro de um JWT: o JWT comum é só assinado, e quem o tiver lê o conteúdo.',
     'Confiar só no gateway para autorização de objetos específicos.',
   ]}
 />
@@ -107,7 +115,7 @@ A rota `/pedidos/{id}` exige login, mas não confere se o pedido pertence ao usu
   cards={[
     { q: 'Qual a diferença entre autenticação e autorização?', a: 'Autenticação verifica a identidade de quem chama. Autorização decide o que essa identidade pode fazer.' },
     { q: 'Qual a diferença entre OAuth 2.0 e OpenID Connect?', a: 'OAuth delega acesso a recursos por meio de escopos. OIDC acrescenta autenticação, com um id_token que identifica o usuário.' },
-    { q: 'Como revogar acesso quando se usa JWT?', a: 'Com access tokens de vida curta e refresh tokens revogáveis no servidor; em casos críticos, uma lista de tokens revogados consultada na validação.' },
+    { q: 'O que acontece se um funcionário demitido ainda tem um access token JWT válido por 24 horas?', a: 'Ele continua chamando as APIs até o token expirar, porque cada serviço valida a assinatura sem consultar ninguém. Por isso access tokens duram de 5 a 15 minutos, e o que se cancela é o refresh token, revogável no servidor.' },
     { q: 'Para que serve o PKCE?', a: 'Impede que um código de autorização interceptado seja trocado por tokens, porque a troca exige um segredo gerado pelo cliente que iniciou o fluxo.' },
   ]}
 />

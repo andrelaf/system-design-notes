@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-Search, caches, the data warehouse and other services need to know when data changes in the main database. **Change Data Capture (CDC)** reads the database's **transaction log** and turns every insert, update and delete into an event, **in commit order**. The application doesn't change, no committed change is lost, and the database barely notices the extra load.
+Search, caches, the data warehouse (the company's analytics database) and other services need to know when data changes in the main database. **Change Data Capture (CDC)** reads the database's **transaction log** and turns every insert, update and delete into an event, **in commit order**. The application doesn't change, no committed change is lost, and the database barely notices the extra load.
 </TLDR>
 
 ## The problem
@@ -33,9 +33,9 @@ flowchart LR
     T --> DW[("Data warehouse")]
 ```
 
-1. Every database writes changes to a log before applying them: the **WAL** in PostgreSQL, the **binlog** in MySQL, **change streams** in MongoDB.
+1. Transactional databases record every change in a log: the **WAL** (write-ahead log, written before the change is applied) in PostgreSQL and the **binlog** in MySQL. In MongoDB the log is the *oplog*, read through the **change streams** API.
 2. The connector presents itself to the database as a replica and reads that log.
-3. Each change becomes an event with the operation, the previous state, the new state and the log position.
+3. Each change becomes an event with the operation, the previous state, the new state and the log position (the LSN in PostgreSQL). The full previous state only comes through if the table uses `REPLICA IDENTITY FULL`; by default it is empty or holds just the primary key.
 4. Consumers read at their own pace. The position lets them resume exactly where they stopped.
 
 A typical event, in the format Debezium uses:
@@ -62,6 +62,8 @@ The log doesn't keep a table's whole history. When CDC is switched on for a tabl
 - **At least once**: after a failure, the connector may resend events it already published. Consumers must be [idempotent](../../distributed-patterns/idempotent-consumer/).
 
 ## Table CDC or outbox
+
+With an **outbox**, the application writes, in the same transaction as the business data, a row to an `outbox` table holding the event it wants to publish, such as `OrderPaid`. CDC reads only that table, so the event goes out in a shape the team chose, not in the tables' internal shape.
 
 | Approach | What becomes an event | Advantage | Watch out |
 |---|---|---|---|

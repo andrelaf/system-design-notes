@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 The old model trusted everything "inside" the perimeter: once past the firewall, you were in. **Zero trust** starts from the opposite: **no call is trusted because of where it comes from on the network**. Every request, from a user or a service, is authenticated, authorized and encrypted, with the least privilege possible. The foundation is giving each service its own **cryptographic identity** instead of relying on IPs.
 </TLDR>
 
+## The problem
+
+An attacker exploits a vulnerable library in the reports service, which should only read aggregated data. The internal network trusts any `10.x` address, so the same server can call the payments service and the customer database. One small breach turns into access to everything. The fix is to stop granting trust based on network location.
+
 ## Perimeter versus zero trust
 
 ```mermaid
@@ -28,7 +32,7 @@ flowchart LR
     end
 ```
 
-With a perimeter, an attacker who compromises a single internal server can reach everything else (lateral movement). With zero trust, they only reach what the compromised identity was explicitly allowed to call.
+With a perimeter, an attacker who compromises a single internal server can reach everything else (**lateral movement**). With zero trust, every call uses **mTLS** (mutual TLS: both sides present a certificate and prove their identity) and passes a policy that says who may call whom. The attacker only reaches what the compromised identity was explicitly allowed to call.
 
 ## Principles
 
@@ -50,7 +54,7 @@ With identity instead of IPs, policies become readable and stable: "the orders s
 ## For people
 
 - Access internal systems through an **identity-aware proxy** (the BeyondCorp model) instead of a VPN that opens the whole network.
-- Phishing-resistant **MFA** (security keys, passkeys).
+- Phishing-resistant **MFA** (sign-in with more than one factor, such as a password plus a physical key), such as security keys and passkeys.
 - **Just-in-time access**: admin permission granted for a few hours, with approval and logging.
 
 <Tradeoffs
@@ -88,8 +92,8 @@ With mTLS everywhere, one expired certificate cuts service-to-service communicat
   cards={[
     { q: 'What is the core idea of zero trust?', a: 'No request is trusted for coming from inside the network: every call is authenticated, authorized and encrypted with least privilege.' },
     { q: 'Why is service identity better than allowing by IP?', a: 'IPs change and do not say which process is calling. A cryptographic identity is verifiable and enables readable policies between services.' },
-    { q: 'What is lateral movement?', a: 'An attacker who compromises one system using its access to reach other systems on the network.' },
-    { q: 'What is just-in-time access?', a: 'Granting elevated permissions only when needed, for a limited time, with approval and logging.' },
+    { q: 'What happens if an attacker compromises the reports service on a perimeter network? And under zero trust?', a: 'On the perimeter, they use that server to reach payments, databases and the rest of the network (lateral movement). Under zero trust, they only reach what the reports service identity was explicitly allowed to call.' },
+    { q: 'A VPN or an identity-aware proxy to give access to an internal dashboard?', a: 'An identity-aware proxy: it checks user and device on every access and opens only that dashboard. A VPN, once connected, opens the whole network.' },
   ]}
 />
 

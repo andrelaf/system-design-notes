@@ -12,6 +12,12 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 O banco que registra pedidos um a um (**OLTP**) e o que responde "quanto vendemos por região no último trimestre" (**OLAP**) têm cargas opostas. OLTP faz muitas operações pequenas que tocam poucas linhas; OLAP faz poucas consultas que varrem milhões de linhas, mas só algumas colunas. Por isso o analítico usa **armazenamento colunar** e vive em outro sistema, alimentado por **ETL, ELT** ou [CDC](../cdc/).
 </TLDR>
 
+## O problema
+
+Um e-commerce guarda pedidos no PostgreSQL. Toda segunda às 9h, o time financeiro roda direto no banco principal um relatório de vendas por região dos últimos 12 meses. A consulta varre 400 milhões de linhas por 6 minutos, a CPU do primário vai a 95% e o checkout, que respondia em 80 ms, passa a levar 2 s.
+
+Um índice novo não resolve: a consulta precisa ler quase todas as linhas. O banco foi otimizado para tocar poucas linhas por vez, e a pergunta analítica pede o contrário.
+
 ## Duas cargas opostas
 
 | Critério | OLTP | OLAP |
@@ -33,7 +39,7 @@ SELECT regiao, SUM(valor) FROM vendas GROUP BY regiao;
 ```
 
 - **Por linha** (OLTP): cada linha fica junta no disco, então o banco lê as 30 colunas para usar 2.
-- **Por coluna** (OLAP): cada coluna fica em arquivos próprios, então o banco lê só `regiao` e `valor`, cerca de 15 vezes menos dados. Valores da mesma coluna se parecem, o que também rende **compressão** muito maior.
+- **Por coluna** (OLAP): cada coluna fica em arquivos próprios, então o banco lê só `regiao` e `valor`, cerca de 15 vezes menos dados, se as colunas tiverem tamanhos parecidos. Valores da mesma coluna se parecem, o que também rende **compressão** muito maior.
 
 O preço é que gravar ou atualizar uma linha toca vários arquivos. Por isso bancos colunares gravam em lotes, não linha a linha.
 
@@ -52,13 +58,15 @@ flowchart TB
     W --> ML(["Ciência de dados"])
 ```
 
+O diagrama mostra o caminho mais comum hoje. Os bancos de cada serviço são copiados para um **data lake** (arquivos brutos guardados em object storage, como o S3, um armazenamento barato e sem esquema fixo). Dali, transformações em SQL montam o **warehouse**, o banco colunar que analistas e ferramentas de BI (*business intelligence*: painéis e relatórios) consultam.
+
 - **ETL** (extrair, transformar, carregar): transforma antes de carregar. Era o padrão quando armazenamento e processamento eram caros.
 - **ELT** (extrair, carregar, transformar): carrega o dado bruto e transforma dentro do warehouse com SQL, com ferramentas como o dbt. É o padrão atual: o processamento é elástico e o dado original fica guardado para reprocessar.
 - **Lakehouse**: arquivos abertos (Parquet) em object storage, com um formato de tabela (Apache Iceberg, Delta Lake, Apache Hudi) que acrescenta transações e evolução de esquema. O mesmo dado atende BI e machine learning.
 
 ## Modelo em estrela
 
-No warehouse, o dado é organizado para leitura: uma tabela de **fatos** com os eventos mensuráveis (cada venda, com valor e quantidade) e tabelas de **dimensões** que descrevem o contexto (data, produto, loja, cliente). As consultas filtram pelas dimensões e agregam os fatos, com poucas junções e previsíveis.
+No warehouse, o dado é organizado para leitura: uma tabela de **fatos** com os eventos mensuráveis (cada entrega de um app de delivery, com taxa, distância e tempo) e tabelas de **dimensões** que descrevem o contexto (dia, restaurante, entregador, bairro). As consultas filtram pelas dimensões e agregam os fatos, com poucas junções e previsíveis.
 
 Alguns bancos tentam atender as duas cargas no mesmo sistema (**HTAP**, como TiDB e SingleStore), mantendo cópias por linha e por coluna. Ajudam quando a análise precisa de dados de segundos atrás, mas ainda separam os recursos internamente.
 

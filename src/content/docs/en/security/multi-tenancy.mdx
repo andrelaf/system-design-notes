@@ -12,16 +12,25 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 In SaaS, each customer (tenant) shares some of the infrastructure with others. The design decides **how much to share**: fully isolated (**silo**), fully shared (**pool**) or a mix (**bridge**). Isolation has two sides: **data** (one tenant never sees another's) and **performance** (a noisy tenant does not degrade the rest). The tenant identifier must be present across **the entire** stack.
 </TLDR>
 
+## The problem
+
+An order management SaaS serves 3,000 small shops and 5 large retail chains from the same database. At 10 a.m., one chain exports 2 million orders and every shop slows down. The same week, a query missing a filter shows one shop's orders to another. Both incidents share a root cause: tenants share resources without clear boundaries.
+
 ## Models
 
 ```mermaid
 flowchart TB
     accTitle: Diagram: Models
-    accDescr: Elements: Silo: a stack per tenant, App A, Database A, App B, Database B, Pool: everything shared, App, Database with tenant_id.
+    accDescr: Elements: Silo: a stack per tenant, App A, Database A, App B, Database B, Bridge: shared app, database per tenant, App, Database A, Database B, Pool: everything shared, App, Database with tenant_id.
     subgraph SILO["Silo: a stack per tenant"]
         direction LR
         A1["App A"] --> D1[("Database A")]
         B1["App B"] --> D2[("Database B")]
+    end
+    subgraph BRIDGE["Bridge: shared app,<br/>database per tenant"]
+        direction LR
+        AB["App"] --> D3[("Database A")]
+        AB --> D4[("Database B")]
     end
     subgraph POOL["Pool: everything shared"]
         direction LR
@@ -51,7 +60,7 @@ It is common to combine them by **plan**: pool for the free tier and silo for en
 |---|---|
 | Noisy neighbor | Per-tenant rate limits and quotas |
 | Giant tenant | Partition by tenant; move it to its own cell or silo |
-| Heavy jobs | Per-tenant queues or fair queuing |
+| Heavy jobs | Per-tenant queues or fair queuing (workers serve tenants in turn, not in arrival order) |
 | Failure caused by one tenant | Cells: each serves a subset of tenants |
 
 ## Operations
@@ -86,6 +95,10 @@ It is common to combine them by **plan**: pool for the free tier and silo for en
   ]}
 />
 
+<Pitfall title="Row-Level Security that does not filter">
+In PostgreSQL, the table owner bypasses RLS policies unless the table uses `FORCE ROW LEVEL SECURITY`, and superusers and roles with `BYPASSRLS` always bypass them. The tenant usually travels in a session variable (`SET app.tenant_id`), and a connection pool can hand that session to the next request with the previous tenant still set. Connect the app as a user that does not own the tables, set the tenant with `SET LOCAL` inside each transaction and test cross-tenant access.
+</Pitfall>
+
 <Pitfall title="A cache without the tenant in the key">
 A response cached under `report:monthly` instead of `tenant:42:report:monthly` is served to the next customer asking for the same report. Cross-tenant leaks often happen in caches, queues and temporary files, not in the database.
 </Pitfall>
@@ -95,7 +108,7 @@ A response cached under `report:monthly` instead of `tenant:42:report:monthly` i
 <Flashcards
   cards={[
     { q: 'What is the difference between the silo and pool models?', a: 'In a silo, each tenant has its own stack and data. In a pool, everyone shares the same infrastructure, separated logically by tenant_id.' },
-    { q: 'How do you reduce the risk of cross-tenant leaks in a pool?', a: 'With Row-Level Security in the database, the tenant taken from the authenticated token, the tenant in every cache key and tests that try to read others\' data.' },
+    { q: 'What happens if the API reads the tenant from a tenantId field in the request body?', a: 'Any authenticated customer can change the value and read or write another tenant\'s data. The tenant must come from the authenticated token, with Row-Level Security in the database as a second barrier.' },
     { q: 'What is the noisy neighbor problem?', a: 'One tenant consuming shared resources to the point of degrading performance for the others.' },
     { q: 'Why combine models by plan?', a: 'To offer strong isolation to those who pay for it while keeping cost low for most customers.' },
   ]}

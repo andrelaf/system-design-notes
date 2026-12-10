@@ -12,6 +12,12 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 A maior parte dos incidentes começa com uma mudança. Estratégias de deploy controlam **quantos usuários veem a versão nova**, **por quanto tempo** e **quão rápido dá para voltar**. Separar **implantar** (o código está em produção) de **liberar** (o usuário vê a funcionalidade) é a ideia que torna mudanças frequentes seguras.
 </TLDR>
 
+## O problema
+
+Uma loja online implanta às 14h a nova versão do checkout em todos os servidores de uma vez. Um bug no cálculo de frete faz 4% dos pagamentos falharem. O time só percebe 20 minutos depois, pelas reclamações, e voltar atrás leva mais 15 minutos porque exige um novo build. Foram 35 minutos com todos os clientes expostos.
+
+Duas coisas teriam reduzido o estrago: mostrar a versão nova a poucos usuários primeiro e ter um caminho de volta em segundos. Na tabela abaixo, **raio de impacto** é a fração dos usuários atingida se a versão nova tiver um bug, e **rollback** é voltar à versão anterior.
+
 ## Comparação
 
 | Estratégia | Como funciona | Raio de impacto | Rollback | Custo extra |
@@ -39,8 +45,8 @@ flowchart TB
     A3 -->|"não"| R
 ```
 
-- Compare canary e versão atual **lado a lado** no mesmo período: taxa de erro, latência p99, métricas de negócio (conversão, pagamentos aprovados).
-- Automatize a decisão: análise canary com limites definidos antes.
+- Compare canary e versão atual **lado a lado** no mesmo período: taxa de erro, latência p99 (o tempo abaixo do qual ficam 99% das requisições) e métricas de negócio (conversão, pagamentos aprovados).
+- Automatize a decisão: uma ferramenta compara as métricas com limites definidos antes do deploy e promove ou reverte sozinha em cada etapa do diagrama (1%, 10%, 50% e 100%).
 - Tráfego pequeno demais não dá significância estatística; dê tempo suficiente em cada etapa.
 
 ## Blue-green
@@ -54,14 +60,14 @@ flowchart LR
     R -. "após validação" .-> G["Verde: v2"]
 ```
 
-A versão nova sobe completa no ambiente ocioso, é testada com tráfego sintético e recebe a virada. O ambiente antigo fica de prontidão até a confiança na nova versão.
+Há dois ambientes completos: o azul atende os usuários e o verde fica ocioso. A versão nova sobe inteira no verde, é testada com tráfego sintético (requisições geradas por scripts, não por clientes) e o roteador vira todo o tráfego para ela de uma vez. O azul continua ligado por algumas horas: se algo der errado, voltar é só virar o roteador de novo.
 
 ## Feature flags
 
 Permitem implantar código inativo e ligá-lo por porcentagem, região, tipo de cliente ou usuário interno.
 
 - **Release flags**: temporárias, para liberar gradualmente. Devem ser removidas depois.
-- **Ops flags / kill switches**: desligam funcionalidades caras durante incidentes.
+- **Flags operacionais (kill switches)**: interruptores que desligam uma funcionalidade cara ou instável durante um incidente, sem deploy.
 - **Experimentos**: testes A/B.
 
 Flags esquecidas viram dívida: caminhos de código mortos e combinações nunca testadas. Tenha dono e data de validade para cada uma.
@@ -80,7 +86,7 @@ Cada passo é compatível com a versão anterior e com a seguinte, o que mantém
 <Tradeoffs
   pros={[
     'Exposição gradual limita o impacto de bugs.',
-    'Rollback rápido reduz o MTTR de incidentes causados por mudança.',
+    'Rollback rápido reduz o tempo médio de recuperação (MTTR) de incidentes causados por mudança.',
     'Separar deploy de release permite entregar com frequência e baixo risco.',
   ]}
   cons={[
@@ -114,8 +120,8 @@ A versão nova renomeia uma coluna. Dá erro, o time volta o código, e a versã
   cards={[
     { q: 'Qual a diferença entre deploy e release?', a: 'Deploy é colocar o código em produção. Release é tornar a funcionalidade visível aos usuários. Feature flags permitem fazer os dois em momentos diferentes.' },
     { q: 'Quando preferir canary a blue-green?', a: 'Quando se quer limitar a exposição a uma pequena parcela dos usuários e decidir com base em métricas reais. Blue-green expõe todos de uma vez, mas volta instantaneamente.' },
-    { q: 'O que é shadow deployment?', a: 'Enviar uma cópia do tráfego real para a versão nova sem que ela responda aos usuários, para comparar resultados e desempenho sem risco.' },
-    { q: 'Explique o padrão expand and contract.', a: 'Mudanças de esquema em etapas compatíveis: adicionar o novo, escrever nos dois, migrar leituras e só então remover o antigo, mantendo o rollback possível em cada passo.' },
+    { q: 'Por que comparar canary e versão atual no mesmo período, em vez de comparar com a semana passada?', a: 'Porque tráfego, horário e dependências mudam com o tempo. Só a comparação lado a lado isola o efeito da versão nova.' },
+    { q: 'A versão nova renomeia uma coluna e precisa de rollback. O que acontece?', a: 'A versão antiga não encontra a coluna e o rollback falha. Com expand and contract, a coluna antiga continua existindo até a versão nova estar estável, e voltar o código é seguro.' },
   ]}
 />
 

@@ -57,7 +57,7 @@ stateDiagram-v2
 
 O estado perigoso é **Preparado**. Depois de votar sim, o participante não pode decidir sozinho: se abortar, outro pode já ter confirmado; se confirmar, outro pode já ter abortado. Se o coordenador cair nesse momento, a transação fica **em dúvida** e as linhas continuam travadas até ele voltar e ler o próprio log.
 
-Bancos distribuídos modernos contornam isso **replicando o coordenador e os participantes com consenso**: o Spanner, por exemplo, faz 2PC entre grupos Paxos, então a queda de uma máquina não deixa a transação em dúvida. O three-phase commit (3PC) tenta evitar o bloqueio, mas depende de limites de atraso de rede que não existem na prática e quase não é usado.
+Bancos distribuídos modernos contornam isso **replicando o coordenador e os participantes com consenso**: o Spanner, por exemplo, faz 2PC entre grupos Paxos (cada participante é um conjunto de réplicas que concordam sobre cada decisão por consenso), então a queda de uma máquina não deixa a transação em dúvida: outra réplica do grupo assume com o mesmo log. O three-phase commit (3PC) tenta evitar o bloqueio, mas depende de limites de atraso de rede que não existem na prática e quase não é usado.
 
 ## Onde o 2PC aparece
 
@@ -76,7 +76,7 @@ Bancos distribuídos modernos contornam isso **replicando o coordenador e os par
 | **Melhor lugar** | Dentro de um sistema que controla todos os participantes | Entre serviços independentes |
 
 <Pitfall title="XA entre microsserviços">
-Uma transação distribuída que envolve serviços de times diferentes acopla a disponibilidade de todos: um serviço lento mantém travadas as linhas dos outros. Muitos drivers e brokers também não suportam XA direito. Entre serviços, use saga com outbox.
+Uma transação distribuída que envolve serviços de times diferentes acopla a disponibilidade de todos: um serviço lento mantém travadas as linhas dos outros. Muitos drivers e brokers também não suportam XA direito. Entre serviços, use saga com outbox (o evento é gravado na mesma transação local e publicado depois).
 </Pitfall>
 
 <Pitfall title="Transação preparada esquecida">
@@ -114,7 +114,7 @@ No PostgreSQL, uma transação deixada em `PREPARE TRANSACTION` por um coordenad
     { q: 'O que acontece em cada fase do 2PC?', a: 'No preparar, cada participante grava, trava e promete que consegue confirmar. No confirmar, o coordenador comunica a decisão e todos aplicam.' },
     { q: 'Por que o 2PC é bloqueante?', a: 'Um participante que votou sim não pode decidir sozinho. Se o coordenador desaparece, ele mantém as travas até a decisão chegar.' },
     { q: '2PC ou saga entre microsserviços?', a: 'Saga, porque não trava recursos nem exige que todos estejam no ar. O 2PC acopla a disponibilidade e as travas de todos os serviços.' },
-    { q: 'Como bancos como o Spanner tornam o 2PC aceitável?', a: 'Coordenador e participantes são grupos replicados por consenso, então a queda de uma máquina não deixa a transação em dúvida.' },
+    { q: 'O coordenador cai logo depois de receber os dois SIM, antes de enviar a decisão. O que acontece com o shard A?', a: 'Fica em dúvida: não pode confirmar nem abortar sozinho e mantém travadas as linhas da conta até o coordenador voltar e ler a decisão no próprio log.' },
   ]}
 />
 

@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Juntar o trabalho de vários devs dá errado quando acontece raramente e em blocos grandes. **Integração contínua (CI)** é integrar na linha principal várias vezes ao dia, com build e testes automáticos a cada mudança. **Entrega contínua (CD)** mantém a linha principal sempre pronta para produção, e **deploy contínuo** vai além: toda mudança aprovada no pipeline vai para produção sem clique humano. O pipeline gera **um único artefato** e o promove de ambiente em ambiente.
+Juntar o trabalho de vários devs dá errado quando acontece raramente e em blocos grandes. **Integração contínua (CI)** é integrar na linha principal várias vezes ao dia, com build e testes automáticos a cada mudança. **Entrega contínua (CD, sigla que também se usa para deploy contínuo)** mantém a linha principal sempre pronta para produção, e **deploy contínuo** vai além: toda mudança aprovada no pipeline vai para produção sem clique humano. O pipeline gera **um único artefato** e o promove de ambiente em ambiente.
 </TLDR>
 
 ## O problema
@@ -34,8 +34,8 @@ flowchart TB
 
 1. **Cada push dispara o pipeline**: compilação, lint, testes de unidade e análise de segurança. Esta etapa deve terminar em menos de ~10 minutos, senão os devs deixam de esperar o resultado.
 2. **O build gera um artefato imutável** (uma imagem de contêiner com tag igual ao hash do commit, por exemplo) e o grava em um registro.
-3. **O mesmo artefato sobe para staging**, onde rodam testes mais lentos: integração, contrato e uma fumaça (*smoke test*) ponta a ponta.
-4. **A promoção para produção** usa uma [estratégia de deploy](../deployment-strategies/) gradual. Na entrega contínua, alguém aprova esse passo; no deploy contínuo, ele é automático.
+3. **O mesmo artefato sobe para staging** (um ambiente que imita produção, mas sem usuários reais), onde rodam testes mais lentos: integração, contrato e um teste de fumaça (*smoke test*: uma verificação rápida de que os fluxos principais respondem) ponta a ponta.
+4. **A promoção para produção** usa uma [estratégia de deploy](../deployment-strategies/) gradual, como o canary, que manda uma fração pequena do tráfego para a versão nova antes de liberar para todos. Na entrega contínua, alguém aprova esse passo; no deploy contínuo, ele é automático.
 
 ## CI, entrega contínua e deploy contínuo
 
@@ -47,7 +47,7 @@ flowchart TB
 
 ## Práticas que sustentam o pipeline
 
-- **Trunk-based development**: branches que vivem horas, não semanas. Funcionalidade incompleta entra desligada por [feature flag](../deployment-strategies/).
+- **Trunk-based development**: branches que vivem horas, não semanas. Funcionalidade incompleta entra desligada por uma [feature flag](../deployment-strategies/) (um interruptor de configuração que liga o código sem novo deploy).
 - **Construir uma vez, implantar muitas**: o artefato de produção é o mesmo que passou nos testes. O que muda entre ambientes é só a configuração.
 - **Pirâmide de testes**: muitos testes de unidade (milissegundos), alguns de integração e de [contrato](../contract-testing/) (segundos), poucos ponta a ponta (minutos).
 - **Linha principal vermelha é prioridade do time**: quem quebrou corrige ou reverte em minutos. Ninguém faz merge sobre um build quebrado.

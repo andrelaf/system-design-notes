@@ -9,8 +9,12 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-**Rate limiting** limita quantas requisições um cliente pode fazer num intervalo, protegendo o sistema de abuso, de clientes com bugs e de picos. Os algoritmos diferem em como tratam rajadas e quanta memória usam; o **token bucket** é o padrão mais comum. Em produção, o desafio é **aplicar o limite de forma consistente em muitos servidores** e combinar várias camadas: CDN, WAF, gateway e o próprio serviço.
+**Rate limiting** limita quantas requisições um cliente pode fazer num intervalo, protegendo o sistema de abuso, de clientes com bugs e de picos. Os algoritmos diferem em como tratam rajadas e quanta memória usam; o **token bucket** é o padrão mais comum. Em produção, o desafio é **aplicar o limite de forma consistente em muitos servidores** e combinar várias camadas: CDN (rede de servidores na borda, perto do usuário), WAF (firewall que inspeciona requisições HTTP), gateway e o próprio serviço.
 </TLDR>
+
+## O problema
+
+A API pública de rastreio de uma transportadora atende 2 mil req/s. Um parceiro sobe um script com bug que consulta o mesmo pedido em loop, 5 mil vezes por segundo, e a API fica lenta para todos. Nada separa esse parceiro dos outros, então não há como frear só ele. A API precisa de um teto por cliente, aplicado do mesmo jeito em todos os servidores.
 
 ## Algoritmos
 
@@ -33,20 +37,22 @@ flowchart LR
     C -->|"não"| X["429 Too Many Requests"]
 ```
 
+O diagrama mostra um token bucket com reposição de 10 fichas/s e capacidade de 50. Um cliente parado acumula até 50 fichas e pode gastá-las numa rajada de 50 requisições; depois disso, só passa no ritmo da reposição, 10 req/s. Sem ficha, a resposta é **429 Too Many Requests**.
+
 ## Em vários servidores
 
 | Abordagem | Como | Trade-off |
 |---|---|---|
 | **Limite local** | Cada instância aplica limite ÷ número de instâncias | Sem dependência; impreciso quando a carga é desigual |
-| **Store central** | Contadores no Redis com operações atômicas (scripts Lua) | Preciso; adiciona latência e uma dependência |
+| **Armazenamento central** | Contadores no Redis com operações atômicas (scripts Lua) | Preciso; adiciona latência e uma dependência |
 | **Híbrido** | Limite local com sincronização periódica | Equilíbrio entre precisão e custo |
 
-Se o store central cair, decida antes: **falhar aberto** (libera, protege a experiência) ou **falhar fechado** (bloqueia, protege o sistema). Para APIs públicas, aberto com limite local de segurança costuma ser o melhor.
+Se o armazenamento central cair, decida antes: **falhar aberto** (libera, protege a experiência) ou **falhar fechado** (bloqueia, protege o sistema). Para APIs públicas, aberto com limite local de segurança costuma ser o melhor.
 
 ## Boas práticas de API
 
 - Responda **429** com o cabeçalho `Retry-After`.
-- Informe o estado: `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`.
+- Informe o estado do limite. Muitas APIs usam `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`; o rascunho atual da IETF padroniza os campos `RateLimit-Policy` e `RateLimit`.
 - Limite por **chave de API, usuário ou tenant**, não só por IP (NAT e proxies compartilham IPs).
 - Limites diferentes por plano e por custo da rota: uma busca pesada vale mais "fichas" que uma leitura simples.
 
@@ -54,10 +60,10 @@ Se o store central cair, decida antes: **falhar aberto** (libera, protege a expe
 
 | Camada | Protege contra |
 |---|---|
-| **Rede e anycast** (provedor, CDN) | DDoS volumétrico (camadas 3 e 4) |
+| **Rede e anycast** (provedor, CDN; o anycast anuncia o mesmo IP em muitos pontos e divide o ataque entre eles) | DDoS volumétrico (ataque distribuído que tenta esgotar a banda, nas camadas 3 e 4) |
 | **WAF** | Padrões de ataque conhecidos (injeção, XSS), bots, reputação de IP |
 | **Gateway** | Abuso por cliente, quotas, autenticação |
-| **Serviço** | Proteção da própria capacidade (load shedding, concorrência máxima) |
+| **Serviço** | Proteção da própria capacidade (load shedding, que recusa o excedente cedo, e concorrência máxima) |
 
 <Tradeoffs
   pros={[
@@ -93,8 +99,8 @@ Clientes que repetem a chamada assim que recebem 429 transformam o limite em tem
 <Flashcards
   cards={[
     { q: 'Por que o token bucket é tão usado?', a: 'Porque permite rajadas controladas (até o tamanho do balde) mantendo a taxa média, com pouca memória e implementação simples.' },
-    { q: 'Qual o problema da janela fixa?', a: 'Na virada da janela, um cliente pode fazer o limite no fim de um minuto e de novo no início do seguinte, dobrando a taxa por alguns segundos.' },
-    { q: 'Como aplicar um limite global em várias instâncias?', a: 'Com contadores num store compartilhado e operações atômicas, ou com limites locais proporcionais e sincronização periódica.' },
+    { q: 'Com limite de 100 req/min em janela fixa, o que acontece se um cliente enviar 100 requisições às 10:00:59 e mais 100 às 10:01:00?', a: 'As 200 passam em cerca de 1 segundo, o dobro do limite, porque o contador zera na virada do minuto. Janela deslizante ou token bucket evitam esse pico.' },
+    { q: 'Token bucket ou leaky bucket para proteger um parceiro que aguenta no máximo 20 req/s?', a: 'Leaky bucket: ele enfileira e escoa a uma taxa constante, sem rajadas. O token bucket deixaria passar rajadas do tamanho do balde, que o parceiro não aguenta.' },
     { q: 'Por que não limitar só por IP?', a: 'Porque muitos usuários compartilham IP atrás de NAT e proxies, e atacantes trocam de IP com facilidade. Chave de API, usuário ou tenant são mais precisos.' },
   ]}
 />

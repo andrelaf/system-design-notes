@@ -12,9 +12,13 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 A performance test answers questions architecture alone cannot: **how much it handles, where it breaks, how it breaks and how it recovers**. Each test type answers a different question. A good test has a written goal, a production-like environment, realistic load and pass criteria defined before running.
 </TLDR>
 
+## The problem
+
+An online store expects 5 times its normal traffic on Black Friday. The team doubles the API instances and trusts the CPU charts, which show 40% usage. On the day, checkout falls over within 15 minutes: the bottleneck was the database's 50-connection pool, which no CPU chart showed. A load test with realistic traffic would have found that limit weeks earlier.
+
 ## Questions a test should answer
 
-- What is the maximum throughput while keeping the latency SLO?
+- What is the maximum throughput while keeping the latency SLO (the agreed target, such as "99% of requests under 300 ms")?
 - Which resource saturates first (CPU, connection pool, database, network)?
 - What happens beyond the limit: graceful degradation or total collapse?
 - Once load returns to normal, does the system recover on its own?
@@ -30,6 +34,8 @@ flowchart LR
     S["Smoke<br/>minimal load"] --> L["Load<br/>expected traffic"] --> ST["Stress<br/>beyond expected"] --> B["Breakpoint<br/>until it breaks"]
 ```
 
+The diagram shows the usual ladder: confirm the script works (smoke), validate expected traffic (load), go past it (stress) and climb until it breaks (breakpoint). Spike, soak and scalability tests vary the shape or duration of the load.
+
 | Type | Load shape | Question |
 |---|---|---|
 | **Smoke** | Few users, a few minutes | Do the script and environment work? |
@@ -43,7 +49,7 @@ flowchart LR
 ## Metrics to collect
 
 - **Generator side**: achieved throughput, latency distribution (p50, p95, p99), error rate by type.
-- **System side**: utilization and saturation of each resource (USE method), queue and pool sizes, GC pauses, consumer lag.
+- **System side**: utilization, saturation and errors for each resource (the USE method: Utilization, Saturation and Errors), queue and pool sizes, GC pauses, consumer lag.
 - **Business**: completed orders, not just HTTP requests with status 200.
 
 ## Preparation
@@ -61,7 +67,7 @@ flowchart LR
 | Tool | Style | Highlight |
 |---|---|---|
 | **k6** | JavaScript scripts | Lightweight, CI-friendly, thresholds in code |
-| **Gatling** | Scala, Java or Kotlin | High performance, detailed reports |
+| **Gatling** | Java, Kotlin, Scala or JavaScript | High performance, detailed reports |
 | **JMeter** | GUI and XML | Many protocols, large ecosystem |
 | **Locust** | Python | User behavior in simple code |
 
@@ -116,7 +122,7 @@ If the machine generating load saturates CPU or network, the numbers reflect the
 <Flashcards
   cards={[
     { q: 'What is the difference between a load test and a stress test?', a: 'A load test validates behavior at expected traffic. A stress test goes beyond it to see how the system degrades and recovers.' },
-    { q: 'What is a soak test for?', a: 'Finding problems that only show up over time: memory leaks, unreturned connections, growing queues and gradual degradation.' },
+    { q: 'In an 8-hour test at 50% of peak, p99 climbs from 150 ms to 900 ms and memory keeps growing. What does that indicate?', a: 'A leak or slow degradation, such as memory or connections never returned. That is what a soak test exists to reveal, and a short load test would miss it.' },
     { q: 'What is coordinated omission?', a: 'A bias in closed-loop generators that stop sending requests while the system is slow, hiding the real latency of the worst moments.' },
     { q: 'Why use realistic data in the test database?', a: 'Data volume and distribution change query plans, index usage and cache hit ratios, completely altering results.' },
   ]}

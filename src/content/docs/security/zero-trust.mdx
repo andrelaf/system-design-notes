@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 O modelo antigo confiava em tudo que estava "dentro" do perímetro: passou do firewall, está liberado. **Zero trust** parte do oposto: **nenhuma chamada é confiável pela origem na rede**. Toda requisição, de usuário ou de serviço, é autenticada, autorizada e criptografada, com o menor privilégio possível. A base é dar a cada serviço uma **identidade criptográfica** própria, em vez de depender de IPs.
 </TLDR>
 
+## O problema
+
+Um atacante explora uma biblioteca vulnerável no serviço de relatórios, que só deveria ler dados agregados. A rede interna confia em qualquer endereço `10.x`, então o mesmo servidor consegue chamar o serviço de pagamentos e o banco de clientes. Uma brecha pequena vira acesso a tudo. A saída é parar de conceder confiança pela posição na rede.
+
 ## Perímetro versus zero trust
 
 ```mermaid
@@ -28,7 +32,7 @@ flowchart LR
     end
 ```
 
-No perímetro, um atacante que compromete um único servidor interno alcança todo o resto (movimento lateral). Em zero trust, ele só alcança o que a identidade comprometida tinha permissão explícita para chamar.
+No perímetro, um atacante que compromete um único servidor interno alcança todo o resto (**movimento lateral**). Em zero trust, cada chamada usa **mTLS** (TLS mútuo: os dois lados apresentam certificado e provam sua identidade) e passa por uma política que diz quem pode chamar quem. O atacante só alcança o que a identidade comprometida tinha permissão explícita para chamar.
 
 ## Princípios
 
@@ -50,7 +54,7 @@ Com identidade em vez de IP, políticas ficam legíveis e estáveis: "o serviço
 ## Para pessoas
 
 - Acesso a sistemas internos por um **proxy com identidade** (o modelo BeyondCorp), em vez de VPN que abre a rede inteira.
-- **MFA** resistente a phishing (chaves de segurança, passkeys).
+- **MFA** (autenticação com mais de um fator, como senha e chave física) resistente a phishing, como chaves de segurança e passkeys.
 - **Acesso just-in-time**: permissão administrativa concedida por algumas horas, com aprovação e registro.
 
 <Tradeoffs
@@ -88,8 +92,8 @@ Com mTLS em todo lugar, um certificado expirado derruba a comunicação entre se
   cards={[
     { q: 'Qual a ideia central de zero trust?', a: 'Nenhuma requisição é confiável por vir de dentro da rede: toda chamada é autenticada, autorizada e criptografada com o menor privilégio.' },
     { q: 'Por que identidade de serviço é melhor que liberar por IP?', a: 'IPs mudam e não dizem quem é o processo. Uma identidade criptográfica é verificável e permite políticas legíveis entre serviços.' },
-    { q: 'O que é movimento lateral?', a: 'Um atacante que compromete um sistema usar o acesso dele para alcançar outros sistemas da rede.' },
-    { q: 'O que é acesso just-in-time?', a: 'Conceder permissões elevadas só quando necessário, por tempo limitado, com aprovação e registro.' },
+    { q: 'O que acontece se um atacante comprometer o serviço de relatórios numa rede de perímetro? E em zero trust?', a: 'No perímetro, ele usa esse servidor para alcançar pagamentos, bancos e o resto da rede (movimento lateral). Em zero trust, só alcança o que a identidade do serviço de relatórios tinha permissão explícita para chamar.' },
+    { q: 'VPN ou proxy com identidade para dar acesso a um painel interno?', a: 'Proxy com identidade: ele verifica usuário e dispositivo a cada acesso e libera só aquele painel. A VPN, depois de conectada, abre a rede inteira.' },
   ]}
 />
 

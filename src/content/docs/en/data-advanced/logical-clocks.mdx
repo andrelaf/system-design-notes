@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-In distributed systems, each machine's clock drifts from the others by milliseconds to seconds, so ordering events by time can lie. **Logical clocks** order by **causality**. A **Lamport** clock gives a total order consistent with "happened before"; a **vector** clock detects when two events are **concurrent**; a **hybrid logical clock (HLC)** combines physical time with a counter, staying close to real time without losing causality.
+In distributed systems, each machine's clock drifts from the others by milliseconds to seconds, so ordering events by time can lie. **Logical clocks** order by **causality**. A **Lamport** clock gives a total order (every pair of events has a before and an after) consistent with "happened before"; a **vector** clock detects when two events are **concurrent**; a **hybrid logical clock (HLC)** combines physical time with a counter, staying close to real time without losing causality.
 </TLDR>
 
 ## The problem
@@ -19,7 +19,7 @@ Two servers serve the same profile, and server B's clock is 300 ms behind:
 1. At 10:00:00.200 the user changes their name to "Ana". The request lands on server A, which records 10:00:00.200.
 2. At 10:00:00.400 they correct it to "Ana Souza". The request lands on server B, which records 10:00:00.100.
 
-With **last-write-wins** by timestamp, "Ana" wins because it has the larger timestamp. The newer edit disappears without any error. NTP keeps clocks close, but they still jump with adjustments, leap seconds and virtual machine pauses.
+With **last-write-wins** by timestamp, "Ana" wins because it has the larger timestamp. The newer edit disappears without any error. NTP (the protocol that syncs clocks over the network) keeps clocks close, but they still jump with adjustments, leap seconds and virtual machine pauses.
 
 ## Happened before
 
@@ -54,7 +54,7 @@ sequenceDiagram
     Note over A: local event, L=3
 ```
 
-If a → b, then L(a) < L(b). The reverse does **not** hold: A's local event (L=3) and the receipt at B (L=3) are concurrent, and smaller numbers don't prove cause. Breaking ties by process id yields a total order, useful for distributed queues and locks.
+If a → b, then L(a) < L(b). The reverse does **not** hold: A's local event (L=3) has a smaller number than the receipt at C (L=5), yet the two are concurrent, because nothing A did after sending its message ever reached C. A smaller number doesn't prove cause. Breaking ties by process id yields a total order, useful for distributed queues and locks.
 
 ## Vector clock
 
@@ -64,11 +64,11 @@ Each process keeps a vector with one counter **per process**, for example `[A, B
 2. It sends the whole vector with each message.
 3. On receipt, it takes the element-wise maximum and increments its own entry.
 
-To compare two vectors: if every entry of V1 is less than or equal to V2's, V1 happened before. Otherwise the events are **concurrent**. `[2,1,0]` and `[1,2,0]` are concurrent: there is a conflict to resolve. This is how Dynamo-style databases (**version vectors**) notice that two replicas accepted different writes for the same key. The cost is size: the vector grows with the number of participants.
+To compare two different vectors: if every entry of V1 is less than or equal to V2's, V1 happened before V2 (and vice versa). If neither is less than or equal to the other in every entry, the events are **concurrent**. `[2,1,0]` and `[1,2,0]` are concurrent: there is a conflict to resolve. This is how Dynamo-style databases (**version vectors**) notice that two replicas accepted different writes for the same key. The cost is size: the vector grows with the number of participants.
 
 ## Hybrid logical clock (HLC) and TrueTime
 
-An **HLC** is a pair `(physical time, counter)`. The physical part tracks the largest time seen so far, its own or a received one; the counter breaks ties within the same instant. It stays close to real time, never goes backwards and fits in 64 bits. CockroachDB and YugabyteDB use HLCs to version data and build consistent snapshots.
+An **HLC** is a pair `(physical time, counter)`. The physical part tracks the largest time seen so far, its own or a received one; the counter breaks ties within the same instant. It stays close to real time, never goes backwards and can fit in 64 bits (the original paper uses 48 bits of time and 16 of counter). CockroachDB and YugabyteDB use HLCs to version data and build consistent snapshots.
 
 Spanner took another path: **TrueTime** uses GPS and atomic clocks to report the time as an interval with a known error of a few milliseconds, and waits that error out before committing each transaction.
 

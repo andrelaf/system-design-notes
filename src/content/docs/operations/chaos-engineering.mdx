@@ -9,14 +9,14 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Timeouts, retries e réplicas existem no diagrama, mas só se sabe se funcionam quando algo quebra. **Chaos engineering** é provocar essa quebra de propósito, de forma controlada: define-se o **estado estável** do sistema por uma métrica de negócio, formula-se a **hipótese** de que ele se mantém durante uma falha e injeta-se a falha com **raio de impacto pequeno** e condição de parada. Se a hipótese cai, você achou uma fraqueza antes dos usuários.
+Timeouts, retries e réplicas existem no diagrama, mas só se sabe se funcionam quando algo quebra. **Chaos engineering** é provocar essa quebra de propósito, de forma controlada: define-se o **estado estável** do sistema por uma métrica de negócio, formula-se a **hipótese** de que ele se mantém durante uma falha e injeta-se a falha com **raio de impacto pequeno** (poucos usuários ou pouco tráfego expostos) e uma condição de parada. Se a hipótese cai, você achou uma fraqueza antes dos usuários.
 </TLDR>
 
 ## O problema
 
-O serviço de estoque tem três réplicas e o checkout tem [circuit breaker](../../reliability/resilience-patterns/) para ele. No papel, perder uma réplica não afeta ninguém. Na primeira vez que isso acontece de verdade, o balanceador leva 90 segundos para perceber, o pool de conexões do checkout esgota e as vendas param por 4 minutos.
+O serviço de estoque tem três réplicas e o checkout tem [circuit breaker](../../reliability/resilience-patterns/) para ele. No papel, perder uma réplica não afeta ninguém. Na primeira vez que isso acontece de verdade, o balanceador leva 90 segundos para perceber e continua mandando um terço das chamadas para a réplica morta. Essas chamadas ficam penduradas até o timeout e ocupam o pool de conexões do checkout (o conjunto fixo de conexões que ele reaproveita) até esgotá-lo. O circuit breaker não abre, porque dois terços das chamadas ainda dão certo, e as vendas param por 4 minutos.
 
-Nenhum teste de unidade pegaria isso: o defeito está na **interação** entre timeouts, health checks e pools, sob tráfego real. Só um experimento que derruba a réplica mostra o comportamento verdadeiro.
+Nenhum teste de unidade pegaria isso: o defeito está na **interação** entre timeouts, health checks (as verificações periódicas com que o balanceador decide se uma réplica está viva) e pools, sob tráfego real. Só um experimento que derruba a réplica mostra o comportamento verdadeiro.
 
 ## Como funciona
 
@@ -92,7 +92,7 @@ Um sistema sem timeouts, sem réplicas e sem [observabilidade](../../reliability
 
 <Flashcards
   cards={[
-    { q: 'O que é o estado estável em chaos engineering?', a: 'Uma métrica que representa o comportamento saudável visto pelo usuário, como pedidos concluídos por minuto, usada para medir se a falha injetada causou impacto.' },
+    { q: 'O que é o estado estável em chaos engineering?', a: 'Uma métrica que representa o comportamento saudável visto pelo usuário, como checkouts concluídos por minuto, usada para medir se a falha injetada causou impacto.' },
     { q: 'Por que experimentar em produção?', a: 'Porque staging não reproduz o tráfego, os dados e as configurações reais, e muitas fraquezas só aparecem nessas condições. O raio pequeno e a condição de parada controlam o risco.' },
     { q: 'Game day ou experimento contínuo?', a: 'Game day é uma sessão agendada, com o time atento, boa para descobrir e treinar. Experimento contínuo roda automaticamente e protege contra regressões depois que a fraqueza foi corrigida.' },
     { q: 'O que acontece se o experimento não tem condição de parada?', a: 'Se o impacto crescer sem ninguém perceber, o experimento vira um incidente real que afeta os usuários.' },

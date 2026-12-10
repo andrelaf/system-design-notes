@@ -14,7 +14,7 @@ An incident is expensive; failing to learn from it costs twice. The **postmortem
 
 ## The problem
 
-An engineer runs a cleanup script against the production database, believing it is staging, and 2,000 orders disappear. The instinctive response is "human error, be more careful next time". Three months later, someone else makes the same mistake.
+An engineer runs a cleanup script against the production database, believing it is staging, and 2,000 orders disappear. Restoring the backup takes 4 hours, and the shop can't look up those orders in the meantime. The instinctive response is "human error, be more careful next time". Three months later, someone else makes the same mistake.
 
 Blaming the person ends the investigation too early. The useful questions are different: why do the two environments look identical in the terminal? Why does a destructive script run without confirmation? Why did the backup take 4 hours to restore? And whoever gets punished learns to hide the next mistake, which robs the team of the information it needs most.
 
@@ -31,7 +31,7 @@ flowchart LR
     REV -.-> COM["Shared with<br/>the company"]
 ```
 
-1. **A draft within ~5 working days**, while memories are fresh. People who took part in the incident write it, using the timeline the scribe recorded.
+1. **A draft within ~5 working days**, while memories are fresh. People who took part in the incident write it, using the timeline recorded by the scribe (the person who logged timestamps during the incident).
 2. **Group review**: the people involved and the teams that own the systems read and discuss it. The facilitator cuts any sentence that looks for someone to blame.
 3. **Actions**: each one becomes an item in the owning team's backlog, with an owner and a date.
 4. **Follow-up**: open actions are reviewed regularly, like any other work.
@@ -42,7 +42,7 @@ flowchart LR
 | Section | What to write |
 |---|---|
 | **Summary** | Two or three sentences: what happened, who was affected, for how long |
-| **Impact** | Numbers: users affected, orders lost, SLO minutes consumed |
+| **Impact** | Numbers: users affected, orders lost, how much of the error budget (the failure margin the SLO allows in a period) was used |
 | **Timeline** | Timestamped events from cause to recovery, including decisions and discarded hypotheses |
 | **Contributing factors** | The conditions that together allowed the incident |
 | **What helped and what got in the way** | Detection, tooling, communication, runbooks |
@@ -52,7 +52,7 @@ flowchart LR
 
 Incidents in complex systems rarely have just one cause. In the script example, the factors were: indistinguishable environments, a script with no confirmation, production credentials available on a laptop, and a backup restore that had never been tested. Removing any one of them would have limited the damage.
 
-That's why techniques like the "5 whys" help to dig deeper but are risky when used as a single chain: they stop at the first "why" that feels satisfying, often a person.
+That's why techniques like the "5 whys" (asking "why?" several times in a row, each answer becoming the next question) help to dig deeper but are risky when used as a single chain: they stop at the first "why" that feels satisfying, often a person.
 
 Good actions cover three fronts:
 

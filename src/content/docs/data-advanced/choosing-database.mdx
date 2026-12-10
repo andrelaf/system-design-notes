@@ -12,6 +12,12 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Não existe o melhor banco, existe o que combina com o **padrão de acesso**. Comece pelo **relacional**, que cobre a maioria dos casos, e só adote outro modelo quando uma necessidade concreta pedir: escala de escrita além de um nó, latência de microssegundos, busca textual, relações profundas ou séries temporais. Cada banco a mais é mais um sistema para operar, proteger e manter consistente.
 </TLDR>
 
+## O problema
+
+Um app de delivery começa com um PostgreSQL de 80 GB, que roda a 30% de CPU no pico. No segundo ano, alguém propõe MongoDB "porque escala", outra pessoa quer Cassandra para o histórico de entregas e uma terceira quer um banco de grafo para recomendações. Ninguém mediu qual consulta está lenta, e a discussão gira em torno de marcas, não de padrões de acesso.
+
+Cada banco novo traz migração de dados, mais um sistema para operar e cópias que precisam ficar consistentes, e é difícil voltar atrás. A escolha precisa partir de como o dado é lido e escrito, não da tecnologia da moda.
+
 ## As perguntas que decidem
 
 1. **Como o dado é lido?** Por chave, por filtros variados, por texto, por relações, por intervalo de tempo ou em agregações.
@@ -26,7 +32,7 @@ Não existe o melhor banco, existe o que combina com o **padrão de acesso**. Co
 |---|---|---|---|---|
 | **Relacional** | Tabelas, SQL, ACID | A maioria dos sistemas de negócio | Escalar escrita além de um nó exige [sharding](../../data/sharding/) | PostgreSQL, MySQL |
 | **Relacional distribuído** | SQL e ACID particionados automaticamente | Escala global com transações | Escrita mais lenta e custo maior | Spanner, CockroachDB, YugabyteDB |
-| **Chave-valor** | Ler e gravar por chave | Cache, sessão, contadores | Sem consulta por outros campos | Redis, DynamoDB |
+| **Chave-valor** | Ler e gravar por chave | Cache, sessão, contadores | Consulta por outros campos só com índices secundários planejados antes (DynamoDB), ou nenhuma (Redis) | Redis, DynamoDB |
 | **Documento** | JSON aninhado | Agregados lidos inteiros, esquema variável | Junções e transações entre documentos limitadas | MongoDB, Firestore |
 | **Colunar larga** | Partições com linhas ordenadas | Escrita massiva, histórico por chave | Modelar pela consulta, sem junções | Cassandra, ScyllaDB, Bigtable |
 | **Busca** | Índice invertido | Texto livre, filtros, relevância | Não é fonte da verdade | Elasticsearch, OpenSearch |
@@ -35,12 +41,14 @@ Não existe o melhor banco, existe o que combina com o **padrão de acesso**. Co
 | **Analítico** | Colunas comprimidas | Agregar bilhões de linhas | Não serve para OLTP; veja [OLTP e OLAP](../oltp-olap/) | ClickHouse, BigQuery |
 | **Vetorial** | Embeddings | Busca por similaridade, [RAG](../../ai/rag/) | Resultados aproximados | pgvector, Qdrant |
 
+Três termos da tabela: um **agregado** é um conjunto de dados lido e gravado junto, como um pedido com seus itens e endereço; um **índice invertido** liga cada palavra à lista de documentos que a contêm; e **embeddings** são vetores de números que representam o significado de um texto ou imagem, de modo que itens parecidos ficam próximos.
+
 ## Árvore de decisão
 
 ```mermaid
 flowchart LR
     accTitle: Diagrama: Árvore de decisão
-    accDescr: Elementos: Transações entre vários registros?, sim, Cabe em um nó com folga?, Relacional, não, Relacional distribuído ou sharding, Acesso principal?, por chave, Chave-valor, agregado inteiro, Documento, texto e filtros, Busca, derivada da fonte da verdade, relações profundas, Grafo, tempo ou agregações, Séries temporais ou colunar.
+    accDescr: Elementos: Transações entre vários registros?, sim, Cabe em um nó com folga?, Relacional, não, Relacional distribuído ou sharding, Acesso principal?, por chave, Chave-valor, agregado inteiro, Documento, texto e filtros, Busca, derivada da fonte da verdade, relações profundas, Grafo, tempo ou agregações, Séries temporais ou analítico.
     Q1{"Transações entre<br/>vários registros?"} -->|"sim"| Q2{"Cabe em um nó<br/>com folga?"}
     Q2 -->|"sim"| R1["Relacional"]
     Q2 -->|"não"| R2["Relacional distribuído<br/>ou sharding"]
@@ -49,10 +57,10 @@ flowchart LR
     Q3 -->|"agregado inteiro"| R4["Documento"]
     Q3 -->|"texto e filtros"| R5["Busca, derivada<br/>da fonte da verdade"]
     Q3 -->|"relações profundas"| R6["Grafo"]
-    Q3 -->|"tempo ou agregações"| R7["Séries temporais<br/>ou colunar"]
+    Q3 -->|"tempo ou agregações"| R7["Séries temporais<br/>ou analítico"]
 ```
 
-A árvore é um ponto de partida, não uma regra. O PostgreSQL, por exemplo, guarda JSON, faz busca textual simples e tem extensões para séries temporais e vetores. Muitas vezes isso basta e evita um banco novo.
+A árvore é um ponto de partida, não uma regra. O ramo "não" da primeira pergunta não descarta o relacional: ele continua a escolha padrão enquanto nenhum dos padrões de acesso à direita dominar a carga. O PostgreSQL, por exemplo, guarda JSON, faz busca textual simples e tem extensões para séries temporais e vetores. Muitas vezes isso basta e evita um banco novo.
 
 ## Persistência poliglota
 
@@ -105,7 +113,7 @@ Adotar um banco NoSQL distribuído para 20 GB de dados custa transações, junç
     { q: 'Qual a primeira pergunta ao escolher um banco?', a: 'Como o dado é lido e escrito, ou seja, o padrão de acesso, e quais regras de negócio exigem transação.' },
     { q: 'Por que o relacional é a escolha padrão?', a: 'Porque atende consultas variadas, transações e integridade, escala longe com hardware maior e réplicas, e tem ferramentas maduras.' },
     { q: 'Documento ou relacional?', a: 'Documento quando o agregado é lido e gravado inteiro e o esquema varia. Relacional quando há muitas relações e consultas que cruzam entidades.' },
-    { q: 'A busca de produtos no PostgreSQL precisa tolerar erros de digitação e filtros por faceta, e está lenta. O que fazer?', a: 'Adicionar um índice de busca alimentado por CDC, mantendo o PostgreSQL como fonte da verdade.' },
+    { q: 'A busca de produtos no PostgreSQL precisa tolerar erros de digitação e filtros por faceta (contagens por marca, preço, cor), e está lenta. O que fazer?', a: 'Adicionar um índice de busca alimentado por CDC, mantendo o PostgreSQL como fonte da verdade.' },
   ]}
 />
 

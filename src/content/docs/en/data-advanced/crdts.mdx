@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-**CRDTs** (Conflict-free Replicated Data Types) are data structures that many replicas can change at the same time, without coordination, and that **always converge to the same value** once they exchange what they know. It works because the merge is **commutative, associative and idempotent**: arrival order doesn't matter, and receiving the same update twice changes nothing. They power counters, sets, offline-first apps and collaborative editing.
+**CRDTs** (Conflict-free Replicated Data Types) are data structures that many replicas can change at the same time, without coordination, and that **always converge to the same value** once they exchange what they know. In state-based CRDTs, it works because the merge is **commutative, associative and idempotent**: arrival order doesn't matter, and receiving the same state twice changes nothing. They power counters, sets, offline-first apps and collaborative editing.
 </TLDR>
 
 ## The problem
@@ -19,7 +19,7 @@ A like counter is replicated in three regions, and each region accepts increment
 ## How they converge
 
 - **State-based**: each replica sends its whole state, and the receiver applies a merge function. It tolerates lost, duplicated and out-of-order messages.
-- **Operation-based**: each replica sends only operations ("+1"). It is lighter, but each operation must reach each replica exactly once.
+- **Operation-based**: each replica sends only operations ("+1"). It is lighter, but each operation must reach each replica exactly once and, usually, in causal order (a remove can't arrive before the add it undoes).
 - **Delta-based**: sends only the part of the state that changed, combining the advantages of both.
 
 The simplest example is the **G-Counter**, a grow-only counter. Each replica has its own slot and increments only that one. The value is the sum of the slots, and the merge takes the maximum of each:
@@ -55,7 +55,7 @@ In an **OR-Set**, if one replica adds an item while another removes it, the **ad
 - **Collaborative and offline editing**: libraries such as **Yjs** and **Automerge** sync documents across browsers and devices, even after hours without a connection.
 
 <Pitfall title="Global invariant with a CRDT">
-Two regions sell the last item in stock at the same time. The PN-Counter converges, to -1. A CRDT guarantees everyone agrees on the result, not that the result respects business rules. For invariants like "stock never negative", split stock into per-region quotas or coordinate the operation.
+Two regions sell the last item in stock at the same time. The PN-Counter converges, to -1. A CRDT guarantees everyone agrees on the result, not that the result respects business rules. For invariants (rules that must always hold) like "stock never negative", split stock into per-region quotas or coordinate the operation.
 </Pitfall>
 
 <Pitfall title="Unbounded tombstones">
@@ -91,7 +91,7 @@ Sets and sequences keep removal markers (tombstones) to know what was deleted. I
 
 <Flashcards
   cards={[
-    { q: 'What guarantees that a CRDT converges?', a: 'A commutative, associative and idempotent merge: any delivery order, with or without repeats, leads to the same state.' },
+    { q: 'What guarantees that a CRDT converges?', a: 'In state-based CRDTs, a commutative, associative and idempotent merge: any delivery order, with or without repeats, leads to the same state. In operation-based ones, operations that commute and reach each replica exactly once.' },
     { q: 'Why does a G-Counter have one slot per replica?', a: 'Because each replica only increments its own slot. The merge takes the maximum of each one and loses nobody\'s increments.' },
     { q: 'CRDT or consensus?', a: 'CRDT when operations commute and eventual convergence is enough. Consensus when a rule requires a single decision, such as balance or uniqueness.' },
     { q: 'Two regions sell the last item at the same time using a PN-Counter. What happens?', a: 'The counter converges to -1. The CRDT does not prevent the double sale; you need per-region quotas or coordination.' },

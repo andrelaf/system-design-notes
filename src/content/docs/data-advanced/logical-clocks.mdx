@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Em sistemas distribuídos, o relógio de cada máquina diverge dos outros, de milissegundos a segundos, então ordenar eventos pelo horário pode mentir. **Relógios lógicos** ordenam pela **causalidade**. O de **Lamport** dá uma ordem total coerente com "aconteceu antes"; o **vetorial** detecta quando dois eventos são **concorrentes**; o **híbrido (HLC)** junta horário físico e contador, ficando perto do horário real sem perder a causalidade.
+Em sistemas distribuídos, o relógio de cada máquina diverge dos outros, de milissegundos a segundos, então ordenar eventos pelo horário pode mentir. **Relógios lógicos** ordenam pela **causalidade**. O de **Lamport** dá uma ordem total (todo par de eventos tem um antes e um depois) coerente com "aconteceu antes"; o **vetorial** detecta quando dois eventos são **concorrentes**; o **híbrido (HLC)** junta horário físico e contador, ficando perto do horário real sem perder a causalidade.
 </TLDR>
 
 ## O problema
@@ -19,7 +19,7 @@ Dois servidores atendem o mesmo perfil, e o relógio do servidor B está 300 ms 
 1. Às 10:00:00,200 o usuário muda o nome para "Ana". O pedido cai no servidor A, que grava o horário 10:00:00,200.
 2. Às 10:00:00,400 ele corrige para "Ana Souza". O pedido cai no servidor B, que grava 10:00:00,100.
 
-Com **last-write-wins** pelo horário, "Ana" vence, porque tem o horário maior. A edição mais nova some sem nenhum erro. O NTP mantém os relógios próximos, mas eles ainda saltam com ajustes, segundos bissextos e pausas de máquinas virtuais.
+Com **last-write-wins** pelo horário, "Ana" vence, porque tem o horário maior. A edição mais nova some sem nenhum erro. O NTP (o protocolo que sincroniza relógios pela rede) mantém os relógios próximos, mas eles ainda saltam com ajustes, segundos bissextos e pausas de máquinas virtuais.
 
 ## Aconteceu antes
 
@@ -54,7 +54,7 @@ sequenceDiagram
     Note over A: evento local, L=3
 ```
 
-Se a → b, então L(a) < L(b). O contrário **não** vale: o evento local de A (L=3) e o recebimento em B (L=3) são concorrentes, e números menores não provam causa. Desempatando pelo identificador do processo, obtém-se uma ordem total, útil para filas e travas distribuídas.
+Se a → b, então L(a) < L(b). O contrário **não** vale: o evento local de A (L=3) tem número menor que o recebimento em C (L=5), mas os dois são concorrentes, porque nada do que A fez depois de enviar a mensagem chegou a C. Número menor não prova causa. Desempatando pelo identificador do processo, obtém-se uma ordem total, útil para filas e travas distribuídas.
 
 ## Relógio vetorial
 
@@ -64,11 +64,11 @@ Cada processo guarda um vetor com um contador **por processo**, por exemplo `[A,
 2. Envia o vetor inteiro com a mensagem.
 3. Ao receber, pega o máximo posição a posição e incrementa a própria.
 
-Para comparar dois vetores: se todas as posições de V1 são menores ou iguais às de V2, V1 aconteceu antes. Caso contrário, os eventos são **concorrentes**. `[2,1,0]` e `[1,2,0]` são concorrentes: há um conflito a resolver. É assim que bancos no estilo Dynamo (**version vectors**) percebem que duas réplicas aceitaram escritas diferentes para a mesma chave. O custo é o tamanho: o vetor cresce com o número de participantes.
+Para comparar dois vetores diferentes: se todas as posições de V1 são menores ou iguais às de V2, V1 aconteceu antes de V2 (e vice-versa). Se nenhum dos dois é menor ou igual ao outro em todas as posições, os eventos são **concorrentes**. `[2,1,0]` e `[1,2,0]` são concorrentes: há um conflito a resolver. É assim que bancos no estilo Dynamo (**version vectors**) percebem que duas réplicas aceitaram escritas diferentes para a mesma chave. O custo é o tamanho: o vetor cresce com o número de participantes.
 
 ## Relógio híbrido (HLC) e TrueTime
 
-O **HLC** é um par `(tempo físico, contador)`. O tempo físico acompanha o maior horário já visto, seja o próprio ou o recebido; o contador desempata eventos no mesmo instante. Fica sempre próximo do horário real, nunca anda para trás e cabe em 64 bits. CockroachDB e YugabyteDB usam HLC para versionar dados e montar snapshots consistentes.
+O **HLC** é um par `(tempo físico, contador)`. O tempo físico acompanha o maior horário já visto, seja o próprio ou o recebido; o contador desempata eventos no mesmo instante. Fica sempre próximo do horário real, nunca anda para trás e pode caber em 64 bits (o artigo original usa 48 bits de tempo e 16 de contador). CockroachDB e YugabyteDB usam HLC para versionar dados e montar snapshots consistentes.
 
 O Spanner seguiu outro caminho: o **TrueTime** usa GPS e relógios atômicos para dar o horário como um intervalo com erro conhecido, de poucos milissegundos, e espera esse erro passar antes de confirmar cada transação.
 

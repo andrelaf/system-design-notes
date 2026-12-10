@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
 
 <TLDR>
-Um **CRDT** (sigla em inglês para tipo de dado replicado livre de conflitos) é uma estrutura que várias réplicas podem alterar ao mesmo tempo, sem coordenação, e que **sempre converge para o mesmo valor** quando elas trocam o que sabem. Isso funciona porque a junção é **comutativa, associativa e idempotente**: a ordem de chegada não importa, e receber a mesma atualização duas vezes não muda nada. CRDTs servem para contadores, conjuntos, apps que funcionam offline e edição colaborativa.
+Um **CRDT** (sigla em inglês para tipo de dado replicado livre de conflitos) é uma estrutura que várias réplicas podem alterar ao mesmo tempo, sem coordenação, e que **sempre converge para o mesmo valor** quando elas trocam o que sabem. Nos CRDTs por estado, isso funciona porque a junção é **comutativa, associativa e idempotente**: a ordem de chegada não importa, e receber o mesmo estado duas vezes não muda nada. CRDTs servem para contadores, conjuntos, apps que funcionam offline e edição colaborativa.
 </TLDR>
 
 ## O problema
@@ -19,7 +19,7 @@ Um contador de curtidas é replicado em três regiões, e cada região aceita in
 ## Como convergem
 
 - **Por estado**: cada réplica envia seu estado inteiro, e quem recebe aplica uma função de junção. Tolera mensagens perdidas, duplicadas e fora de ordem.
-- **Por operação**: cada réplica envia só as operações ("+1"). É mais leve, mas exige que cada operação chegue uma única vez a cada réplica.
+- **Por operação**: cada réplica envia só as operações ("+1"). É mais leve, mas exige que cada operação chegue uma única vez a cada réplica e, em geral, na ordem causal (uma remoção não pode chegar antes da adição que ela desfaz).
 - **Delta**: envia só a parte do estado que mudou, combinando as vantagens dos dois.
 
 O exemplo mais simples é o **G-Counter**, um contador que só cresce. Cada réplica tem uma posição só sua e incrementa apenas ela. O valor é a soma das posições, e a junção pega o máximo de cada uma:
@@ -55,7 +55,7 @@ No **OR-Set**, se uma réplica adiciona um item enquanto outra o remove, a **adi
 - **Edição colaborativa e offline**: bibliotecas como **Yjs** e **Automerge** sincronizam documentos entre navegadores e dispositivos, mesmo depois de horas sem conexão.
 
 <Pitfall title="Invariante global com CRDT">
-Duas regiões vendem o último item do estoque ao mesmo tempo. O PN-Counter converge, para -1. Um CRDT garante que todos concordam com o resultado, não que o resultado respeita as regras de negócio. Para invariantes como "estoque nunca negativo", divida o estoque em cotas por região ou coordene a operação.
+Duas regiões vendem o último item do estoque ao mesmo tempo. O PN-Counter converge, para -1. Um CRDT garante que todos concordam com o resultado, não que o resultado respeita as regras de negócio. Para invariantes (regras que precisam valer sempre) como "estoque nunca negativo", divida o estoque em cotas por região ou coordene a operação.
 </Pitfall>
 
 <Pitfall title="Marcadores de remoção sem limite">
@@ -91,7 +91,7 @@ Conjuntos e sequências guardam marcadores de remoção (tombstones) para saber 
 
 <Flashcards
   cards={[
-    { q: 'O que garante a convergência de um CRDT?', a: 'Uma junção comutativa, associativa e idempotente: qualquer ordem de entrega, com ou sem repetições, leva ao mesmo estado.' },
+    { q: 'O que garante a convergência de um CRDT?', a: 'Nos CRDTs por estado, uma junção comutativa, associativa e idempotente: qualquer ordem de entrega, com ou sem repetições, leva ao mesmo estado. Nos por operação, operações que comutam e chegam uma única vez a cada réplica.' },
     { q: 'Por que o G-Counter tem uma posição por réplica?', a: 'Porque cada réplica só incrementa a própria posição. A junção pega o máximo de cada uma e não perde os incrementos de ninguém.' },
     { q: 'CRDT ou consenso?', a: 'CRDT quando as operações comutam e a convergência eventual basta. Consenso quando uma regra exige uma decisão única, como saldo ou unicidade.' },
     { q: 'Duas regiões vendem o último item ao mesmo tempo usando um PN-Counter. O que acontece?', a: 'O contador converge para -1. O CRDT não impede a venda dupla; é preciso reservar cotas por região ou coordenar a venda.' },

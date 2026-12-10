@@ -12,6 +12,12 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 There is no best database, only the one that fits the **access pattern**. Start with **relational**, which covers most cases, and adopt another model only when a concrete need calls for it: write scale beyond one node, microsecond latency, full-text search, deep relationships or time series. Every extra database is one more system to run, secure and keep consistent.
 </TLDR>
 
+## The problem
+
+A food delivery app starts with an 80 GB PostgreSQL that runs at 30% CPU at peak. In year two, someone proposes MongoDB "because it scales", someone else wants Cassandra for delivery history, and a third person wants a graph database for recommendations. Nobody has measured which query is slow, and the debate is about brands, not access patterns.
+
+Every new database brings a data migration, one more system to run and copies that must stay consistent, and it is hard to undo. The choice has to start from how data is read and written, not from what is trendy.
+
 ## The questions that decide
 
 1. **How is the data read?** By key, by varied filters, by text, by relationships, by time range or in aggregates.
@@ -26,7 +32,7 @@ There is no best database, only the one that fits the **access pattern**. Start 
 |---|---|---|---|---|
 | **Relational** | Tables, SQL, ACID | Most business systems | Scaling writes beyond one node needs [sharding](../../data/sharding/) | PostgreSQL, MySQL |
 | **Distributed relational** | SQL and ACID, partitioned automatically | Global scale with transactions | Slower writes and higher cost | Spanner, CockroachDB, YugabyteDB |
-| **Key-value** | Get and put by key | Cache, sessions, counters | No queries on other fields | Redis, DynamoDB |
+| **Key-value** | Get and put by key | Cache, sessions, counters | Queries on other fields only through secondary indexes planned up front (DynamoDB), or none at all (Redis) | Redis, DynamoDB |
 | **Document** | Nested JSON | Aggregates read whole, varying schema | Limited joins and cross-document transactions | MongoDB, Firestore |
 | **Wide-column** | Partitions with sorted rows | Massive writes, history per key | Model by query, no joins | Cassandra, ScyllaDB, Bigtable |
 | **Search** | Inverted index | Free text, filters, relevance | Not a source of truth | Elasticsearch, OpenSearch |
@@ -35,12 +41,14 @@ There is no best database, only the one that fits the **access pattern**. Start 
 | **Analytical** | Compressed columns | Aggregating billions of rows | Not for OLTP; see [OLTP and OLAP](../oltp-olap/) | ClickHouse, BigQuery |
 | **Vector** | Embeddings | Similarity search, [RAG](../../ai/rag/) | Approximate results | pgvector, Qdrant |
 
+Three terms from the table: an **aggregate** is a set of data read and written together, such as an order with its items and address; an **inverted index** maps each word to the list of documents that contain it; and **embeddings** are vectors of numbers that capture the meaning of a text or image, so similar items end up close together.
+
 ## Decision tree
 
 ```mermaid
 flowchart LR
     accTitle: Diagram: Decision tree
-    accDescr: Elements: Transactions across several records?, yes, Fits on one node with headroom?, Relational, no, Distributed relational or sharding, Main access?, by key, Key-value, whole aggregate, Document, text and filters, Search, derived from the source of truth, deep relationships, Graph, time or aggregates, Time series or columnar.
+    accDescr: Elements: Transactions across several records?, yes, Fits on one node with headroom?, Relational, no, Distributed relational or sharding, Main access?, by key, Key-value, whole aggregate, Document, text and filters, Search, derived from the source of truth, deep relationships, Graph, time or aggregates, Time series or analytical.
     Q1{"Transactions across<br/>several records?"} -->|"yes"| Q2{"Fits on one node<br/>with headroom?"}
     Q2 -->|"yes"| R1["Relational"]
     Q2 -->|"no"| R2["Distributed relational<br/>or sharding"]
@@ -49,10 +57,10 @@ flowchart LR
     Q3 -->|"whole aggregate"| R4["Document"]
     Q3 -->|"text and filters"| R5["Search, derived<br/>from the source of truth"]
     Q3 -->|"deep relationships"| R6["Graph"]
-    Q3 -->|"time or aggregates"| R7["Time series<br/>or columnar"]
+    Q3 -->|"time or aggregates"| R7["Time series<br/>or analytical"]
 ```
 
-The tree is a starting point, not a rule. PostgreSQL, for example, stores JSON, does basic full-text search and has extensions for time series and vectors. Often that is enough and saves adding a new database.
+The tree is a starting point, not a rule. The "no" branch of the first question doesn't rule out relational: it remains the default until one of the access patterns on the right dominates the workload. PostgreSQL, for example, stores JSON, does basic full-text search and has extensions for time series and vectors. Often that is enough and saves adding a new database.
 
 ## Polyglot persistence
 
@@ -105,7 +113,7 @@ Search indexes aren't transactional and can lose writes during failures or reind
     { q: 'What is the first question when choosing a database?', a: 'How the data is read and written, that is, the access pattern, and which business rules need a transaction.' },
     { q: 'Why is relational the default choice?', a: 'It handles varied queries, transactions and integrity, scales far with bigger hardware and replicas, and has mature tooling.' },
     { q: 'Document or relational?', a: 'Document when the aggregate is read and written whole and the schema varies. Relational when there are many relationships and queries that cut across entities.' },
-    { q: 'Product search in PostgreSQL must tolerate typos and faceted filters, and it is slow. What do you do?', a: 'Add a search index fed by CDC, keeping PostgreSQL as the source of truth.' },
+    { q: 'Product search in PostgreSQL must tolerate typos and faceted filters (counts by brand, price, color), and it is slow. What do you do?', a: 'Add a search index fed by CDC, keeping PostgreSQL as the source of truth.' },
   ]}
 />
 

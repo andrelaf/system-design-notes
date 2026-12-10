@@ -38,7 +38,7 @@ stateDiagram-v2
     RE --> PM
 ```
 
-1. **Detected**: an [SLO](../../reliability/observability/) alert fires or a customer complains. Sooner is better: time to detect (MTTD) is often the biggest part of the incident.
+1. **Detected**: an [SLO](../../reliability/observability/) alert (the service's reliability target, such as 99.9% of payments without errors) fires or a customer complains. Sooner is better: no mitigation starts before detection, and time to detect (MTTD) is often a large part of the incident.
 2. **Triage**: the on-call engineer acknowledges the alert, assesses the impact and sets the severity. If it is serious, they open a dedicated channel and call in the roles.
 3. **Mitigation**: the goal is to stop users from suffering, not to find the cause. Roll back the last deploy, switch off a [feature flag](../../delivery/deployment-strategies/), drain a zone from the load balancer or add replicas.
 4. **Monitoring**: the impact is contained; the team watches the metrics before declaring it over.
@@ -67,7 +67,7 @@ In a SEV3 one person holds all the roles. In a SEV1, separating them is what kee
 The team spends 50 minutes reading logs to understand the bug while checkout stays down. If there was a recent deploy, roll it back first and investigate calmly afterwards. The mitigation question is "what restores service fastest?", not "why did it break?".
 </Pitfall>
 
-<Pitfall title="Silence towards everyone outside">
+<Pitfall title="Silence toward everyone outside">
 Engineers are busy and nobody updates support or the status page. Customers open tickets, leadership joins the call asking for news and disrupts the investigation. A short update every 30 minutes, even if it says "still investigating", avoids that.
 </Pitfall>
 
@@ -88,10 +88,10 @@ Engineers are busy and nobody updates support or the status page. Customers open
   use={[
     'Any service whose users rely on it outside business hours.',
     'Separate roles for SEV1 and SEV2 incidents with several people involved.',
-    'Simulations (game days) so the team can practise the process without real pressure.',
+    'Simulations (game days) so the team can practice the process without real pressure.',
   ]}
   avoid={[
-    'Opening a call with five roles for a SEV3 that fits in a ticket.',
+    'Opening a call with four roles for a SEV3 that fits in a ticket.',
     'Paging on-call for alerts nobody can act on: they only cause fatigue.',
   ]}
 />
