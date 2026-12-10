@@ -12,11 +12,15 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 Para quem projeta sistemas, um LLM é uma dependência **lenta, cara, probabilística e com memória limitada**. A unidade de tudo é o **token**: ele define custo, latência e o quanto cabe na **janela de contexto**. O modelo não guarda estado entre chamadas; tudo que ele "sabe" sobre a conversa precisa ser reenviado. Projetar bem é tratar essas propriedades como restrições, do mesmo jeito que se trata latência de rede ou limites de um banco.
 </TLDR>
 
+## O problema
+
+Um time adiciona à página de produto um resumo automático das avaliações. No teste, com uma pessoa, a chamada leva 4 s e custa frações de centavo. Em produção, 200 visitas por segundo viram 200 chamadas por segundo: a conta do mês explode, o provedor devolve erros de limite de taxa e o mesmo produto mostra resumos diferentes a cada visita. Nada disso é bug, são propriedades do modelo que o design ignorou.
+
 ## Conceitos essenciais
 
 | Conceito | O que é | Por que importa no design |
 |---|---|---|
-| **Token** | Pedaço de texto (em média, ¾ de uma palavra em inglês; um pouco menos em português) | Custo e latência são cobrados e medidos por token |
+| **Token** | Pedaço de texto (em média, ¾ de uma palavra em inglês; em português, a mesma frase costuma gastar mais tokens) | Custo e latência são cobrados e medidos por token |
 | **Janela de contexto** | Máximo de tokens de entrada e saída numa chamada | Limita histórico, documentos e ferramentas por chamada |
 | **Sem estado** | Cada chamada é independente | Histórico e memória são responsabilidade da aplicação |
 | **Amostragem** | O próximo token é sorteado entre os prováveis; temperatura controla a aleatoriedade | Respostas variam; testes precisam lidar com isso |
@@ -38,6 +42,8 @@ sequenceDiagram
     M-->>A: fim (motivo: completo, limite, ferramenta)
 ```
 
+O **system prompt** é a instrução fixa da aplicação (papel, regras, formato), enviada antes do histórico. O modelo só devolve o primeiro token depois de ler toda a entrada, na etapa de prefill. O tempo até esse ponto é o **TTFT** (time to first token). O motivo de parada diz se a resposta terminou, se bateu no limite de tokens de saída ou se o modelo pediu uma ferramenta.
+
 ## Latência e custo
 
 <Formula
@@ -48,6 +54,8 @@ sequenceDiagram
     { sym: 'velocidade', desc: 'tokens gerados por segundo, que varia com o modelo e a carga' },
   ]}
 />
+
+Exemplo: com TTFT de 0,5 s e 60 tokens/s, uma resposta de 300 tokens leva cerca de 0,5 + 300 ÷ 60 = 5,5 s. Limitar a resposta a 100 tokens derruba o tempo para cerca de 2,2 s; já dobrar a entrada aumenta só o TTFT.
 
 Consequências práticas:
 
@@ -69,7 +77,7 @@ A mesma entrada pode gerar saídas diferentes. Em vez de esperar igualdade exata
   pros={[
     'Resolve tarefas de linguagem que antes exigiam regras frágeis ou pessoas.',
     'Uma única interface para classificar, extrair, resumir, gerar e raciocinar.',
-    'Capacidade melhora a cada geração de modelos sem mudar a aplicação.',
+    'Capacidade melhora a cada geração de modelos, muitas vezes só trocando o modelo e rodando as avaliações.',
   ]}
   cons={[
     'Latência de segundos e custo variável por chamada.',
@@ -98,9 +106,9 @@ Chamar um modelo dentro de um laço síncrono, sem timeout, sem retry com backof
 
 <Flashcards
   cards={[
-    { q: 'O que mais pesa na latência de uma chamada a um LLM?', a: 'O número de tokens de saída, porque a geração é sequencial. A entrada afeta principalmente o tempo até o primeiro token.' },
+    { q: 'Entrada longa ou saída longa: qual pesa mais na latência de uma chamada a um LLM?', a: 'O número de tokens de saída, porque a geração é sequencial. A entrada afeta principalmente o tempo até o primeiro token.' },
     { q: 'Por que LLMs são chamados de "sem estado"?', a: 'Porque cada chamada é independente: o histórico da conversa precisa ser reenviado pela aplicação a cada vez.' },
-    { q: 'Como testar um sistema com saídas não determinísticas?', a: 'Validando estrutura e propriedades da saída e medindo qualidade em conjuntos de avaliação, com taxas de acerto.' },
+    { q: 'O que acontece se a aplicação chamar o modelo num laço síncrono, sem timeout nem limite de concorrência, durante um pico?', a: 'As chamadas lentas prendem threads e conexões, o provedor passa a devolver erros de limite de taxa e a aplicação cai junto. Timeout, retry com backoff e limite de concorrência evitam isso.' },
     { q: 'O que é cache de prompt?', a: 'Reaproveitar o processamento de um prefixo de entrada repetido entre chamadas, reduzindo custo e tempo até o primeiro token.' },
   ]}
 />

@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Taking an LLM to production means applying the usual fundamentals to a new dependency: **resilience** (timeouts, retries, fallbacks), **capacity control** (rate and token limits), **cost** (caching, right-sized models), **security** (guardrails, prompt injection, permissions) and **measured quality** (evaluations and observability). The difference is that "working" is not binary: answer quality must be measured continuously.
 </TLDR>
 
+## The problem
+
+The shop's support assistant has left the pilot. On Black Friday, the model provider returns rate-limit errors for 20 minutes and the whole chat goes down. The next week, someone switches the model version to save money, and answers with the wrong return window increase unnoticed, because nothing measures quality. Both problems have known solutions; they just were not treated as requirements.
+
 ## Reference architecture
 
 ```mermaid
@@ -29,6 +33,8 @@ flowchart TB
     OUT --> APP
     GW --> OBS[("Traces, costs, evaluations")]
 ```
+
+The diagram shows the path of one call. The **AI gateway** is a proxy between applications and providers, like an API gateway dedicated to models. **Guardrails** are automatic checks before and after the model. On input, they block personal data or **prompt injection** attempts (text that tries to give the model orders); on output, they validate the format against a schema and filter forbidden content. If the primary model fails or hits a limit, the gateway tries the fallback.
 
 ## Concerns and techniques
 
@@ -53,20 +59,20 @@ flowchart TB
     G -->|"no"| D
 ```
 
-- Start small: 20 to 50 representative cases already catch most regressions.
+- Start small: 20 to 50 representative cases already catch the gross regressions. Grow the set with every failure found in production.
 - Prefer objective criteria (right field, valid format, cited the source) over subjective scores.
 - When using an LLM as a judge, calibrate it against human ratings.
-- Treat a model change like a code change: evaluate, deploy with a canary and monitor.
+- Treat a model change like a code change: evaluate, deploy with a canary (a small share of traffic first) and monitor.
 
 ## Semantic caching
 
-Beyond exact caching, you can reuse answers for **similar** questions by comparing embeddings. It saves a lot on frequent questions, but may return the answer to a subtly different question. Use conservative thresholds and avoid it for personalized or sensitive answers.
+Beyond exact caching, you can reuse answers for **similar** questions by comparing embeddings (vectors of numbers that represent the meaning of text; similar questions produce nearby vectors). It saves a lot on frequent questions, but may return the answer to a subtly different question. Use conservative thresholds and avoid it for personalized or sensitive answers.
 
 <Tradeoffs
   pros={[
     'A central gateway gives control over cost, limits and provider switching.',
     'Caching and model routing greatly reduce cost and latency.',
-    'Evaluations make prompt and model changes safe.',
+    'Evaluations make prompt and model changes much safer.',
   ]}
   cons={[
     'More components on every call path.',
@@ -96,8 +102,8 @@ Retrying long calls on any error, including content validation failures, can mul
 <Flashcards
   cards={[
     { q: 'What is an AI gateway for?', a: 'Centralizing authentication, rate and token limits, routing and fallback between models, caching, cost tracking and observability.' },
-    { q: 'How do you cut the cost of an LLM system?', a: 'Prompt caching for stable prefixes, response caching, routing to the smallest model that works, short outputs and batch APIs for non-interactive work.' },
-    { q: 'What should be logged for every LLM call?', a: 'Prompt and model version, input and output tokens, latency, cost, tool calls and validation results.' },
+    { q: 'Prompt caching or response caching: what is the difference?', a: 'Prompt caching reuses the processing of a repeated prefix, but the model still generates the answer. Response caching returns a ready answer to an identical question without calling the model.' },
+    { q: 'What happens if you switch models in production without running the evaluation set?', a: 'Quality can drop on specific cases with no technical error, and the regression only shows up in complaints. Evaluating first and deploying gradually catches the drop in time.' },
     { q: 'What is the risk of semantic caching?', a: 'Returning the answer to a question that looks similar but differs in an important detail.' },
   ]}
 />

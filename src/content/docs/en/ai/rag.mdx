@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **RAG** (Retrieval-Augmented Generation) retrieves the most relevant passages from a knowledge base and puts them in the prompt, so the model answers based on them. It is the most common way to use private, up-to-date data without training models. Answer quality depends more on **retrieval** (finding the right passages) than on generation.
 </TLDR>
 
+## The problem
+
+The shop wants an assistant that answers customers about returns, deadlines and warranty. The model has never seen the internal policies, which change every month, so it invents a plausible 30-day return window when the real one is 7. Sending all 2,000 policy documents on every call does not fit in the context window and would be expensive. Each question needs just the few chunks that matter.
+
 ## Architecture
 
 ```mermaid
@@ -27,6 +31,8 @@ flowchart TB
     VS -.-> R
 ```
 
+The diagram has two phases. In **indexing**, done ahead of time and off the question path, each document is split into chunks and each chunk becomes an **embedding**: a vector of hundreds to thousands of numbers that represents the meaning of the text, so similar texts produce nearby vectors. The vectors go into a vector index, and the text also goes into a regular text index. At **query** time, the question becomes an embedding, search pulls the closest chunks from both indexes, reranking reorders the candidates and the best ones go into the prompt.
+
 ## The stages that decide quality
 
 | Stage | Decisions | Tip |
@@ -34,9 +40,9 @@ flowchart TB
 | **Chunking** | Size, overlap, respecting sections | Chunks of a few hundred tokens, cut at natural boundaries (headings, paragraphs) |
 | **Chunk context** | Include the document's title, section and summary in the chunk | An isolated chunk ("the deadline is 30 days") loses meaning without context |
 | **Embeddings** | Model, dimension, language | Evaluate with real questions from your domain |
-| **Search** | Vector, text (BM25) or hybrid | Hybrid combines meaning with exact terms (codes, names) |
-| **Filters** | Permissions, date, document type | Apply before searching; never retrieve what the user cannot see |
-| **Reranking** | Reorder candidates with a more precise model | Fetch 50 to 100, rerank, send the best 5 to 20 |
+| **Search** | Vector, text (BM25, the keyword ranking behind classic search engines) or hybrid | Hybrid combines meaning with exact terms (codes, names) |
+| **Filters** | Permissions, date, document type | Apply inside the search itself, as a pre-filter; never retrieve what the user cannot see |
+| **Reranking** | Reorder candidates with a more precise model | Fetch 50 to 100, rerank, send the best 5 to 20; models tend to overlook what sits in the middle of long contexts |
 | **Generation** | Instructions to use only the context and cite sources | Allow "not found" |
 
 ## Evaluation
@@ -88,10 +94,10 @@ Indexing every document in one index and filtering only in the UI makes the mode
 
 <Flashcards
   cards={[
-    { q: 'Which stage most influences the quality of a RAG system?', a: 'Retrieval: if the right passages do not reach the prompt, the model cannot answer correctly.' },
+    { q: 'A customer asks about the return window and gets a wrong answer, even though the policy is indexed. Where do you look first?', a: 'At retrieval: check whether the right chunk is in the top k (recall@k). If it never reaches the prompt, the model cannot get it right.' },
     { q: 'Why use hybrid search?', a: 'Vector search captures meaning but misses exact terms like codes and names, which text search finds well.' },
     { q: 'What is reranking for?', a: 'Reordering many candidates with a more precise model and sending only the most relevant to the LLM.' },
-    { q: 'How do you evaluate a RAG system?', a: 'Separately: retrieval recall on test questions and, for generation, faithfulness to sources and answer relevance.' },
+    { q: 'RAG or fine-tuning for a return policy that changes every month?', a: 'RAG: updating knowledge just means reindexing the document. Fine-tuning teaches style and format but is poor for facts that change.' },
   ]}
 />
 

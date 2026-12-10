@@ -12,9 +12,13 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 A teoria das janelas quebradas, vinda da criminologia, propõe que sinais visíveis de abandono incentivam mais abandono. Em software, o mesmo vale: um teste ignorado, um alerta que todos silenciam e um "TODO" de dois anos comunicam que **ali o padrão é baixo**, e cada pessoa que passa deixa o lugar um pouco pior. Consertar cedo é mais barato que conviver com a degradação.
 </TLDR>
 
+## O problema
+
+O repositório do checkout tem um teste de cupom que falha uma vez a cada dez execuções. Alguém o marca como ignorado para liberar um deploy urgente. Um mês depois, outros quatro testes estão ignorados, o build mostra 300 avisos e um alerta de fila cheia toca toda madrugada sem que ninguém olhe. Ninguém decidiu baixar o padrão: cada atalho pareceu pequeno perto do anterior.
+
 ## A origem
 
-James Q. Wilson e George Kelling publicaram a ideia em 1982: um prédio com uma janela quebrada que não é consertada logo terá outras quebradas, porque o sinal é de que ninguém se importa. A teoria é debatida na criminologia, mas a metáfora ficou popular na engenharia de software com *The Pragmatic Programmer*, de Andrew Hunt e David Thomas.
+O nome vem de um artigo de criminologia de 1982, de James Q. Wilson e George Kelling, segundo o qual sinais visíveis de abandono num bairro convidam a mais abandono. A evidência para o crime é contestada, mas a metáfora pegou na engenharia de software para descrever como a degradação se acelera depois que o primeiro descuido é tolerado.
 
 ## Janelas quebradas comuns
 
@@ -22,7 +26,7 @@ James Q. Wilson e George Kelling publicaram a ideia em 1982: um prédio com uma 
 |---|---|
 | Testes marcados como ignorados ou intermitentes | "Testes falhando são normais aqui" |
 | Alertas que disparam todo dia e ninguém olha | "Alertas não significam nada" |
-| Warnings de compilação aos milhares | "Mais um não faz diferença" |
+| Avisos do compilador aos milhares | "Mais um não faz diferença" |
 | Código comentado e funções mortas | "Ninguém sabe o que pode ser apagado" |
 | Documentação desatualizada | "Não confie no que está escrito" |
 | Dependências anos atrasadas | "Atualizar é perigoso demais" |
@@ -41,6 +45,8 @@ flowchart LR
     accDescr: Elementos: Pequeno descuido tolerado, Sinal de que o padrão é baixo, Mais atalhos, Sistema mais difícil de mudar, Menos tempo para consertar.
     A["Pequeno descuido tolerado"] --> B["Sinal de que o padrão é baixo"] --> C["Mais atalhos"] --> D["Sistema mais difícil de mudar"] --> E["Menos tempo para consertar"] --> A
 ```
+
+O diagrama fecha um ciclo: cada descuido tolerado deixa o sistema mais difícil de mudar, o que deixa menos tempo para consertar e abre caminho para o próximo descuido.
 
 ## Práticas que mantêm as janelas inteiras
 
@@ -64,6 +70,7 @@ Nem toda imperfeição precisa ser resolvida hoje. A diferença está entre **d�
   cons={[
     'Exige tempo contínuo que compete com funcionalidades novas.',
     'Pode virar perfeccionismo se não houver priorização.',
+    'Os ganhos são difusos e difíceis de medir, o que dificulta defender o tempo investido.',
   ]}
 />
 
@@ -89,7 +96,7 @@ Um alerta que dispara toda noite é silenciado "temporariamente". Três meses de
     { q: 'O que é uma janela quebrada em software?', a: 'Um sinal visível de descuido tolerado (teste ignorado, alerta silenciado, código morto) que comunica um padrão baixo e incentiva novos descuidos.' },
     { q: 'Qual a diferença entre dívida técnica consciente e janela quebrada?', a: 'Dívida consciente é uma decisão registrada, com dono e plano de pagamento. Janela quebrada é descuido normalizado que ninguém acompanha.' },
     { q: 'Por que testes intermitentes são tão prejudiciais?', a: 'Porque ensinam o time a ignorar falhas. Quando um teste realmente detecta um bug, a falha é tratada como mais um ruído.' },
-    { q: 'O que é a regra do escoteiro?', a: 'Deixar o código um pouco melhor do que estava em cada mudança, para que a qualidade melhore continuamente em vez de degradar.' },
+    { q: 'O que acontece se um alerta que dispara toda noite for silenciado "temporariamente"?', a: 'O time deixa de ver aquele sinal e, quando ele indicar um problema real, ninguém percebe. O certo é ajustar o limite, corrigir a causa ou apagar o alerta.' },
   ]}
 />
 

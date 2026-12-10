@@ -12,6 +12,12 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **OpenTelemetry** (OTel) é o padrão aberto da CNCF para **instrumentar** sistemas: APIs e SDKs para gerar traces, métricas e logs, um protocolo comum (**OTLP**) e um **Collector** que recebe, processa e envia a telemetria para qualquer ferramenta. A instrumentação deixa de depender do fornecedor. Para que um trace atravesse serviços, o contexto viaja no cabeçalho **`traceparent`**, definido pela especificação **W3C Trace Context**.
 </TLDR>
 
+## O problema
+
+Um cliente reclama que o checkout levou 8 s. A requisição passou pelo gateway, pelo serviço de pedidos, pelo de pagamentos e por uma fila até o antifraude. Cada serviço tem logs num formato próprio e um agente de fornecedor diferente, e nada liga as linhas de uma mesma compra. Descobrir onde foram os 8 s vira arqueologia.
+
+Um **trace** resolve isso: é o registro de uma requisição de ponta a ponta, formado por **spans**, um por operação (uma chamada HTTP, uma consulta ao banco), cada um com início, duração e o span pai. Para montar essa árvore, todos os serviços precisam gerar spans no mesmo formato e repassar o identificador do trace adiante.
+
 ## As peças
 
 ```mermaid
@@ -34,7 +40,7 @@ flowchart LR
 | **Instrumentação automática** | Agentes e bibliotecas que instrumentam HTTP, bancos e filas sem mudar código |
 | **OTLP** | Protocolo padrão para transportar telemetria (gRPC ou HTTP) |
 | **Collector** | Processo que recebe, filtra, enriquece, amostra e envia para um ou vários destinos |
-| **Semantic conventions** | Nomes padronizados de atributos (`http.request.method`, `db.system`) para que painéis funcionem em qualquer serviço |
+| **Semantic conventions** | Nomes padronizados de atributos (`http.request.method`, `http.response.status_code`) para que painéis funcionem em qualquer serviço |
 
 ## W3C Trace Context
 
@@ -56,7 +62,7 @@ Em mensageria, o mesmo contexto vai nos cabeçalhos da mensagem, inclusive como 
 | Estratégia | Onde decide | Trade-off |
 |---|---|---|
 | **Head sampling** | No início do trace (por exemplo, 10%) | Barato e simples; pode descartar justamente os traces com erro |
-| **Tail sampling** | No Collector, depois de ver o trace completo | Guarda todos os erros e as requisições lentas; exige memória e um Collector com estado |
+| **Tail sampling** | No Collector, depois de ver o trace completo | Guarda todos os erros e as requisições lentas; exige memória e que todos os spans de um trace cheguem à mesma instância do Collector |
 
 <Tradeoffs
   pros={[
@@ -92,7 +98,7 @@ Basta um serviço, uma fila ou um proxy que não repasse o `traceparent` para o 
 <Flashcards
   cards={[
     { q: 'Para que serve o OTel Collector?', a: 'Para receber telemetria, processá-la (filtrar, enriquecer, amostrar) e enviá-la a um ou vários backends, desacoplando os serviços das ferramentas.' },
-    { q: 'O que o cabeçalho traceparent carrega?', a: 'A versão, o trace-id, o id do span pai e flags como a indicação de amostragem.' },
+    { q: 'O que acontece se uma fila entre dois serviços não repassar o traceparent?', a: 'O consumidor inicia um trace novo, e a requisição aparece como dois traces sem relação. É preciso propagar o contexto nos cabeçalhos da mensagem.' },
     { q: 'Qual a diferença entre head e tail sampling?', a: 'Head decide no início do trace, de forma barata; tail decide depois de ver o trace completo, podendo guardar todos os erros e lentidões.' },
     { q: 'Por que usar semantic conventions?', a: 'Para que atributos tenham os mesmos nomes em todos os serviços e linguagens, permitindo painéis e consultas reutilizáveis.' },
   ]}

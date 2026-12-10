@@ -12,9 +12,13 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 The broken windows theory, from criminology, proposes that visible signs of neglect invite more neglect. In software the same holds: an ignored test, an alert everyone silences and a two-year-old "TODO" signal that **the bar here is low**, and everyone who passes leaves the place a bit worse. Fixing early is cheaper than living with decay.
 </TLDR>
 
+## The problem
+
+The checkout repository has a coupon test that fails one run in ten. Someone marks it as skipped to ship an urgent deploy. A month later, four more tests are skipped, the build shows 300 warnings and a queue-full alert fires every night with nobody looking. Nobody decided to lower the bar: each shortcut looked small next to the previous one.
+
 ## The origin
 
-James Q. Wilson and George Kelling published the idea in 1982: a building with a broken window that is not repaired soon will get more broken windows, because the signal is that nobody cares. The theory is debated in criminology, but the metaphor became popular in software engineering through *The Pragmatic Programmer*, by Andrew Hunt and David Thomas.
+The name comes from a 1982 criminology article by James Q. Wilson and George Kelling, which argued that visible signs of neglect in a neighborhood invite more neglect. The evidence for crime is contested, but the metaphor stuck in software engineering to describe how decay speeds up once the first lapse is tolerated.
 
 ## Common broken windows
 
@@ -42,6 +46,8 @@ flowchart LR
     A["Small neglect tolerated"] --> B["Signal that the bar is low"] --> C["More shortcuts"] --> D["System harder to change"] --> E["Less time to fix things"] --> A
 ```
 
+The diagram closes a loop: each tolerated lapse makes the system harder to change, which leaves less time to fix things and invites the next lapse.
+
 ## Practices that keep windows intact
 
 - **Boy scout rule**: leave the code a little better than you found it, on every change.
@@ -64,6 +70,7 @@ Not every imperfection needs fixing today. The difference is between **conscious
   cons={[
     'Requires ongoing time that competes with new features.',
     'Can turn into perfectionism without prioritization.',
+    'The gains are diffuse and hard to measure, which makes the time investment hard to defend.',
   ]}
 />
 
@@ -89,7 +96,7 @@ An alert that fires every night gets silenced "temporarily". Three months later,
     { q: 'What is a broken window in software?', a: 'A visible sign of tolerated neglect (skipped test, silenced alert, dead code) that signals a low bar and invites more neglect.' },
     { q: 'What is the difference between conscious technical debt and a broken window?', a: 'Conscious debt is a recorded decision with an owner and a repayment plan. A broken window is normalized neglect that nobody tracks.' },
     { q: 'Why are flaky tests so harmful?', a: 'They teach the team to ignore failures. When a test actually catches a bug, the failure is treated as more noise.' },
-    { q: 'What is the boy scout rule?', a: 'Leaving the code a little better than it was on every change, so quality improves continuously instead of decaying.' },
+    { q: 'What happens if an alert that fires every night is silenced "temporarily"?', a: 'The team stops seeing that signal, and when it points to a real problem, nobody notices. Tune the threshold, fix the cause or delete the alert instead.' },
   ]}
 />
 

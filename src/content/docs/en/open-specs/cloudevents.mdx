@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Every system invents its own event envelope: one calls it `eventType`, another `kind`, one puts the time in `ts`, another in `createdAt`. **CloudEvents** standardizes that envelope, meaning the **metadata** every event needs (who emitted it, what type it is, its identifier), without imposing anything on the content. Routers, queues, serverless functions and observability tools can then handle events from different sources the same way. It is a graduated CNCF project.
 </TLDR>
 
+## The problem
+
+Three of the shop's services publish order events. The orders service sends `{"eventType": ..., "ts": ...}`, payments sends `{"kind": ..., "createdAt": ...}` and a partner sends yet another format. The fraud service, which consumes all three, keeps one adapter per producer just to find the event type and drop redeliveries. Every new producer means another adapter.
+
 ## Envelope attributes
 
 | Attribute | Required | Meaning |
@@ -64,7 +68,7 @@ The specification defines these rules for HTTP, Kafka, AMQP, MQTT, NATS and othe
 ## Where it helps
 
 - **Generic routing**: a bus routes by `type` and `source` without knowing every format.
-- **Deduplication**: idempotent consumers use `source` + `id` as the key.
+- **Deduplication**: idempotent consumers (which can process the same event twice with no duplicate effect) use `source` + `id` as the key.
 - **Observability**: trace events end to end with a standard extension.
 - **Cross-cloud and partner integration**: Azure Event Grid, Knative, Google Eventarc and others accept CloudEvents natively.
 
@@ -94,7 +98,7 @@ The specification defines these rules for HTTP, Kafka, AMQP, MQTT, NATS and othe
 />
 
 <Pitfall title="An event type without a version">
-If `type` is just `order.created` and the content changes incompatibly, old consumers break without warning. Version the schema (via `dataschema` or in the `type` itself, such as `order.created.v2`) and keep old versions while consumers still rely on them.
+If `type` is just `com.shop.order.created` and the content changes incompatibly, old consumers break without warning. Version the schema (via `dataschema` or in the `type` itself, such as `com.shop.order.created.v2`) and keep old versions while consumers still rely on them.
 </Pitfall>
 
 ## Practice questions
@@ -102,9 +106,9 @@ If `type` is just `order.created` and the content changes incompatibly, old cons
 <Flashcards
   cards={[
     { q: 'What does CloudEvents standardize?', a: 'The metadata envelope of events, such as id, source, type and time, not the event content.' },
-    { q: 'Which attributes are required?', a: 'specversion, id, source and type.' },
+    { q: 'What happens if the content of com.shop.order.created changes incompatibly without changing type or dataschema?', a: 'Old consumers keep accepting the event by its type and break when reading data. Versioning dataschema or type lets both versions coexist.' },
     { q: 'What is the difference between binary and structured modes?', a: 'In binary mode, attributes go in protocol headers and the body carries only the data; in structured mode, the whole envelope goes in the body.' },
-    { q: 'How does CloudEvents help with deduplication?', a: 'The combination of source and id uniquely identifies each event and serves as the key for idempotent consumers.' },
+    { q: 'Why does source + id, and not id alone, identify an event?', a: 'Each producer generates its ids independently; only the source and id pair is unique across producers and works as the deduplication key.' },
   ]}
 />
 

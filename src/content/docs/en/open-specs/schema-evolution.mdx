@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 In distributed systems, producers and consumers are deployed at different times, so messages of different versions coexist. **Protobuf**, **Avro** and **JSON Schema** describe the format with a schema; a **schema registry** stores the versions and **rejects incompatible changes** before they reach production. The golden rule: always evolve compatibly and never reuse field identifiers.
 </TLDR>
 
+## The problem
+
+The orders service publishes `OrderCreated` to a Kafka topic read by billing, inventory and analytics. A developer changes `total` from a number to a string and deploys at 3 p.m. Billing, still running the previous version, starts failing on every new message. Meanwhile, the topic keeps 7 days of old-format messages that analytics will replay with the new code. In both directions, different versions of the same event must coexist.
+
 ## The formats
 
 | | Protobuf | Avro | JSON Schema |
@@ -20,6 +24,8 @@ In distributed systems, producers and consumers are deployed at different times,
 | Identifies fields by | Field **number** | **Name**, resolving writer and reader schemas | Name |
 | Typical use | gRPC, internal services | Kafka and data pipelines | Public APIs, human-readable events |
 | Code generation | Strong | Optional | Optional |
+
+In Avro, the binary message carries no field names or numbers. To read it, the consumer needs the **writer schema** (the one the data was written with) and applies its own **reader schema** (the one the code expects). The library matches fields by name, ignores those the reader does not know and fills missing ones with their default value. That is why Avro almost always comes with a schema registry.
 
 ## Protobuf: evolution rules
 
@@ -110,8 +116,8 @@ Making a new field required looks harmless, but old messages (and producers not 
   cards={[
     { q: 'Why never reuse a field number in Protobuf?', a: 'Because old data written with that number would be read as the new field, with a different meaning and type.' },
     { q: 'What does backward compatibility guarantee?', a: 'That consumers using the new schema can read data written with the previous schema.' },
-    { q: 'What does a message carry when using a schema registry?', a: 'The schema identifier and the data; the full schema is fetched from the registry and cached.' },
-    { q: 'When should you use transitive compatibility modes?', a: 'When data from any old version may be read, such as long-retention topics or full replays.' },
+    { q: 'Protobuf or Avro: how does each identify fields?', a: 'Protobuf writes the field number declared in the schema into the binary. Avro writes no identifier and matches fields by name, comparing the writer schema with the reader schema.' },
+    { q: 'What happens if a long-retention topic is replayed from the start under non-transitive backward compatibility?', a: 'The registry only guaranteed that each version reads the previous one, so the current schema may fail on much older messages and the replay breaks halfway. Transitive modes prevent this.' },
   ]}
 />
 

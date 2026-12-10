@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Cada sistema inventa seu próprio envelope de evento: um chama de `eventType`, outro de `kind`, um põe o horário em `ts`, outro em `createdAt`. **CloudEvents** padroniza esse envelope, ou seja, os **metadados** que todo evento precisa (quem emitiu, de que tipo é, qual o identificador), sem impor nada sobre o conteúdo. Com isso, roteadores, filas, funções serverless e ferramentas de observabilidade tratam eventos de origens diferentes do mesmo jeito. É um projeto graduado da CNCF.
 </TLDR>
 
+## O problema
+
+Três serviços da loja publicam eventos sobre pedidos. O de pedidos manda `{"eventType": ..., "ts": ...}`, o de pagamentos manda `{"kind": ..., "createdAt": ...}` e um parceiro manda outro formato. O antifraude, que consome os três, mantém um adaptador por produtor só para descobrir o tipo do evento e descartar reenvios. Cada produtor novo exige mais um adaptador.
+
 ## Atributos do envelope
 
 | Atributo | Obrigatório | Significado |
@@ -64,7 +68,7 @@ A especificação define essas regras para HTTP, Kafka, AMQP, MQTT, NATS e outro
 ## Onde ajuda
 
 - **Roteamento genérico**: um barramento roteia por `type` e `source` sem conhecer cada formato.
-- **Deduplicação**: consumidores idempotentes usam `source` + `id` como chave.
+- **Deduplicação**: consumidores idempotentes (que processam o mesmo evento duas vezes sem efeito duplicado) usam `source` + `id` como chave.
 - **Observabilidade**: rastrear eventos de ponta a ponta com uma extensão padronizada.
 - **Integração entre nuvens e parceiros**: Azure Event Grid, Knative, Google Eventarc e outros aceitam CloudEvents nativamente.
 
@@ -94,7 +98,7 @@ A especificação define essas regras para HTTP, Kafka, AMQP, MQTT, NATS e outro
 />
 
 <Pitfall title="Tipo de evento sem versão">
-Se `type` for apenas `pedido.criado` e o conteúdo mudar de forma incompatível, consumidores antigos quebram sem aviso. Versione o esquema (via `dataschema` ou no próprio `type`, como `pedido.criado.v2`) e mantenha as versões antigas enquanto houver consumidores delas.
+Se `type` for apenas `com.loja.pedido.criado` e o conteúdo mudar de forma incompatível, consumidores antigos quebram sem aviso. Versione o esquema (via `dataschema` ou no próprio `type`, como `com.loja.pedido.criado.v2`) e mantenha as versões antigas enquanto houver consumidores delas.
 </Pitfall>
 
 ## Perguntas para treinar
@@ -102,9 +106,9 @@ Se `type` for apenas `pedido.criado` e o conteúdo mudar de forma incompatível,
 <Flashcards
   cards={[
     { q: 'O que o CloudEvents padroniza?', a: 'O envelope de metadados dos eventos, como id, source, type e time, e não o conteúdo do evento.' },
-    { q: 'Quais são os atributos obrigatórios?', a: 'specversion, id, source e type.' },
+    { q: 'O que acontece se o conteúdo de com.loja.pedido.criado mudar de forma incompatível sem mudar type nem dataschema?', a: 'Os consumidores antigos continuam aceitando o evento pelo type e quebram ao ler o data. Versionar o dataschema ou o type deixa as duas versões conviverem.' },
     { q: 'Qual a diferença entre os modos binário e estruturado?', a: 'No binário, os atributos vão em cabeçalhos do protocolo e o corpo leva só os dados; no estruturado, o envelope inteiro vai no corpo.' },
-    { q: 'Como CloudEvents ajuda na deduplicação?', a: 'A combinação de source e id identifica cada evento de forma única e serve como chave para consumidores idempotentes.' },
+    { q: 'Por que source + id, e não só id, identifica um evento?', a: 'Porque cada produtor gera seus ids de forma independente; só o par source e id é único entre produtores e serve como chave de deduplicação.' },
   ]}
 />
 

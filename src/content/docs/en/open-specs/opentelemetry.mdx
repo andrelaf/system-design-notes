@@ -12,6 +12,12 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **OpenTelemetry** (OTel) is the open CNCF standard for **instrumenting** systems: APIs and SDKs to produce traces, metrics and logs, a common protocol (**OTLP**) and a **Collector** that receives, processes and ships telemetry to any tool. Instrumentation stops depending on the vendor. For a trace to cross services, the context travels in the **`traceparent`** header, defined by the **W3C Trace Context** specification.
 </TLDR>
 
+## The problem
+
+A customer complains that checkout took 8 s. The request went through the gateway, the orders service, payments and a queue to the fraud service. Each service logs in its own format with a different vendor agent, and nothing links the lines of a single purchase. Finding where the 8 s went turns into archaeology.
+
+A **trace** fixes this: it records one request end to end and is made of **spans**, one per operation (an HTTP call, a database query), each with a start, a duration and a parent span. To build that tree, every service must emit spans in the same format and pass the trace identifier along.
+
 ## The pieces
 
 ```mermaid
@@ -34,7 +40,7 @@ flowchart LR
 | **Auto-instrumentation** | Agents and libraries that instrument HTTP, databases and queues without code changes |
 | **OTLP** | Standard protocol to ship telemetry (gRPC or HTTP) |
 | **Collector** | A process that receives, filters, enriches, samples and ships to one or more destinations |
-| **Semantic conventions** | Standard attribute names (`http.request.method`, `db.system`) so dashboards work for any service |
+| **Semantic conventions** | Standard attribute names (`http.request.method`, `http.response.status_code`) so dashboards work for any service |
 
 ## W3C Trace Context
 
@@ -56,7 +62,7 @@ In messaging, the same context travels in message headers, including as a CloudE
 | Strategy | Where it decides | Trade-off |
 |---|---|---|
 | **Head sampling** | At the start of the trace (for example, 10%) | Cheap and simple; may drop exactly the traces with errors |
-| **Tail sampling** | In the Collector, after seeing the whole trace | Keeps every error and slow request; needs memory and a stateful Collector |
+| **Tail sampling** | In the Collector, after seeing the whole trace | Keeps every error and slow request; needs memory and every span of a trace routed to the same Collector instance |
 
 <Tradeoffs
   pros={[
@@ -92,7 +98,7 @@ A single service, queue or proxy that does not forward `traceparent` splits the 
 <Flashcards
   cards={[
     { q: 'What is the OTel Collector for?', a: 'To receive telemetry, process it (filter, enrich, sample) and ship it to one or more backends, decoupling services from tools.' },
-    { q: 'What does the traceparent header carry?', a: 'The version, the trace-id, the parent span id and flags such as the sampled indicator.' },
+    { q: 'What happens if a queue between two services does not forward traceparent?', a: 'The consumer starts a new trace, and the request shows up as two unrelated traces. The context must travel in the message headers.' },
     { q: 'What is the difference between head and tail sampling?', a: 'Head decides at the start of the trace, cheaply; tail decides after seeing the whole trace and can keep every error and slow request.' },
     { q: 'Why use semantic conventions?', a: 'So attributes have the same names across services and languages, enabling reusable dashboards and queries.' },
   ]}

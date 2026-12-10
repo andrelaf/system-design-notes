@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **RAG** (Retrieval-Augmented Generation) busca os trechos mais relevantes de uma base de conhecimento e os coloca no prompt, para que o modelo responda com base neles. É a forma mais comum de usar dados privados e atualizados sem treinar modelos. A qualidade da resposta depende mais da **recuperação** (achar os trechos certos) do que da geração.
 </TLDR>
 
+## O problema
+
+A loja quer um assistente que responda clientes sobre trocas, prazos e garantia. O modelo nunca viu as políticas internas, que mudam todo mês, então inventa um prazo plausível de 30 dias quando o real é 7. Mandar os 2 mil documentos de política em toda chamada não cabe na janela de contexto e custaria caro. É preciso achar, a cada pergunta, os poucos trechos que importam.
+
 ## Arquitetura
 
 ```mermaid
@@ -27,6 +31,8 @@ flowchart TB
     VS -.-> R
 ```
 
+O diagrama tem duas fases. Na **indexação**, feita antes e fora do caminho da pergunta, cada documento é dividido em trechos e cada trecho vira um **embedding**: um vetor de centenas a milhares de números que representa o significado do texto, de modo que textos parecidos geram vetores próximos. Os vetores vão para um índice vetorial, e o texto vai também para um índice textual comum. Na **consulta**, a pergunta vira um embedding, a busca traz os trechos mais próximos dos dois índices, o reranking reordena os candidatos e os melhores entram no prompt.
+
 ## As etapas que decidem a qualidade
 
 | Etapa | Decisões | Dica |
@@ -34,9 +40,9 @@ flowchart TB
 | **Divisão (chunking)** | Tamanho, sobreposição, respeitar seções | Trechos de algumas centenas de tokens, cortados em limites naturais (títulos, parágrafos) |
 | **Contexto do trecho** | Incluir título, seção e resumo do documento no trecho | Um trecho isolado ("o prazo é 30 dias") perde o sentido sem o contexto |
 | **Embeddings** | Modelo, dimensão, idioma | Avalie com perguntas reais do seu domínio |
-| **Busca** | Vetorial, textual (BM25) ou híbrida | Híbrida combina significado com termos exatos (códigos, nomes) |
-| **Filtros** | Permissões, data, tipo de documento | Aplique antes da busca; nunca recupere o que o usuário não pode ver |
-| **Reranking** | Reordenar os candidatos com um modelo mais preciso | Busque 50 a 100, reordene, mande os 5 a 20 melhores |
+| **Busca** | Vetorial, textual (BM25, o ranqueamento por palavras-chave dos buscadores clássicos) ou híbrida | Híbrida combina significado com termos exatos (códigos, nomes) |
+| **Filtros** | Permissões, data, tipo de documento | Aplique na própria busca, como pré-filtro; nunca recupere o que o usuário não pode ver |
+| **Reranking** | Reordenar os candidatos com um modelo mais preciso | Busque 50 a 100, reordene, mande os 5 a 20 melhores; modelos tendem a ignorar o que fica no meio de contextos longos |
 | **Geração** | Instruções para usar só o contexto e citar fontes | Permita "não encontrei" |
 
 ## Avaliação
@@ -88,10 +94,10 @@ Indexar todos os documentos num único índice e filtrar só na interface faz o 
 
 <Flashcards
   cards={[
-    { q: 'Qual etapa mais influencia a qualidade de um sistema RAG?', a: 'A recuperação: se os trechos certos não chegam ao prompt, o modelo não tem como responder corretamente.' },
+    { q: 'Um cliente pergunta o prazo de troca e recebe um valor errado, embora a política esteja indexada. Onde investigar primeiro?', a: 'Na recuperação: veja se o trecho certo aparece entre os k primeiros (recall@k). Se não chega ao prompt, o modelo não tem como acertar.' },
     { q: 'Por que usar busca híbrida?', a: 'Porque a busca vetorial capta significado, mas falha em termos exatos como códigos e nomes, que a busca textual encontra bem.' },
     { q: 'Para que serve o reranking?', a: 'Para reordenar muitos candidatos com um modelo mais preciso e enviar ao LLM apenas os mais relevantes.' },
-    { q: 'Como avaliar um sistema RAG?', a: 'Separadamente: recall da recuperação para perguntas de teste e, na geração, fidelidade às fontes e relevância da resposta.' },
+    { q: 'RAG ou fine-tuning para uma política de trocas que muda todo mês?', a: 'RAG: atualizar o conhecimento é só reindexar o documento. Fine-tuning ensina estilo e formato, mas é ruim para fatos que mudam.' },
   ]}
 />
 

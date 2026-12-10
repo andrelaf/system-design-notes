@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **OpenAPI** descreve APIs HTTP (rotas, parâmetros, corpos, respostas, autenticação) num arquivo YAML ou JSON. **AsyncAPI** faz o mesmo para APIs orientadas a eventos: canais, mensagens e operações sobre Kafka, AMQP, MQTT ou WebSocket. O valor não é a documentação em si, e sim o **contrato legível por máquina**: dele saem documentação, clientes, servidores simulados, validação, testes de contrato e detecção de mudanças incompatíveis.
 </TLDR>
 
+## O problema
+
+A API de pedidos atende o app, o site e um parceiro de entregas. Numa sexta, o time renomeia `total` para `valorTotal` e atualiza a página do wiki que documenta a API. O parceiro, porém, tinha escrito o cliente à mão a partir de uma versão antiga dessa página. A integração quebra no fim de semana, e ninguém percebe antes, porque nada compara o que a API faz com o que foi prometido.
+
 ## OpenAPI em poucas linhas
 
 ```yaml
@@ -36,6 +40,13 @@ paths:
               schema: { $ref: '#/components/schemas/Problema' }
 components:
   schemas:
+    Problema:
+      type: object
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
     Pedido:
       type: object
       required: [id, status, total]
@@ -45,7 +56,7 @@ components:
         total: { type: number }
 ```
 
-A partir da versão 3.1, os esquemas seguem o **JSON Schema** completo, o que permite reaproveitá-los em validações fora da API.
+A partir da versão 3.1, os esquemas seguem o **JSON Schema** completo (draft 2020-12), o que permite reaproveitá-los em validações fora da API.
 
 ## AsyncAPI em poucas linhas
 
@@ -83,6 +94,8 @@ flowchart LR
     C --> L["Lint de estilo"]
     C --> B["Detecção de breaking changes<br/>no pull request"]
 ```
+
+O diagrama mostra o que sai de um único arquivo. **Stubs** são esqueletos de servidor gerados com as rotas e os tipos, faltando só a lógica. O **mock** responde com os exemplos do contrato, para o front trabalhar antes de o back existir. O **lint** confere regras de estilo da casa, como nomes em camelCase. A **detecção de breaking changes** compara o contrato novo com o da `main` e aponta mudanças incompatíveis, como um campo removido ou um parâmetro que virou obrigatório.
 
 ## Design-first ou code-first
 
@@ -127,9 +140,9 @@ Se o contrato não é testado, a implementação muda e o arquivo fica para trá
 <Flashcards
   cards={[
     { q: 'Qual a diferença entre OpenAPI e AsyncAPI?', a: 'OpenAPI descreve APIs HTTP de requisição e resposta; AsyncAPI descreve APIs orientadas a eventos, com canais, mensagens e operações.' },
-    { q: 'O que muda no OpenAPI 3.1 em relação ao 3.0?', a: 'Os esquemas passam a seguir o JSON Schema completo, permitindo reaproveitá-los fora da API.' },
+    { q: 'Por que o valor está no contrato legível por máquina, e não na documentação?', a: 'Porque ferramentas leem o arquivo e geram documentação, clientes, mocks e verificações, e o pipeline consegue barrar divergências entre contrato e código.' },
     { q: 'O que significa design-first?', a: 'Escrever e revisar o contrato com os consumidores antes de implementar a API.' },
-    { q: 'Cite três coisas que podem ser geradas de um contrato.', a: 'Documentação, clientes e stubs de servidor, mocks, validação de requisições e detecção de mudanças incompatíveis.' },
+    { q: 'O que acontece se o time remover o campo total da resposta e o contrato for verificado no pipeline?', a: 'A comparação com o contrato da main aponta uma mudança incompatível e bloqueia o merge, antes que clientes gerados a partir do contrato quebrem em produção.' },
   ]}
 />
 

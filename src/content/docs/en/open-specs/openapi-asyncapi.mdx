@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 **OpenAPI** describes HTTP APIs (routes, parameters, bodies, responses, authentication) in a YAML or JSON file. **AsyncAPI** does the same for event-driven APIs: channels, messages and operations over Kafka, AMQP, MQTT or WebSocket. The value is not the documentation itself but the **machine-readable contract**: from it come documentation, clients, mock servers, validation, contract tests and breaking-change detection.
 </TLDR>
 
+## The problem
+
+The orders API serves the app, the website and a delivery partner. One Friday, the team renames `total` to `totalAmount` and updates the wiki page that documents the API. The partner, however, had hand-written its client from an older version of that page. The integration breaks over the weekend, and nobody notices beforehand, because nothing compares what the API does with what was promised.
+
 ## OpenAPI in a few lines
 
 ```yaml
@@ -36,6 +40,13 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
 components:
   schemas:
+    Problem:
+      type: object
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
     Order:
       type: object
       required: [id, status, total]
@@ -45,7 +56,7 @@ components:
         total: { type: number }
 ```
 
-From version 3.1 on, schemas follow full **JSON Schema**, so they can be reused for validation outside the API.
+From version 3.1 on, schemas follow full **JSON Schema** (draft 2020-12), so they can be reused for validation outside the API.
 
 ## AsyncAPI in a few lines
 
@@ -83,6 +94,8 @@ flowchart LR
     C --> L["Style linting"]
     C --> B["Breaking-change detection<br/>in the pull request"]
 ```
+
+The diagram shows what comes out of a single file. **Stubs** are server skeletons generated with the routes and types, missing only the logic. The **mock** answers with the contract's examples, so the front end can work before the back end exists. **Linting** checks house style rules, such as camelCase names. **Breaking-change detection** compares the new contract with the one on `main` and flags incompatible changes, such as a removed field or a parameter that became required.
 
 ## Design-first or code-first
 
@@ -127,9 +140,9 @@ If the contract is not tested, the implementation changes and the file falls beh
 <Flashcards
   cards={[
     { q: 'What is the difference between OpenAPI and AsyncAPI?', a: 'OpenAPI describes request-response HTTP APIs; AsyncAPI describes event-driven APIs with channels, messages and operations.' },
-    { q: 'What changed in OpenAPI 3.1 compared to 3.0?', a: 'Schemas follow full JSON Schema, so they can be reused outside the API.' },
+    { q: 'Why does the value lie in a machine-readable contract rather than in documentation?', a: 'Tools read the file to generate documentation, clients, mocks and checks, and the pipeline can block drift between contract and code.' },
     { q: 'What does design-first mean?', a: 'Writing and reviewing the contract with consumers before implementing the API.' },
-    { q: 'Name three things a contract can generate.', a: 'Documentation, clients and server stubs, mocks, request validation and breaking-change detection.' },
+    { q: 'What happens if the team removes the total field from the response and the contract is checked in the pipeline?', a: 'The comparison with the contract on main flags a breaking change and blocks the merge, before clients generated from the contract break in production.' },
   ]}
 />
 

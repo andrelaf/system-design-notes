@@ -12,11 +12,15 @@ import { TLDR, Formula, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } fro
 For a system designer, an LLM is a **slow, expensive, probabilistic dependency with limited memory**. The unit of everything is the **token**: it sets cost, latency and how much fits in the **context window**. The model keeps no state between calls; everything it "knows" about the conversation must be sent again. Designing well means treating these properties as constraints, just like network latency or a database's limits.
 </TLDR>
 
+## The problem
+
+A team adds an automatic summary of reviews to the product page. In testing, with one person, the call takes 4 s and costs a fraction of a cent. In production, 200 visits per second become 200 calls per second: the monthly bill explodes, the provider returns rate-limit errors and the same product shows a different summary on every visit. None of this is a bug; these are properties of the model that the design ignored.
+
 ## Core concepts
 
 | Concept | What it is | Why it matters for design |
 |---|---|---|
-| **Token** | A piece of text (on average, ¾ of an English word) | Cost and latency are billed and measured per token |
+| **Token** | A piece of text (on average, ¾ of an English word; languages such as Portuguese usually need more tokens for the same sentence) | Cost and latency are billed and measured per token |
 | **Context window** | The maximum input plus output tokens per call | Limits history, documents and tools per call |
 | **Stateless** | Each call is independent | History and memory are the application's job |
 | **Sampling** | The next token is drawn among likely ones; temperature controls randomness | Answers vary; tests must account for it |
@@ -38,6 +42,8 @@ sequenceDiagram
     M-->>A: end (reason: complete, limit, tool)
 ```
 
+The **system prompt** is the application's fixed instruction (role, rules, format), sent before the history. The model returns the first token only after reading the whole input, in the prefill stage. The time until then is the **TTFT** (time to first token). The stop reason says whether the answer finished, hit the output token limit or asked for a tool.
+
 ## Latency and cost
 
 <Formula
@@ -48,6 +54,8 @@ sequenceDiagram
     { sym: 'speed', desc: 'tokens generated per second, varying with model and load' },
   ]}
 />
+
+Example: with a 0.5 s TTFT and 60 tokens/s, a 300-token answer takes about 0.5 + 300 ÷ 60 = 5.5 s. Capping the answer at 100 tokens cuts it to about 2.2 s; doubling the input only raises the TTFT.
 
 Practical consequences:
 
@@ -69,7 +77,7 @@ The same input can produce different outputs. Instead of expecting exact equalit
   pros={[
     'Solves language tasks that used to require brittle rules or people.',
     'One interface to classify, extract, summarize, generate and reason.',
-    'Capability improves with each model generation without changing the application.',
+    'Capability improves with each model generation, often by just swapping the model and rerunning the evaluations.',
   ]}
   cons={[
     'Seconds of latency and variable cost per call.',
@@ -98,9 +106,9 @@ Calling a model inside a synchronous loop, with no timeout, no backoff and no co
 
 <Flashcards
   cards={[
-    { q: 'What weighs most on the latency of an LLM call?', a: 'The number of output tokens, because generation is sequential. Input mainly affects time to first token.' },
+    { q: 'Long input or long output: which weighs more on the latency of an LLM call?', a: 'The number of output tokens, because generation is sequential. Input mainly affects time to first token.' },
     { q: 'Why are LLMs called "stateless"?', a: 'Each call is independent: the application must resend the conversation history every time.' },
-    { q: 'How do you test a system with non-deterministic outputs?', a: 'By validating output structure and properties and measuring quality on evaluation sets, as pass rates.' },
+    { q: 'What happens if the application calls the model in a synchronous loop, with no timeout or concurrency cap, during a spike?', a: 'Slow calls tie up threads and connections, the provider starts returning rate-limit errors and the application goes down with it. Timeouts, retries with backoff and a concurrency cap prevent this.' },
     { q: 'What is prompt caching?', a: 'Reusing the processing of an input prefix repeated across calls, cutting cost and time to first token.' },
   ]}
 />

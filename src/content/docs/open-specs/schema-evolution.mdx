@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Em sistemas distribuídos, produtores e consumidores são implantados em momentos diferentes, então mensagens de versões diferentes convivem. **Protobuf**, **Avro** e **JSON Schema** descrevem o formato com um esquema; um **schema registry** guarda as versões e **recusa mudanças incompatíveis** antes que cheguem à produção. A regra de ouro: evoluir sempre de forma compatível e nunca reaproveitar identificadores de campos.
 </TLDR>
 
+## O problema
+
+O serviço de pedidos publica `PedidoCriado` num tópico Kafka lido por faturamento, estoque e analytics. Um dev troca `total` de número para texto e faz deploy às 15h. O faturamento, que ainda roda a versão anterior, passa a falhar em cada mensagem nova. Ao mesmo tempo, o tópico guarda 7 dias de mensagens no formato antigo, que o analytics vai reprocessar com o código novo. Nos dois sentidos, versões diferentes do mesmo evento precisam conviver.
+
 ## Os formatos
 
 | | Protobuf | Avro | JSON Schema |
@@ -20,6 +24,8 @@ Em sistemas distribuídos, produtores e consumidores são implantados em momento
 | Identifica campos por | **Número** do campo | **Nome**, resolvendo esquema do escritor e do leitor | Nome |
 | Uso típico | gRPC, serviços internos | Kafka e pipelines de dados | APIs públicas, eventos legíveis |
 | Geração de código | Forte | Opcional | Opcional |
+
+No Avro, a mensagem binária não leva nomes nem números de campo. Para ler, o consumidor precisa do **esquema do escritor** (aquele com que o dado foi gravado) e usa o seu **esquema do leitor** (o que o código espera). A biblioteca casa os campos pelo nome, ignora os que o leitor não conhece e preenche com o valor padrão os que faltam. Por isso o Avro quase sempre anda junto de um schema registry.
 
 ## Protobuf: regras de evolução
 
@@ -110,8 +116,8 @@ Tornar obrigatório um campo novo parece inofensivo, mas mensagens antigas (e pr
   cards={[
     { q: 'Por que nunca reaproveitar um número de campo no Protobuf?', a: 'Porque dados antigos gravados com aquele número seriam lidos como o campo novo, com outro significado e tipo.' },
     { q: 'O que garante a compatibilidade backward?', a: 'Que consumidores com o esquema novo conseguem ler dados escritos com o esquema anterior.' },
-    { q: 'O que a mensagem carrega quando se usa um schema registry?', a: 'O identificador do esquema e os dados; o esquema completo é buscado no registry e mantido em cache.' },
-    { q: 'Quando usar modos de compatibilidade transitivos?', a: 'Quando dados de qualquer versão antiga podem ser lidos, como em tópicos de retenção longa ou reprocessamento completo.' },
+    { q: 'Protobuf ou Avro: como cada um identifica os campos?', a: 'O Protobuf grava no binário o número declarado no esquema. O Avro não grava identificador e casa os campos pelo nome, comparando o esquema do escritor com o do leitor.' },
+    { q: 'O que acontece se um tópico de retenção longa for reprocessado desde o início com compatibilidade backward não transitiva?', a: 'O registry só garantiu que cada versão lê a anterior, então o esquema atual pode não ler mensagens de versões mais antigas e o reprocessamento falha no meio. Modos transitivos evitam isso.' },
   ]}
 />
 

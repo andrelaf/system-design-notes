@@ -12,11 +12,15 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Cada API costuma inventar seu formato de erro: `{"error": "..."}`, `{"message": ..., "code": ...}`, `{"errors": [...]}`. Clientes precisam de um parser diferente para cada uma. **Problem Details**, definido pela **RFC 9457** (sucessora da RFC 7807), padroniza o corpo das respostas de erro HTTP com o tipo de mídia `application/problem+json` e alguns campos de significado fixo, deixando espaço para extensões.
 </TLDR>
 
+## O problema
+
+O app da loja chama três serviços. O de pedidos devolve `{"error": "sem estoque"}`, o de pagamentos devolve `{"code": 51, "message": "..."}` e o de entregas responde 200 com `{"ok": false}`. O app mantém três parsers de erro, e a tela de erro deixa de funcionar quando um time muda o texto de uma mensagem. Nem o app nem o gateway conseguem tratar erros de forma genérica.
+
 ## Os campos
 
 | Campo | Significado |
 |---|---|
-| `type` | URI que identifica o **tipo** de problema; idealmente aponta para documentação legível |
+| `type` | URI que identifica o **tipo** de problema; idealmente aponta para documentação legível; se ausente, vale `about:blank` (sem significado além do código HTTP) |
 | `title` | Resumo curto do tipo, igual para todas as ocorrências |
 | `status` | O código HTTP, repetido no corpo |
 | `detail` | Explicação desta ocorrência específica, para humanos |
@@ -31,13 +35,14 @@ HTTP/1.1 422 Unprocessable Content
 Content-Type: application/problem+json
 
 {
-  "type": "https://api.loja.com/problemas/saldo-insuficiente",
-  "title": "Saldo insuficiente",
+  "type": "https://api.loja.com/problemas/estoque-insuficiente",
+  "title": "Estoque insuficiente",
   "status": 422,
-  "detail": "O saldo de R$ 30,00 não cobre a compra de R$ 50,00.",
-  "instance": "/pagamentos/req-7f3a9",
-  "saldo": 30.00,
-  "valor": 50.00,
+  "detail": "O pedido pede 5 unidades do item SKU-889, mas restam 2.",
+  "instance": "/pedidos/req-7f3a9",
+  "sku": "SKU-889",
+  "disponivel": 2,
+  "solicitado": 5,
   "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
 }
 ```
@@ -87,7 +92,7 @@ flowchart TB
 />
 
 <Pitfall title="Cliente que faz parse do texto">
-Quando o tipo do erro só aparece na mensagem ("Saldo insuficiente para..."), clientes passam a comparar textos, e qualquer ajuste de redação ou tradução os quebra. Ofereça sempre um `type` estável e, se preciso, extensões com dados estruturados.
+Quando o tipo do erro só aparece na mensagem ("Estoque insuficiente para..."), clientes passam a comparar textos, e qualquer ajuste de redação ou tradução os quebra. Ofereça sempre um `type` estável e, se preciso, extensões com dados estruturados.
 </Pitfall>
 
 ## Perguntas para treinar

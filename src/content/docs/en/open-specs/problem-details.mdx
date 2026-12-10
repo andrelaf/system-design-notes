@@ -12,11 +12,15 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Every API tends to invent its own error format: `{"error": "..."}`, `{"message": ..., "code": ...}`, `{"errors": [...]}`. Clients need a different parser for each. **Problem Details**, defined by **RFC 9457** (successor to RFC 7807), standardizes the body of HTTP error responses with the `application/problem+json` media type and a few fields with fixed meaning, leaving room for extensions.
 </TLDR>
 
+## The problem
+
+The shop's app calls three services. Orders returns `{"error": "out of stock"}`, payments returns `{"code": 51, "message": "..."}` and shipping replies 200 with `{"ok": false}`. The app keeps three error parsers, and its error screen breaks whenever a team rewords a message. Neither the app nor the gateway can handle errors generically.
+
 ## The fields
 
 | Field | Meaning |
 |---|---|
-| `type` | A URI identifying the problem **type**; ideally it points to human-readable documentation |
+| `type` | A URI identifying the problem **type**; ideally it points to human-readable documentation; if absent, it defaults to `about:blank` (no meaning beyond the HTTP status) |
 | `title` | A short summary of the type, the same for every occurrence |
 | `status` | The HTTP status code, repeated in the body |
 | `detail` | An explanation of this specific occurrence, for humans |
@@ -31,13 +35,14 @@ HTTP/1.1 422 Unprocessable Content
 Content-Type: application/problem+json
 
 {
-  "type": "https://api.shop.com/problems/insufficient-funds",
-  "title": "Insufficient funds",
+  "type": "https://api.shop.com/problems/insufficient-stock",
+  "title": "Insufficient stock",
   "status": 422,
-  "detail": "Your balance of $30.00 does not cover the $50.00 purchase.",
-  "instance": "/payments/req-7f3a9",
-  "balance": 30.00,
-  "amount": 50.00,
+  "detail": "The order asks for 5 units of item SKU-889, but only 2 are left.",
+  "instance": "/orders/req-7f3a9",
+  "sku": "SKU-889",
+  "available": 2,
+  "requested": 5,
   "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
 }
 ```
@@ -87,7 +92,7 @@ flowchart TB
 />
 
 <Pitfall title="A client that parses the text">
-When the error type only appears in the message ("Insufficient funds for..."), clients start comparing strings, and any wording change or translation breaks them. Always provide a stable `type` and, if needed, extensions with structured data.
+When the error type only appears in the message ("Not enough stock for..."), clients start comparing strings, and any wording change or translation breaks them. Always provide a stable `type` and, if needed, extensions with structured data.
 </Pitfall>
 
 ## Practice questions

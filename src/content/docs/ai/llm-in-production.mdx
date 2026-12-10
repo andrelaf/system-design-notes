@@ -12,6 +12,10 @@ import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../
 Levar um LLM para produção é aplicar os fundamentos de sempre a uma dependência nova: **resiliência** (timeouts, retries, fallbacks), **controle de capacidade** (limites de taxa e de tokens), **custo** (cache, modelos adequados), **segurança** (guardrails, injeção de prompt, permissões) e **qualidade medida** (avaliações e observabilidade). A diferença é que "funcionar" não é binário: é preciso medir a qualidade das respostas continuamente.
 </TLDR>
 
+## O problema
+
+O assistente de suporte da loja saiu do piloto. Na Black Friday, o provedor do modelo devolve erros de limite de taxa por 20 minutos e o chat inteiro sai do ar. Na semana seguinte, alguém troca a versão do modelo para economizar, e as respostas com prazo de troca errado aumentam sem que ninguém perceba, porque não há métrica de qualidade. Os dois problemas têm solução conhecida; faltava tratá-las como requisitos.
+
 ## Arquitetura de referência
 
 ```mermaid
@@ -29,6 +33,8 @@ flowchart TB
     OUT --> APP
     GW --> OBS[("Traces, custos, avaliações")]
 ```
+
+O diagrama mostra o caminho de uma chamada. O **gateway de IA** é um proxy entre as aplicações e os provedores, como um API gateway dedicado a modelos. **Guardrails** são verificações automáticas antes e depois do modelo. Na entrada, barram dados pessoais ou tentativas de **injeção de prompt** (texto que tenta dar ordens ao modelo); na saída, validam o formato contra um esquema e filtram conteúdo proibido. Se o modelo principal falhar ou bater no limite, o gateway tenta o alternativo.
 
 ## Preocupações e técnicas
 
@@ -53,20 +59,20 @@ flowchart TB
     G -->|"não"| D
 ```
 
-- Comece pequeno: 20 a 50 casos representativos já detectam a maioria das regressões.
+- Comece pequeno: 20 a 50 casos representativos já pegam as regressões grosseiras. Aumente o conjunto com cada falha encontrada em produção.
 - Prefira critérios objetivos (campo correto, formato válido, citou a fonte) a notas subjetivas.
 - Quando usar um LLM como avaliador, calibre-o comparando com avaliações humanas.
-- Trate mudança de modelo como mudança de código: avalie, implante com canary e monitore.
+- Trate mudança de modelo como mudança de código: avalie, implante com canary (primeiro para uma pequena fração do tráfego) e monitore.
 
 ## Cache semântico
 
-Além do cache exato, é possível reaproveitar respostas para perguntas **parecidas**, comparando embeddings. Economiza muito em perguntas frequentes, mas pode devolver a resposta de uma pergunta sutilmente diferente. Use limiares conservadores e evite em respostas personalizadas ou sensíveis.
+Além do cache exato, é possível reaproveitar respostas para perguntas **parecidas**, comparando embeddings (vetores de números que representam o significado do texto; perguntas parecidas geram vetores próximos). Economiza muito em perguntas frequentes, mas pode devolver a resposta de uma pergunta sutilmente diferente. Use limiares conservadores e evite em respostas personalizadas ou sensíveis.
 
 <Tradeoffs
   pros={[
     'Gateway central dá controle de custo, limites e troca de provedores.',
     'Cache e roteamento por modelo reduzem muito custo e latência.',
-    'Avaliações tornam mudanças de prompt e modelo seguras.',
+    'Avaliações tornam mudanças de prompt e modelo bem mais seguras.',
   ]}
   cons={[
     'Mais componentes no caminho de cada chamada.',
@@ -96,8 +102,8 @@ Repetir chamadas longas em qualquer erro, inclusive validações de conteúdo, p
 <Flashcards
   cards={[
     { q: 'Para que serve um gateway de IA?', a: 'Centralizar autenticação, limites de taxa e tokens, roteamento e fallback entre modelos, cache, registro de custos e observabilidade.' },
-    { q: 'Como reduzir o custo de um sistema com LLM?', a: 'Cache de prompt para prefixos estáveis, cache de respostas, roteamento para o menor modelo que resolve, saídas curtas e APIs de lote para trabalho não interativo.' },
-    { q: 'O que registrar em cada chamada a um LLM?', a: 'Versão do prompt e do modelo, tokens de entrada e saída, latência, custo, chamadas de ferramentas e resultado das validações.' },
+    { q: 'Cache de prompt ou cache de respostas: qual a diferença?', a: 'O cache de prompt reaproveita o processamento de um prefixo repetido, mas o modelo ainda gera a resposta. O cache de respostas devolve uma resposta pronta para uma pergunta igual, sem chamar o modelo.' },
+    { q: 'O que acontece se você trocar o modelo em produção sem rodar o conjunto de avaliação?', a: 'A qualidade pode cair em casos específicos sem nenhum erro técnico, e a regressão só aparece nas reclamações. Avaliar antes e fazer deploy gradual pega a queda a tempo.' },
     { q: 'Qual o risco do cache semântico?', a: 'Devolver a resposta de uma pergunta parecida, mas diferente em um detalhe importante.' },
   ]}
 />
