@@ -151,5 +151,13 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Fadiga de alertas', def: 'Estado em que o excesso de alertas sem ação faz as pessoas ignorarem as notificações, inclusive as importantes.', see: 'operations/on-call-alerting' },
     { term: 'Runbook', def: 'Roteiro de resposta para uma situação conhecida: o que o alerta significa, como diagnosticar, como mitigar e quando escalar.', see: 'operations/runbooks' },
     { term: 'Toil', def: 'Trabalho operacional manual e repetitivo, sem melhoria duradoura, que cresce junto com o sistema.', see: 'operations/runbooks' },
+    { term: 'Laço de eventos', def: 'Ciclo em que poucas threads perguntam ao kernel quais conexões estão prontas e atendem cada uma com um handler curto.', see: 'infrastructure/io-models' },
+    { term: 'io_uring', def: 'Interface do Linux em que aplicação e kernel trocam pedidos e resultados de I/O por filas circulares compartilhadas.', see: 'infrastructure/io-models' },
+    { term: 'Namespace (Linux)', def: 'Recurso do kernel que dá a um grupo de processos uma visão própria de processos, rede, arquivos ou nome da máquina.', see: 'infrastructure/containers-internals' },
+    { term: 'cgroup', def: 'Grupo de controle do kernel que contabiliza e limita CPU, memória e processos de um grupo de processos.', see: 'infrastructure/containers-internals' },
+    { term: 'Loop de reconciliação', def: 'Ciclo contínuo que compara o estado desejado com o atual e age para aproximá-los.', see: 'infrastructure/reconciliation-loop' },
+    { term: 'Operator', def: 'Controller do Kubernetes que gerencia um tipo de recurso próprio, como um banco de dados, com conhecimento do domínio.', see: 'infrastructure/reconciliation-loop' },
+    { term: 'eBPF', def: 'Tecnologia do Linux para rodar programas pequenos e verificados dentro do kernel, presos a eventos como chamadas de sistema e pacotes.', see: 'infrastructure/ebpf' },
+    { term: 'XDP', def: 'Hook do eBPF que processa pacotes assim que o driver da placa de rede os recebe, antes da pilha de rede do kernel.', see: 'infrastructure/ebpf' },
   ]}
 />

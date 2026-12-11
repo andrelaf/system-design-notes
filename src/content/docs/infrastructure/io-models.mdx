@@ -1,0 +1,119 @@
+---
+title: Modelos de I/O
+description: "Como um servidor atende milhares de conexões: uma thread por conexão, laço de eventos com epoll e o modelo de conclusão do io_uring."
+level: advanced
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um servidor passa a maior parte do tempo **esperando**: pela rede, pelo disco, por outro serviço. O **modelo de I/O** decide o que acontece durante essa espera. Com **uma thread por conexão**, cada espera prende uma thread inteira. Com um **laço de eventos** sobre `epoll`, poucas threads atendem milhares de conexões, perguntando ao kernel quais estão **prontas**. Com o **io_uring**, a aplicação entrega lotes de operações ao kernel e recebe de volta as que **terminaram**, com menos chamadas de sistema.
+</TLDR>
+
+## O problema
+
+O serviço de notificações de um banco mantém uma conexão aberta com cada app conectado, para empurrar avisos de compra em tempo real. São 40 mil conexões por servidor, e cada uma recebe, em média, uma mensagem a cada 2 minutos. Quase todo o tempo, elas estão paradas.
+
+A primeira versão cria uma thread por conexão. Cada thread reserva espaço para a pilha (1 MB por padrão na JVM, 8 MB no glibc do Linux). Só a parte usada vira memória física, dezenas de KB por thread, mas em 40 mil threads isso soma alguns GB. Enquanto dormem, essas threads não gastam CPU, mas esbarram em limites do sistema, como o número máximo de threads. Quando um pico acorda milhares delas ao mesmo tempo, a latência sobe com as trocas de contexto (o custo de o kernel salvar o estado de uma thread e carregar o de outra). O servidor gasta seus recursos em esperar.
+
+## Como funciona
+
+Os três modelos diferem em quem espera e como o kernel avisa.
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Milhares de conexões, epoll_wait quais estão prontas?, Laço de eventos 1 thread por núcleo, Handler curto lê, processa, responde, Pool de threads trabalho bloqueante, lista de prontas, sem bloquear, tarefa pesada.
+    CON(["Milhares de<br/>conexões"]) --> EP["epoll_wait<br/>quais estão prontas?"]
+    EP -->|"lista de prontas"| LE["Laço de eventos<br/>1 thread por núcleo"]
+    LE -->|"sem bloquear"| HD["Handler curto<br/>lê, processa, responde"]
+    HD --> EP
+    LE -. "tarefa pesada" .-> PT["Pool de threads<br/>trabalho bloqueante"]
+```
+
+O diagrama mostra o modelo mais comum hoje, o laço de eventos: o kernel aponta quais conexões estão prontas, a thread do laço atende cada uma rápido e manda o trabalho pesado para um pool de threads.
+
+1. **Uma thread por conexão (bloqueante)**: a thread chama `read()` e dorme até chegar dado. O código é sequencial e fácil de ler, mas cada conexão parada custa uma thread.
+2. **Laço de eventos com `epoll`**: os sockets ficam em modo não bloqueante. A aplicação registra todos num `epoll` e chama `epoll_wait()`, que devolve só os que estão **prontos** para ler ou escrever. Uma thread por núcleo de CPU percorre essa lista, executa uma função de tratamento curta (*handler*) para cada um e volta a esperar.
+3. **io_uring (conclusão)**: aplicação e kernel compartilham duas filas circulares em memória. A aplicação coloca pedidos na **fila de submissão** ("leia deste socket para este buffer") e o kernel coloca os resultados na **fila de conclusão** quando a operação **termina**. Vários pedidos viajam numa única chamada de sistema, ou em nenhuma, no modo em que uma thread do kernel fica lendo a fila de submissão continuamente (SQPOLL).
+
+## Prontidão ou conclusão
+
+| Modelo | O kernel avisa | Chamadas de sistema por operação | Onde aparece |
+|---|---|---|---|
+| **Bloqueante** | Nada: a thread dorme até terminar | Uma, e a thread fica presa | Servidores clássicos, JDBC, scripts |
+| **Prontidão** (`epoll` no Linux, `kqueue` no BSD e macOS) | "Este socket pode ser lido agora" | Uma leitura por operação, mais um `epoll_wait` dividido entre todas as conexões prontas | nginx, Node.js, Netty, Redis |
+| **Conclusão** (io_uring no Linux, IOCP no Windows) | "A leitura terminou, os dados estão no buffer" | Uma para um lote inteiro, ou nenhuma | Bancos e proxies de alto desempenho, runtimes recentes |
+
+`epoll` funciona bem para rede, mas não para arquivos em disco: ele recusa registrar um arquivo comum, porque esse arquivo nunca fica "não pronto", e a leitura do disco bloqueia mesmo assim. Por isso runtimes como o do Node.js mandam o I/O de disco para um pool de threads. O io_uring trata rede e disco do mesmo jeito.
+
+## Escrever código sobre um laço de eventos
+
+Ninguém escreve `epoll_wait` à mão no dia a dia. Os runtimes escondem o laço atrás de uma API:
+
+- **Callbacks e promises** (Node.js): cada espera vira uma função a chamar depois.
+- **`async`/`await`** (Python asyncio, Rust tokio, C#): o código parece sequencial, mas cada `await` devolve a thread ao laço.
+- **Threads leves** (goroutines em Go, threads virtuais em Java 21+): o código é bloqueante na aparência; o runtime suspende a thread leve e usa um laço de eventos por baixo.
+
+As três opções resolvem o mesmo problema: manter muitas esperas abertas sem prender uma thread do sistema operacional em cada uma.
+
+<Pitfall title="Bloquear o laço de eventos">
+Um handler chama uma biblioteca síncrona de banco, ou calcula um hash de senha de 300 ms, dentro do laço. Enquanto isso, todas as outras milhares de conexões daquela thread esperam, e a latência de cauda (a das requisições mais lentas, como o p99) dispara para todo mundo. Mantenha os handlers curtos e mande trabalho pesado ou bloqueante para um pool de threads separado.
+</Pitfall>
+
+<Pitfall title="Trocar de modelo sem medir">
+O time reescreve um serviço que atende 200 requisições por segundo para usar io_uring, esperando ganhar desempenho. O gargalo era o banco, e nada muda, exceto a complexidade. Modelos assíncronos ajudam quando há muitas conexões ou muita espera simultânea; meça onde o tempo é gasto antes de trocar.
+</Pitfall>
+
+<Pitfall title="io_uring bloqueado em produção">
+O serviço depende do io_uring e, em produção, as chamadas falham: a plataforma desabilitou a interface por segurança. O io_uring expõe muito código do kernel e concentrou falhas exploráveis nos últimos anos, e várias empresas e perfis de sandbox o desligam. Confirme a política da plataforma e mantenha um caminho alternativo com `epoll`.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Laço de eventos atende dezenas de milhares de conexões ociosas com poucas threads e pouca memória.',
+    'io_uring reduz chamadas de sistema com lotes e trata rede e disco com a mesma interface.',
+    'Threads leves e async/await mantêm o código legível sem pagar uma thread do sistema por conexão.',
+  ]}
+  cons={[
+    'Um único handler lento trava todas as conexões da mesma thread do laço.',
+    'Código assíncrono é mais difícil de depurar: pilhas de chamada fragmentadas e erros que aparecem longe da causa.',
+    'io_uring é recente, específico do Linux e às vezes desabilitado por política de segurança.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Laço de eventos para muitas conexões longas e ociosas: WebSocket, push, proxies, gateways.',
+    'io_uring para servidores e bancos que fazem muito I/O de disco e rede e precisam de cada microssegundo.',
+    'Threads leves quando o time quer código sequencial e simples com alta concorrência.',
+  ]}
+  avoid={[
+    'Laço de eventos para trabalho pesado de CPU, como processar imagens: use threads ou processos.',
+    'Reescrever para io_uring um serviço cujo gargalo é outro sistema.',
+    'Thread por conexão com dezenas de milhares de conexões simultâneas.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um laço de eventos?', a: 'Um ciclo em que poucas threads perguntam ao kernel quais conexões estão prontas, executam um handler curto para cada uma e voltam a esperar, atendendo milhares de conexões sem uma thread para cada.' },
+    { q: 'Por que uma thread por conexão não escala para 40 mil conexões ociosas?', a: 'Porque cada thread ocupa memória de pilha e estruturas no kernel, e o sistema tem limites de threads; 40 mil threads gastam gigabytes só para esperar, e um pico que acorda muitas delas ao mesmo tempo dispara as trocas de contexto.' },
+    { q: 'epoll ou io_uring: qual é a diferença de modelo?', a: 'O epoll avisa que um socket está pronto e a aplicação ainda faz a leitura; o io_uring recebe o pedido de leitura e avisa quando ela terminou, com vários pedidos por chamada de sistema.' },
+    { q: 'O que acontece se um handler faz uma chamada bloqueante de 300 ms dentro do laço?', a: 'Todas as outras conexões atendidas por aquela thread ficam paradas por 300 ms, e a latência sobe para todos esses clientes ao mesmo tempo.' },
+  ]}
+/>
+
+<Related slugs={['foundations/concurrency', 'communication/real-time-push', 'performance/queueing-theory', 'reliability/backpressure']} />
+
+## Para aprofundar
+
+- Dan Kegel, [*The C10K problem*](http://www.kegel.com/c10k.html), o texto que popularizou o problema das 10 mil conexões.
+- Página de manual do Linux, [*epoll(7)*](https://man7.org/linux/man-pages/man7/epoll.7.html).
+- Página de manual do Linux, [*io_uring(7)*](https://man7.org/linux/man-pages/man7/io_uring.7.html).
+- Jens Axboe, [*Efficient IO with io_uring*](https://kernel.dk/io_uring.pdf), do autor da interface.
+- Google Security Blog, [*Learnings from kCTF VRP's 42 Linux kernel exploits submissions*](https://security.googleblog.com/2023/06/learnings-from-kctf-vrps-42-linux.html), sobre por que o Google limita o io_uring.

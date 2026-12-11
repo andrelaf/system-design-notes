@@ -26,6 +26,7 @@ const TRACKS = [
 	{ dir: 'performance', pt: 'Performance e capacidade', en: 'Performance & capacity' },
 	{ dir: 'delivery', pt: 'Entrega', en: 'Delivery' },
 	{ dir: 'operations', pt: 'Operações', en: 'Operations' },
+	{ dir: 'infrastructure', pt: 'Infraestrutura por dentro', en: 'Infrastructure internals' },
 	{ dir: 'architecture-practice', pt: 'Prática de arquitetura', en: 'Architecture practice' },
 	{ dir: 'domains-teams', pt: 'Domínios e times', en: 'Domains & teams' },
 	{ dir: 'craft', pt: 'Engenharia e cultura', en: 'Engineering craft' },

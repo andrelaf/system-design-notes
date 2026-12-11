@@ -1,0 +1,123 @@
+---
+title: eBPF
+description: Como o eBPF roda programas pequenos e verificados dentro do kernel Linux, e por que ele mudou a observabilidade, a rede e a segurança de infraestrutura.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O **eBPF** permite carregar programas pequenos **dentro do kernel Linux**, presos a pontos de gancho (*hooks*): a entrada de uma chamada de sistema, uma função do kernel, a chegada de um pacote. Antes de rodar, cada programa passa por um **verificador** que prova que ele termina e só acessa memória permitida; depois é compilado para código nativo. Os programas conversam com aplicações comuns por **mapas** compartilhados. Assim dá para observar, filtrar pacotes e aplicar regras de segurança em produção **sem mudar a aplicação, sem reiniciar e sem módulos de kernel**.
+</TLDR>
+
+## O problema
+
+O serviço de pagamentos tem picos de latência de 800 ms, umas três vezes por hora, só em produção. Os logs da aplicação mostram que o tempo some "entre" duas linhas. Para investigar, o time teria de adicionar instrumentação, fazer deploy e esperar o próximo pico, sem garantia de medir o lugar certo.
+
+As alternativas tradicionais são ruins. Um depurador pausa o processo. Ferramentas como `strace` deixam cada chamada de sistema várias vezes mais lenta. Um módulo de kernel escrito pelo time pode derrubar a máquina com um único ponteiro errado. O time precisa ver o que o kernel está fazendo com aquele processo (disco, rede, agendamento) agora, em produção, com custo baixo e risco quase zero.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Programa eBPF em C ou Rust, Bytecode eBPF, Verificador prova segurança, Compilador JIT, Hook no kernel syscall, função, pacote, Mapas, Ferramenta no espaço de usuário, compila, carrega, aprovado, código nativo, grava, lê.
+    SRC(["Programa eBPF<br/>em C ou Rust"]) -->|"compila"| BC["Bytecode eBPF"]
+    BC -->|"carrega"| VF["Verificador<br/>prova segurança"]
+    VF -->|"aprovado"| JIT["Compilador JIT"]
+    JIT -->|"código nativo"| HK["Hook no kernel<br/>syscall, função, pacote"]
+    HK -->|"grava"| MP[("Mapas")]
+    MP -->|"lê"| US(["Ferramenta no<br/>espaço de usuário"])
+```
+
+1. **Escrever**: o programa é curto, em C restrito ou Rust, e compilado para o bytecode eBPF (um conjunto de instruções próprio, parecido com o de uma CPU simples).
+2. **Carregar**: uma ferramenta com privilégio envia o bytecode ao kernel pela chamada `bpf()`.
+3. **Verificar**: o **verificador** percorre todos os caminhos possíveis do programa. Ele recusa o programa se algum laço puder não terminar, se houver acesso a memória fora dos limites ou se um ponteiro puder ser nulo sem checagem. Desde o kernel 5.2, o limite é de 1 milhão de instruções analisadas.
+4. **Compilar e prender**: o compilador JIT (*just-in-time*, que traduz no momento do carregamento) converte o bytecode para instruções nativas da CPU, e o programa é preso ao hook escolhido. Ele roda a cada vez que o evento acontece, no contexto do kernel.
+5. **Comunicar**: o programa grava contadores, histogramas ou eventos em **mapas** (estruturas chave-valor compartilhadas); a ferramenta no espaço de usuário (onde rodam as aplicações comuns) os lê e mostra.
+
+## Onde ele se prende
+
+| Hook | Dispara quando | Uso típico |
+|---|---|---|
+| **Tracepoints** | O kernel passa por um ponto de rastreio estável (ex.: entrada de uma chamada de sistema) | Observabilidade que sobrevive a atualizações do kernel |
+| **kprobes e uprobes** | Uma função do kernel ou de um programa comum é chamada | Investigar qualquer função, sem precisar de um ponto pronto |
+| **XDP** | O driver da placa de rede recebe o pacote, antes de o kernel montar suas estruturas de rede | Descartar ataques de negação de serviço e balancear carga na velocidade da placa |
+| **tc** (controle de tráfego) | Um pacote entra ou sai de uma interface | Políticas de rede entre containers |
+| **LSM** (módulos de segurança) | O kernel decide se permite uma ação, como abrir um arquivo | Bloquear comportamentos suspeitos em tempo real |
+
+## O que se constrói com ele
+
+- **Observabilidade**: perfis de CPU contínuos de todo o cluster, latência por chamada de sistema e métricas de rede por serviço, sem instrumentar o código. Projetos como bpftrace e a instrumentação eBPF do OpenTelemetry vivem disso.
+- **Rede**: o Cilium implementa a rede e o balanceamento de serviços do Kubernetes com eBPF, no lugar de milhares de regras de iptables. Balanceadores em XDP processam milhões de pacotes por segundo por servidor.
+- **Segurança**: o Falco observa chamadas de sistema e processos em tempo real e alerta quando um container abre um shell ou lê um arquivo sensível; o Tetragon faz o mesmo e também pode bloquear a ação no kernel.
+
+Para o problema do pagamento, um comando de bpftrace mede o tempo de cada `read()` feito pelo serviço, seja de arquivo ou de socket, e mostra o histograma, em produção, sem reiniciar nada:
+
+```text
+bpftrace -e 'kprobe:vfs_read /comm == "pagamentos"/ { @inicio[tid] = nsecs; }
+  kretprobe:vfs_read /@inicio[tid]/ {
+    @latencia_us = hist((nsecs - @inicio[tid]) / 1000); delete(@inicio[tid]); }'
+```
+
+(`comm` é o nome do executável; para um serviço na JVM, que aparece como `java`, filtre por `pid`.) Se o histograma mostrar leituras de 700 ms, o tempo some esperando I/O, e não executando o código. O passo seguinte separa disco de rede: a ferramenta `biolatency`, do próprio bpftrace, mede só o disco.
+
+<Pitfall title="Sonda num caminho quente">
+Uma ferramenta prende uma sonda (*probe*, o programa preso a um hook) a uma função chamada 2 milhões de vezes por segundo e grava um evento por chamada. Cada execução custa pouco, mas o total consome núcleos inteiros e a latência do serviço sobe. Agregue dentro do kernel (contadores, histogramas) em vez de mandar cada evento para o espaço de usuário, e meça o custo da sonda antes de deixá-la ligada.
+</Pitfall>
+
+<Pitfall title="Depender de detalhes do kernel">
+Um programa lê um campo interno de uma estrutura do kernel e funciona em homologação. Em produção, outra versão do kernel mudou a estrutura e o programa lê lixo ou é recusado. Use tracepoints estáveis quando possível e o mecanismo CO-RE (*compile once, run everywhere*), que ajusta os acessos à versão do kernel no carregamento, a partir das informações de tipo que o próprio kernel publica (BTF, *BPF Type Format*).
+</Pitfall>
+
+<Pitfall title="Agente eBPF com poder demais">
+Carregar programas eBPF exige privilégios altos, e um agente com eles pode ler a memória e o tráfego de todos os containers do nó. Um agente comprometido, ou uma ferramenta de terceiros mal escolhida, vira a maior brecha da máquina. Restrinja quem pode carregar programas, use agentes de projetos mantidos e auditados, e trate o agente como componente crítico de segurança.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Observa e muda o comportamento do kernel em produção, sem alterar aplicações, reiniciar ou instalar módulos.',
+    'O verificador impede que um programa trave ou corrompa o kernel, algo que um módulo de kernel não garante.',
+    'Processar pacotes e eventos dentro do kernel evita cópias e trocas de contexto, com custo muito baixo.',
+  ]}
+  cons={[
+    'Específico do Linux e sensível à versão do kernel: recursos novos exigem kernels recentes.',
+    'Escrever programas é difícil: o verificador recusa código válido que ele não consegue provar seguro.',
+    'Exige privilégios altos, e um agente comprometido vê tudo o que acontece no nó.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Investigar problemas de desempenho em produção que a instrumentação da aplicação não alcança.',
+    'Rede de containers e balanceamento em escala, com políticas aplicadas no kernel.',
+    'Detecção de comportamento suspeito em tempo real em nós com muitos containers.',
+  ]}
+  avoid={[
+    'Escrever programas eBPF próprios quando uma ferramenta pronta, como bpftrace ou Cilium, já resolve.',
+    'Métricas de negócio, como pedidos por minuto: isso é instrumentação da aplicação.',
+    'Ambientes sem controle do kernel ou sem privilégios, como algumas plataformas gerenciadas.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é o verificador do eBPF?', a: 'A parte do kernel que analisa todos os caminhos de um programa antes de carregá-lo e o recusa se ele puder não terminar ou acessar memória indevida.' },
+    { q: 'Por que usar eBPF em vez de um módulo de kernel?', a: 'Porque o programa eBPF é verificado antes de rodar, o que torna muito difícil derrubar o kernel, e pode ser carregado e removido em produção sem reiniciar.' },
+    { q: 'XDP ou iptables para descartar um ataque de pacotes?', a: 'XDP, porque roda assim que o driver da placa de rede recebe o pacote, antes de o kernel montar suas estruturas de rede, descartando milhões de pacotes por segundo a um custo muito menor.' },
+    { q: 'O que acontece se uma sonda eBPF envia um evento por chamada de uma função muito frequente?', a: 'O custo somado das execuções e das cópias para o espaço de usuário pode consumir núcleos inteiros e aumentar a latência do serviço observado.' },
+  ]}
+/>
+
+<Related slugs={['infrastructure/containers-internals', 'reliability/observability', 'open-specs/opentelemetry', 'architecture/service-mesh']} />
+
+## Para aprofundar
+
+- [ebpf.io](https://ebpf.io/what-is-ebpf/), *What is eBPF?*, a introdução mantida pela comunidade do eBPF.
+- Documentação do kernel Linux, [*BPF Documentation*](https://docs.kernel.org/bpf/index.html).
+- [bpftrace](https://github.com/bpftrace/bpftrace), linguagem de rastreamento de alto nível para eBPF.
+- [Cilium](https://docs.cilium.io/en/stable/overview/intro/), rede, observabilidade e segurança para Kubernetes com eBPF.

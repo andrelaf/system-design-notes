@@ -1,0 +1,133 @@
+---
+title: Containers under the hood
+description: "What a Linux container really is: an ordinary process with namespaces, cgroups, a layered file system and limits on what it can ask the kernel."
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A container is not a small machine: it is an **ordinary Linux process** with four mechanisms around it. **Namespaces** limit what it sees (processes, network, files, host name). **cgroups** limit how much it uses (CPU, memory, number of processes). A **layered file system** gives it its own root, built from the image. And **seccomp and capabilities** limit what it can ask the kernel to do. Every container on a node **shares the same kernel**, which explains both how light containers are and where their isolation stops.
+</TLDR>
+
+## The problem
+
+A bank's statements service runs in a container with a 2 GB memory limit. Once a day, at the closing peak, it vanishes without a single error line in the log, and the orchestrator only shows "exit code 137". In another service, p99 latency jumps from 40 ms to 400 ms, even though the dashboard shows the container's CPU at 60%.
+
+Both problems look mysterious if you think of a container as a VM. They become obvious once you know what the kernel is doing: the first process was killed for going over its cgroup memory limit; the second was **throttled**, kept from running until the end of the CPU period, because it spent its quota early.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Container process, Namespaces what it sees, cgroups how much it uses, Image layers its disk, seccomp and capabilities what it can ask, Node's shared kernel.
+    PR(["Container<br/>process"]) --> NS["Namespaces<br/>what it sees"]
+    PR --> CG["cgroups<br/>how much it uses"]
+    PR --> FS["Image layers<br/>its disk"]
+    PR --> SC["seccomp and capabilities<br/>what it can ask"]
+    NS --> KN[("Node's shared<br/>kernel")]
+    CG --> KN
+    FS --> KN
+    SC --> KN
+```
+
+The container runtime (such as `runc`, which implements the open specification of the OCI, the Open Container Initiative) does, in short, four things before starting the application's process:
+
+1. **Creates namespaces**: the process gets its own view of the system.
+2. **Puts the process in a cgroup** with CPU, memory and process limits.
+3. **Mounts the root file system** from the image layers, plus a writable layer.
+4. **Applies security restrictions**: drops *capabilities*, root's powers split into slices (such as `CAP_NET_ADMIN`, which allows changing the network, and `CAP_SYS_ADMIN`, which allows almost anything), and installs a **seccomp** filter, a list of the system calls the process may make; the rest fail.
+
+From the kernel's point of view, the result is a process like any other. `ps` on the node shows the container's application next to the system's own processes.
+
+## Namespaces: what the process sees
+
+| Namespace | Isolates | Effect inside the container |
+|---|---|---|
+| **PID** | Process numbers | The application is PID 1 and can't see outside processes |
+| **Network** | Interfaces, routes, ports | Has its own IP and port 8080, with no clash with other containers |
+| **Mount** | Mount points | Sees only the root mounted for it |
+| **UTS** | Host name | `hostname` returns the container's name |
+| **IPC** | System V shared memory and queues | Can't talk to other processes through those channels |
+| **User** | User IDs | "root" inside can be an unprivileged user outside |
+
+There are also cgroup and time namespaces. A Kubernetes pod is a group of containers that **share** the network namespace: that's why they reach each other on `localhost`.
+
+## cgroups: how much the process uses
+
+cgroups (control groups; the current version, cgroup v2, is the default on recent distributions) account for and limit resources per group of processes:
+
+- **Memory** (`memory.max`): past the limit, the kernel tries to reclaim cache; if it can't, the OOM killer (the mechanism that kills processes when memory runs out) ends the process with `SIGKILL`. Exit code 137 is 128 + 9, the signal number.
+- **CPU** (`cpu.max`): "50000 100000" means 50 ms of CPU every 100 ms period, or half a CPU. The quota counts CPU time summed across all threads: with 5 threads running in parallel, the process burns the 50 ms in 10 ms of wall-clock time and stalls for the remaining 90 ms, even if the machine is otherwise idle.
+- **Processes** (`pids.max`): caps how many processes and threads the group can create, which contains a process that keeps multiplying.
+
+Throttling explains the p99 in the problem: average CPU looks comfortable, but in short bursts the service exhausts its quota and waits for the next period.
+
+## Image layers
+
+An image is a stack of read-only layers, each holding the changes from one build step (the base system, the libraries, the binary). A union file system, such as OverlayFS, stacks the layers and adds a writable layer on top, owned by that container.
+
+- **Layers are shared**: 30 containers from the same image store the layers once on disk.
+- **Writing copies** (*copy-on-write*): changing a file from a lower layer copies the whole file up to the writable layer.
+- **The writable layer dies with the container**: data that must survive goes into a volume.
+
+<Pitfall title="A CPU limit that throttles">
+The service has a 1 CPU limit and 60% average usage, but it handles requests in bursts with many threads. In 30 ms it burns the period's 100 ms of quota and stalls for the rest, and p99 goes up tenfold. Watch the cgroup's throttled-periods metric, not just average CPU; tune the limit or the thread count, or drop the CPU limit and keep only the request, which guarantees a proportional share of CPU without a ceiling.
+</Pitfall>
+
+<Pitfall title="An application blind to its limit">
+A JVM older than Java 10 (or 8u191), for example, reads the node's memory and CPUs (64 GB, 32 cores), not the cgroup's (2 GB, 1 CPU). It sizes heap and pools for the whole machine and gets killed by the OOM killer. Use versions that read cgroup limits and set heap and threads explicitly from them.
+</Pitfall>
+
+<Pitfall title="Treating a container as a strong security boundary">
+The team runs customers' code in containers side by side, as root and with every capability. Because the kernel is shared, a kernel bug or a loose setting lets code escape to the node and reach the other containers. Run as an unprivileged user, drop capabilities, enable the `RuntimeDefault` seccomp profile (Kubernetes doesn't turn it on by default) and, for untrusted code, use stronger isolation such as microVMs or kernel sandboxes.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Starts in milliseconds and uses little memory, because it is just a process with restrictions.',
+    'Shared layers make images fast to ship and cheap to store.',
+    'cgroup limits give predictable resource isolation between services on the same node.',
+  ]}
+  cons={[
+    'The shared kernel is a weaker security boundary than a VM\'s.',
+    'CPU and memory limits cause failures that puzzle anyone who doesn\'t know cgroups: throttling and OOM kills.',
+    'Writes to the writable layer are slow and lost with the container.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Packaging services with their dependencies and running many of them on the same node.',
+    'Identical environments from laptop to production, with the same image.',
+    'As the base for orchestrators like Kubernetes, which schedule and restart containers.',
+  ]}
+  avoid={[
+    'Isolating untrusted code from different customers with plain containers alone.',
+    'Keeping important data in the writable layer, without a volume.',
+    'Workloads that need a different kernel or their own kernel modules: use a VM.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a Linux namespace?', a: 'A kernel feature that gives a group of processes its own view of part of the system, such as the process list, the network or the mount points.' },
+    { q: 'Why can a container averaging 60% CPU have a high p99?', a: 'Because the cgroup limits CPU per period: in bursts, the process spends its quota early and is throttled until the next period, even though the average looks fine.' },
+    { q: 'Container or VM to isolate untrusted code?', a: 'A VM or microVM, because containers share the node\'s kernel and a kernel bug lets code escape; a VM has its own kernel.' },
+    { q: 'What does a container that exits with code 137 mean?', a: 'It received SIGKILL (128 + 9). Most often it was the OOM killer, for going over the cgroup memory limit; confirm it with the OOMKilled reason in the pod status.' },
+  ]}
+/>
+
+<Related slugs={['foundations/concurrency', 'reliability/bulkhead', 'security/zero-trust', 'delivery/ci-cd']} />
+
+## Further reading
+
+- Linux manual page, [*namespaces(7)*](https://man7.org/linux/man-pages/man7/namespaces.7.html).
+- Linux manual page, [*cgroups(7)*](https://man7.org/linux/man-pages/man7/cgroups.7.html).
+- Linux kernel documentation, [*Control Group v2*](https://docs.kernel.org/admin-guide/cgroup-v2.html).
+- Open Container Initiative, [*Runtime Specification*](https://github.com/opencontainers/runtime-spec).

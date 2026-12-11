@@ -1,0 +1,119 @@
+---
+title: I/O models
+description: "How a server handles thousands of connections: one thread per connection, an event loop on epoll and the completion model of io_uring."
+level: advanced
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A server spends most of its time **waiting**: on the network, the disk, another service. The **I/O model** decides what happens during that wait. With **one thread per connection**, every wait holds a whole thread. With an **event loop** on `epoll`, a few threads serve thousands of connections by asking the kernel which ones are **ready**. With **io_uring**, the application hands batches of operations to the kernel and gets back the ones that have **completed**, with fewer system calls.
+</TLDR>
+
+## The problem
+
+A bank's notification service keeps a connection open to every connected app, to push purchase alerts in real time. There are 40,000 connections per server, and each gets one message every 2 minutes on average. Almost all the time, they sit idle.
+
+The first version creates one thread per connection. Each thread reserves room for its stack (1 MB by default on the JVM, 8 MB with glibc on Linux). Only the part it touches becomes physical memory, tens of KB per thread, but across 40,000 threads that adds up to a few GB. While asleep, these threads cost no CPU, but they run into system limits such as the maximum thread count. When a burst wakes thousands of them at once, latency climbs with context switches (the cost of the kernel saving one thread's state and loading another's). The server spends its resources on waiting.
+
+## How it works
+
+The three models differ in who waits and how the kernel reports back.
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Thousands of connections, epoll_wait which are ready?, Event loop 1 thread per core, Short handler read, process, reply, Thread pool blocking work, ready list, without blocking, heavy task.
+    CON(["Thousands of<br/>connections"]) --> EP["epoll_wait<br/>which are ready?"]
+    EP -->|"ready list"| LE["Event loop<br/>1 thread per core"]
+    LE -->|"without blocking"| HD["Short handler<br/>read, process, reply"]
+    HD --> EP
+    LE -. "heavy task" .-> PT["Thread pool<br/>blocking work"]
+```
+
+The diagram shows today's most common model, the event loop: the kernel points out which connections are ready, the loop thread serves each one quickly and hands heavy work to a thread pool.
+
+1. **One thread per connection (blocking)**: the thread calls `read()` and sleeps until data arrives. The code is sequential and easy to read, but every idle connection costs a thread.
+2. **Event loop with `epoll`**: sockets are set to non-blocking mode. The application registers all of them with `epoll` and calls `epoll_wait()`, which returns only those **ready** to read or write. One thread per CPU core walks that list, runs a short handler for each and goes back to waiting.
+3. **io_uring (completion)**: the application and the kernel share two ring buffers in memory. The application puts requests on the **submission queue** ("read from this socket into this buffer") and the kernel puts results on the **completion queue** when the operation **finishes**. Many requests travel in a single system call, or in none, in the mode where a kernel thread keeps reading the submission queue (SQPOLL).
+
+## Readiness or completion
+
+| Model | The kernel says | System calls per operation | Where you see it |
+|---|---|---|---|
+| **Blocking** | Nothing: the thread sleeps until done | One, with the thread stuck | Classic servers, JDBC, scripts |
+| **Readiness** (`epoll` on Linux, `kqueue` on BSD and macOS) | "This socket can be read now" | One read per operation, plus one `epoll_wait` shared by all ready connections | nginx, Node.js, Netty, Redis |
+| **Completion** (io_uring on Linux, IOCP on Windows) | "The read is done, the data is in the buffer" | One for a whole batch, or none | High-performance databases and proxies, recent runtimes |
+
+`epoll` works well for networking but not for files on disk: it refuses to register a regular file, because such a file is never "not ready", and the disk read blocks anyway. That's why runtimes like Node.js send disk I/O to a thread pool. io_uring handles network and disk the same way.
+
+## Writing code on top of an event loop
+
+Nobody writes `epoll_wait` by hand day to day. Runtimes hide the loop behind an API:
+
+- **Callbacks and promises** (Node.js): each wait becomes a function to call later.
+- **`async`/`await`** (Python asyncio, Rust tokio, C#): the code looks sequential, but each `await` hands the thread back to the loop.
+- **Lightweight threads** (goroutines in Go, virtual threads in Java 21+): the code looks blocking; the runtime parks the lightweight thread and uses an event loop underneath.
+
+All three solve the same problem: keeping many waits open without tying up an operating system thread for each one.
+
+<Pitfall title="Blocking the event loop">
+A handler calls a synchronous database library, or computes a 300 ms password hash, inside the loop. Meanwhile, every other connection on that thread waits, and tail latency (that of the slowest requests, such as p99) shoots up for everyone. Keep handlers short and send heavy or blocking work to a separate thread pool.
+</Pitfall>
+
+<Pitfall title="Switching models without measuring">
+The team rewrites a service handling 200 requests per second to use io_uring, expecting a speedup. The bottleneck was the database, and nothing changes except the complexity. Async models help when there are many connections or many concurrent waits; measure where the time goes before switching.
+</Pitfall>
+
+<Pitfall title="io_uring blocked in production">
+The service depends on io_uring and, in production, the calls fail: the platform has disabled the interface for security reasons. io_uring exposes a lot of kernel code and has been the source of many exploitable bugs in recent years, so several companies and sandbox profiles turn it off. Check the platform's policy and keep a fallback path on `epoll`.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'An event loop serves tens of thousands of idle connections with few threads and little memory.',
+    'io_uring cuts system calls through batching and handles network and disk with one interface.',
+    'Lightweight threads and async/await keep code readable without paying an OS thread per connection.',
+  ]}
+  cons={[
+    'A single slow handler stalls every connection on the same loop thread.',
+    'Async code is harder to debug: fragmented call stacks and errors that surface far from the cause.',
+    'io_uring is recent, Linux-only and sometimes disabled by security policy.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'An event loop for many long-lived, idle connections: WebSocket, push, proxies, gateways.',
+    'io_uring for servers and databases that do a lot of disk and network I/O and need every microsecond.',
+    'Lightweight threads when the team wants simple sequential code with high concurrency.',
+  ]}
+  avoid={[
+    'An event loop for heavy CPU work, such as image processing: use threads or processes.',
+    'Rewriting for io_uring a service whose bottleneck is another system.',
+    'Thread per connection with tens of thousands of concurrent connections.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is an event loop?', a: 'A cycle in which a few threads ask the kernel which connections are ready, run a short handler for each and go back to waiting, serving thousands of connections without a thread for each.' },
+    { q: 'Why doesn\'t one thread per connection scale to 40,000 idle connections?', a: 'Because each thread takes stack memory and kernel structures, and the system caps thread counts; 40,000 threads burn gigabytes just to wait, and a burst that wakes many of them at once triggers a storm of context switches.' },
+    { q: 'epoll or io_uring: what is the difference in model?', a: 'epoll reports that a socket is ready and the application still does the read; io_uring takes the read request and reports when it has finished, with many requests per system call.' },
+    { q: 'What happens if a handler makes a 300 ms blocking call inside the loop?', a: 'Every other connection served by that thread stalls for 300 ms, and latency rises for all those clients at once.' },
+  ]}
+/>
+
+<Related slugs={['foundations/concurrency', 'communication/real-time-push', 'performance/queueing-theory', 'reliability/backpressure']} />
+
+## Further reading
+
+- Dan Kegel, [*The C10K problem*](http://www.kegel.com/c10k.html), the text that popularized the 10,000-connection problem.
+- Linux manual page, [*epoll(7)*](https://man7.org/linux/man-pages/man7/epoll.7.html).
+- Linux manual page, [*io_uring(7)*](https://man7.org/linux/man-pages/man7/io_uring.7.html).
+- Jens Axboe, [*Efficient IO with io_uring*](https://kernel.dk/io_uring.pdf), by the interface's author.
+- Google Security Blog, [*Learnings from kCTF VRP's 42 Linux kernel exploits submissions*](https://security.googleblog.com/2023/06/learnings-from-kctf-vrps-42-linux.html), on why Google restricts io_uring.

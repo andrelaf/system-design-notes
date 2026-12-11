@@ -1,0 +1,133 @@
+---
+title: Containers por dentro
+description: "O que é um container no Linux, de fato: um processo comum com namespaces, cgroups, sistema de arquivos em camadas e restrições de chamadas ao kernel."
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um container não é uma máquina pequena: é um **processo comum** do Linux com quatro mecanismos em volta. **Namespaces** limitam o que ele vê (processos, rede, arquivos, nome da máquina). **cgroups** limitam quanto ele usa (CPU, memória, número de processos). Um **sistema de arquivos em camadas** dá a ele uma raiz própria montada a partir da imagem. E **seccomp e capabilities** limitam o que ele pode pedir ao kernel. Todos os containers do nó **compartilham o mesmo kernel**, o que explica tanto a leveza quanto os limites de isolamento.
+</TLDR>
+
+## O problema
+
+O serviço de extratos de um banco roda num container com limite de 2 GB de memória. Uma vez por dia, no pico de fechamento, ele some sem nenhuma linha de erro no log, e o orquestrador mostra só "código de saída 137". Em outro serviço, a latência p99 salta de 40 ms para 400 ms, embora o painel mostre a CPU do container em 60%.
+
+Os dois problemas parecem misteriosos para quem pensa no container como uma VM. Eles ficam óbvios quando se sabe o que o kernel está fazendo: o primeiro processo foi morto por estourar o limite de memória do cgroup; o segundo foi **estrangulado** (*throttled*), impedido de rodar até o fim do período de CPU, porque gastou sua cota cedo.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Processo do container, Namespaces o que ele vê, cgroups quanto ele usa, Camadas da imagem o disco dele, seccomp e capabilities o que ele pode pedir, Kernel compartilhado do nó.
+    PR(["Processo do<br/>container"]) --> NS["Namespaces<br/>o que ele vê"]
+    PR --> CG["cgroups<br/>quanto ele usa"]
+    PR --> FS["Camadas da imagem<br/>o disco dele"]
+    PR --> SC["seccomp e capabilities<br/>o que ele pode pedir"]
+    NS --> KN[("Kernel compartilhado<br/>do nó")]
+    CG --> KN
+    FS --> KN
+    SC --> KN
+```
+
+O runtime de container (como o `runc`, que implementa a especificação aberta da OCI, a Open Container Initiative) faz, em resumo, quatro coisas antes de iniciar o processo da aplicação:
+
+1. **Cria namespaces**: o processo ganha sua própria visão do sistema.
+2. **Coloca o processo num cgroup** com limites de CPU, memória e processos.
+3. **Monta a raiz de arquivos** a partir das camadas da imagem, mais uma camada gravável.
+4. **Aplica restrições de segurança**: remove *capabilities*, os poderes do root divididos em fatias (como `CAP_NET_ADMIN`, que permite mudar a rede, e `CAP_SYS_ADMIN`, que permite quase tudo), e instala um filtro **seccomp**, uma lista das chamadas de sistema que o processo pode fazer; as outras falham.
+
+Do ponto de vista do kernel, o resultado é um processo como qualquer outro. `ps` no nó mostra a aplicação do container ao lado dos processos do sistema.
+
+## Namespaces: o que o processo vê
+
+| Namespace | Isola | Efeito dentro do container |
+|---|---|---|
+| **PID** | Números de processo | A aplicação é o PID 1 e não vê processos de fora |
+| **Network** | Interfaces, rotas, portas | Tem IP e porta 8080 próprios, sem conflito com outros containers |
+| **Mount** | Pontos de montagem | Vê só a raiz montada para ele |
+| **UTS** | Nome da máquina | `hostname` devolve o nome do container |
+| **IPC** | Memória compartilhada e filas do System V | Não fala com outros processos por esses canais |
+| **User** | IDs de usuário | "root" dentro pode ser um usuário sem privilégio fora |
+
+Há também namespaces de cgroup e de tempo. Um pod do Kubernetes é um grupo de containers que **compartilham** o namespace de rede: por isso eles se falam por `localhost`.
+
+## cgroups: quanto o processo usa
+
+Os cgroups (grupos de controle; a versão atual, cgroup v2, é o padrão nas distribuições recentes) contabilizam e limitam recursos por grupo de processos:
+
+- **Memória** (`memory.max`): passou do limite, o kernel tenta liberar cache; se não der, o OOM killer (o mecanismo que mata processos quando falta memória) encerra o processo com `SIGKILL`. O código 137 é 128 + 9, o número do sinal.
+- **CPU** (`cpu.max`): "50000 100000" significa 50 ms de CPU a cada período de 100 ms, ou meia CPU. A cota conta o tempo de CPU somado de todas as threads: com 5 threads rodando em paralelo, o processo gasta os 50 ms em 10 ms de relógio e fica parado os 90 ms restantes, mesmo com a máquina ociosa.
+- **Processos** (`pids.max`): limita quantos processos e threads o grupo cria, o que contém um processo que se multiplica sem parar.
+
+O estrangulamento explica o p99 do problema: a média de CPU parece folgada, mas em rajadas curtas o serviço esgota a cota e espera o próximo período.
+
+## Camadas da imagem
+
+Uma imagem é uma pilha de camadas somente leitura, cada uma com as mudanças de uma etapa do build (o sistema base, as bibliotecas, o binário). Um sistema de arquivos de união, como o OverlayFS, sobrepõe as camadas e adiciona por cima uma camada gravável, própria daquele container.
+
+- **Camadas são compartilhadas**: 30 containers da mesma imagem guardam as camadas uma vez só no disco.
+- **Escrever copia** (*copy-on-write*): alterar um arquivo de uma camada inferior copia o arquivo inteiro para a camada gravável.
+- **A camada gravável morre com o container**: dados que precisam sobreviver vão para um volume.
+
+<Pitfall title="Limite de CPU que estrangula">
+O serviço tem limite de 1 CPU e média de 60% de uso, mas atende requisições em rajadas com várias threads. Em 30 ms ele gasta os 100 ms de cota do período e fica parado o resto, e o p99 multiplica por dez. Acompanhe a métrica de períodos estrangulados do cgroup, não só a média de CPU; ajuste o limite, o número de threads, ou dispense o limite de CPU e use só a reserva (*request*), que garante uma fatia proporcional da CPU sem impor teto.
+</Pitfall>
+
+<Pitfall title="Aplicação que não enxerga o limite">
+Uma JVM anterior ao Java 10 (ou ao 8u191), por exemplo, lê a memória e as CPUs do nó (64 GB, 32 núcleos), não as do cgroup (2 GB, 1 CPU). Ela dimensiona heap e pools para a máquina inteira e é morta pelo OOM killer. Use versões que leem os limites do cgroup e configure heap e threads explicitamente a partir deles.
+</Pitfall>
+
+<Pitfall title="Container tratado como fronteira de segurança forte">
+O time roda código de clientes em containers lado a lado, como root e com todas as capabilities. Como o kernel é compartilhado, uma falha no kernel ou uma configuração frouxa permite escapar para o nó e alcançar os outros containers. Rode como usuário sem privilégio, remova capabilities, ative o perfil seccomp `RuntimeDefault` (no Kubernetes ele não vem ligado por padrão) e, para código não confiável, use isolamento mais forte, como microVMs ou sandboxes de kernel.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Inicia em milissegundos e ocupa pouca memória, porque é só um processo com restrições.',
+    'Camadas compartilhadas tornam imagens rápidas de distribuir e baratas de guardar.',
+    'Limites de cgroup dão isolamento de recursos previsível entre serviços no mesmo nó.',
+  ]}
+  cons={[
+    'O kernel compartilhado é uma fronteira de segurança mais fraca do que a de uma VM.',
+    'Limites de CPU e memória geram falhas que confundem quem não conhece os cgroups: estrangulamento e mortes pelo OOM killer.',
+    'Escritas na camada gravável são lentas e se perdem com o container.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Empacotar serviços com suas dependências e rodar muitos deles no mesmo nó.',
+    'Ambientes iguais do notebook à produção, com a mesma imagem.',
+    'Base para orquestradores como o Kubernetes, que agendam e reiniciam containers.',
+  ]}
+  avoid={[
+    'Isolar código não confiável de clientes diferentes só com containers comuns.',
+    'Guardar dados importantes na camada gravável, sem volume.',
+    'Cargas que precisam de outro kernel ou de módulos de kernel próprios: use uma VM.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um namespace do Linux?', a: 'Um recurso do kernel que dá a um grupo de processos uma visão própria de algo do sistema, como a lista de processos, a rede ou os pontos de montagem.' },
+    { q: 'Por que um container com CPU média de 60% pode ter p99 alto?', a: 'Porque o cgroup limita a CPU por período: em rajadas, o processo gasta a cota cedo e fica estrangulado até o próximo período, mesmo com a média folgada.' },
+    { q: 'Container ou VM para isolar código não confiável?', a: 'VM ou microVM, porque containers compartilham o kernel do nó, e uma falha nele permite escapar; a VM tem kernel próprio.' },
+    { q: 'O que significa um container encerrado com código 137?', a: 'Ele recebeu SIGKILL (128 + 9). Na maioria das vezes foi o OOM killer, por estourar o limite de memória do cgroup; confirme pelo motivo OOMKilled no status do pod.' },
+  ]}
+/>
+
+<Related slugs={['foundations/concurrency', 'reliability/bulkhead', 'security/zero-trust', 'delivery/ci-cd']} />
+
+## Para aprofundar
+
+- Página de manual do Linux, [*namespaces(7)*](https://man7.org/linux/man-pages/man7/namespaces.7.html).
+- Página de manual do Linux, [*cgroups(7)*](https://man7.org/linux/man-pages/man7/cgroups.7.html).
+- Documentação do kernel Linux, [*Control Group v2*](https://docs.kernel.org/admin-guide/cgroup-v2.html).
+- Open Container Initiative, [*Runtime Specification*](https://github.com/opencontainers/runtime-spec).

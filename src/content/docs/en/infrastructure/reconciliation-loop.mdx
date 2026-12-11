@@ -1,0 +1,122 @@
+---
+title: Reconciliation loop
+description: How Kubernetes keeps the system in its declared state, with controllers that compare desired and current state, and why the pattern is useful beyond it.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In Kubernetes, you don't say "create 3 pods": you declare that you **want** 3 replicas. **Controllers** run a continuous **reconciliation loop**: they read the **desired state**, observe the **current state** and act to bring one closer to the other. Because they look at state rather than a sequence of commands, they recover on their own from failures, lost events and restarts. An **operator** is the same pattern applied to a resource of your own, such as a database.
+</TLDR>
+
+## The problem
+
+A team automates the shop's deployment with a script: "create 3 instances of the cart service, register them with the load balancer, set up the alarm". It works on launch day. A week later a machine dies overnight and the service is down to 2 instances. The script doesn't know: it ran once and exited.
+
+Someone starts a fourth instance by hand for Saturday's peak and forgets to remove it. Another deploy fails halfway, after creating the load balancer and before the alarm. Within a month, nobody can say what the real state of production is, or what it should be.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Person or pipeline, API server, etcd desired and current state, Controller, Desired = current?, Act through the API, Kubelet on the nodes, applies the spec, watches, no, yes, nothing to do, pod scheduled on the node, reports status.
+    US(["Person or pipeline"]) -->|"applies the spec"| API["API server"]
+    API --> ET[("etcd<br/>desired and current state")]
+    API -->|"watches"| CT["Controller"]
+    CT --> DEC{"Desired = current?"}
+    DEC -->|"no"| AG["Act through the API"]
+    DEC -. "yes, nothing to do" .-> CT
+    AG --> API
+    API -->|"pod scheduled<br/>on the node"| KB["Kubelet on the nodes"]
+    KB -. "reports status" .-> API
+```
+
+1. **Declare**: the manifest (the YAML file describing the resource) says what you want in its `spec` field: "3 replicas of image `cart:1.8`". The API server, the only door for reading and changing state, stores it in etcd (the cluster's key-value store).
+2. **Observe**: each controller subscribes to changes on the resource types it owns and receives notifications (a *watch*), and also re-reads everything periodically.
+3. **Compare**: the ReplicaSet controller counts the active pods carrying its selector's label (say, `app=cart`): there are 2, the desired number is 3.
+4. **Act**: it creates a new pod **through the API**. Another component, the scheduler, picks a node; the kubelet (the agent on each node) starts the container.
+5. **Report**: the kubelet updates the pod's `status`. The controller sees 3 of 3 and does nothing until the next change.
+
+Each controller handles one small thing. A Deployment creates ReplicaSets; ReplicaSets create pods; the scheduler binds pods to nodes. The whole system is a chain of small loops, each watching the result of the one before.
+
+## Level, not edge
+
+An **edge-triggered** system reacts to events: "a pod died, create another". If the event is lost (the controller was restarting), the reaction never happens. A **level-triggered** system reacts to state: "there are 2, there should be 3". It doesn't matter how many events were lost or in what order they arrived; on the next read, the gap shows up and gets fixed. It is the same distinction `epoll` makes between level-triggered and edge-triggered notification (see [I/O models](../io-models/)).
+
+That's why a good reconcile is:
+
+- **Idempotent**: running it twice in a row has the same effect as running it once. It doesn't create a pod "because it got an event", but because one is missing.
+- **Based on observed state**, not local memory: a controller that restarts picks up from where the world is, not from where it was.
+- **Safe under concurrency**: every object has a version (`resourceVersion`). An update made against an old version is rejected with a conflict, and the controller re-reads and tries again.
+
+## Operators: the pattern for your domain
+
+Kubernetes lets you create your own resource types (*CustomResourceDefinitions*). An **operator** pairs one of those types with a controller that understands the domain. A PostgreSQL operator, for example, accepts a `PostgresCluster` resource saying "3 instances, daily backup, version 16" and reconciles: it creates the replicas, sets up replication, schedules backups and promotes a replica if the primary goes down.
+
+## The pattern beyond Kubernetes
+
+Reconciliation works for any system that has to keep two sides in line:
+
+- **Infrastructure as code**: tools compare the declared configuration with the cloud and apply the difference.
+- **GitOps**: an agent compares what is in the repository with what runs in the cluster and corrects drift.
+- **Business integrations**: a job compares the active subscribers in the database with those registered at the payment provider and fixes anyone missing, instead of trusting that every webhook arrived.
+
+<Pitfall title="Two controllers fighting">
+GitOps says 3 replicas, the autoscaler (the HPA, which adjusts the replica count to the load) says 8. One scales up, the other scales down, and the pod count swings every minute. This happens when two loops own the same field. Every field needs a single owner: with an autoscaler, take the replica count out of the versioned manifest.
+</Pitfall>
+
+<Pitfall title="A manual change that disappears">
+Someone fixes a problem with `kubectl edit` at 2:00 am, and at 2:05 the fix is gone: the GitOps agent, with self-healing on, put the object back to what is in the repository (the same happens if the edit was on a child object, such as a ReplicaSet, which its owning controller restores). Change the declaration, not the state: fix the manifest or the resource the controller reads.
+</Pitfall>
+
+<Pitfall title="A reconcile that isn't idempotent">
+An in-house operator creates a backup every time the reconcile runs, without checking whether today's already exists. Since reconcile runs on every change and on periodic re-reads, 40 backups show up per day. Write the reconcile as "make sure today's backup exists", never as "create a backup".
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'The system heals itself from failures, lost events and stray manual changes.',
+    'The desired state is declared and versionable, which makes auditing and rollback easier.',
+    'Small, independent controllers compose into complex behavior.',
+  ]}
+  cons={[
+    'Convergence is eventual: between declaring and the system getting there, seconds or minutes go by.',
+    'Debugging means following several loops, each with its own events and status.',
+    'Writing a correct operator is hard: idempotency, conflicts and intermediate states need care.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Managing infrastructure and services that must stay in a known state despite failures.',
+    'Running complex stateful software (databases, queues) with a mature operator instead of manual steps.',
+    'Keeping two systems in line when events can be lost or arrive out of order.',
+  ]}
+  avoid={[
+    'One-off imperative actions, such as a data migration done once: a job is enough.',
+    'Writing your own operator when a Deployment, a scheduled job or an existing operator already does it.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a reconciliation loop?', a: 'A continuous cycle in which a controller reads the desired state, observes the current state and acts to bring them together, repeating whenever something changes.' },
+    { q: 'Why are controllers level-triggered rather than edge-triggered?', a: 'Because reacting to state rather than events makes the fix independent of lost, duplicated or out-of-order events: on the next read, the gap shows up.' },
+    { q: 'Deploy script or controller?', a: 'A script runs steps once and never notices later drift; a controller watches all the time and corrects any difference between declared and real.' },
+    { q: 'What happens if someone edits a Deployment with kubectl edit and the cluster uses GitOps?', a: 'With self-healing on, the GitOps agent sees the difference from the repository and puts the object back in its declared state, undoing the change; without it, the agent only flags the object as out of sync.' },
+  ]}
+/>
+
+<Related slugs={['infrastructure/containers-internals', 'distributed-patterns/leader-election', 'delivery/ci-cd', 'architecture/service-discovery']} />
+
+## Further reading
+
+- Kubernetes documentation, [*Controllers*](https://kubernetes.io/docs/concepts/architecture/controller/).
+- Kubernetes documentation, [*Operator pattern*](https://kubernetes.io/docs/concepts/extend-kubernetes/operator/).
+- Kubernetes, [*Kubernetes Design Principles*](https://github.com/kubernetes/design-proposals-archive/blob/main/architecture/principles.md), from the project's design proposals archive.

@@ -1,0 +1,123 @@
+---
+title: eBPF
+description: How eBPF runs small, verified programs inside the Linux kernel, and why it changed observability, networking and infrastructure security.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**eBPF** lets you load small programs **inside the Linux kernel**, attached to *hooks*: the entry of a system call, a kernel function, the arrival of a packet. Before running, each program goes through a **verifier** that proves it terminates and only touches allowed memory; then it is compiled to native code. Programs talk to ordinary applications through shared **maps**. That makes it possible to observe, filter packets and enforce security rules in production **without changing the application, without restarting and without kernel modules**.
+</TLDR>
+
+## The problem
+
+The payments service has 800 ms latency spikes, about three times an hour, only in production. The application logs show the time vanishing "between" two lines. To investigate, the team would have to add instrumentation, deploy and wait for the next spike, with no guarantee of measuring the right spot.
+
+The traditional options are poor. A debugger pauses the process. Tools like `strace` make every system call several times slower. A kernel module written by the team can bring the machine down with a single bad pointer. The team needs to see what the kernel is doing with that process (disk, network, scheduling) right now, in production, at low cost and near-zero risk.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: eBPF program in C or Rust, eBPF bytecode, Verifier proves safety, JIT compiler, Kernel hook syscall, function, packet, Maps, User-space tool, compiles, loads, approved, native code, writes, reads.
+    SRC(["eBPF program<br/>in C or Rust"]) -->|"compiles"| BC["eBPF bytecode"]
+    BC -->|"loads"| VF["Verifier<br/>proves safety"]
+    VF -->|"approved"| JIT["JIT compiler"]
+    JIT -->|"native code"| HK["Kernel hook<br/>syscall, function, packet"]
+    HK -->|"writes"| MP[("Maps")]
+    MP -->|"reads"| US(["User-space<br/>tool"])
+```
+
+1. **Write**: the program is short, in restricted C or Rust, and compiled to eBPF bytecode (its own instruction set, similar to a simple CPU's).
+2. **Load**: a privileged tool sends the bytecode to the kernel through the `bpf()` call.
+3. **Verify**: the **verifier** walks every possible path through the program. It rejects the program if a loop might not terminate, if memory could be accessed out of bounds or if a pointer could be null without a check. Since kernel 5.2, the limit is 1 million analyzed instructions.
+4. **Compile and attach**: the JIT (*just-in-time*) compiler translates the bytecode at load time to native CPU instructions, and the program is attached to the chosen hook. It runs every time the event happens, in kernel context.
+5. **Communicate**: the program writes counters, histograms or events into **maps** (shared key-value structures); the tool in user space (where ordinary applications run) reads and displays them.
+
+## Where it attaches
+
+| Hook | Fires when | Typical use |
+|---|---|---|
+| **Tracepoints** | The kernel passes a stable trace point (e.g. a syscall entry) | Observability that survives kernel upgrades |
+| **kprobes and uprobes** | A kernel function or a function in an ordinary program is called | Investigating any function, without needing a ready-made point |
+| **XDP** | The network driver receives the packet, before the kernel builds its networking structures | Dropping denial-of-service traffic and load balancing at line rate |
+| **tc** (traffic control) | A packet enters or leaves an interface | Network policies between containers |
+| **LSM** (security modules) | The kernel decides whether to allow an action, such as opening a file | Blocking suspicious behavior in real time |
+
+## What gets built with it
+
+- **Observability**: continuous CPU profiles for a whole cluster, per-syscall latency and per-service network metrics, without instrumenting code. Projects such as bpftrace and OpenTelemetry's eBPF instrumentation are built on it.
+- **Networking**: Cilium implements Kubernetes networking and service load balancing with eBPF, instead of thousands of iptables rules. XDP load balancers handle millions of packets per second per server.
+- **Security**: Falco watches system calls and processes in real time and alerts when a container opens a shell or reads a sensitive file; Tetragon does the same and can also block the action in the kernel.
+
+For the payments problem, one bpftrace command measures the time of every `read()` the service makes, whether from a file or a socket, and shows the histogram, in production, without restarting anything:
+
+```text
+bpftrace -e 'kprobe:vfs_read /comm == "payments"/ { @start[tid] = nsecs; }
+  kretprobe:vfs_read /@start[tid]/ {
+    @latency_us = hist((nsecs - @start[tid]) / 1000); delete(@start[tid]); }'
+```
+
+(`comm` is the executable name; for a JVM service, which shows up as `java`, filter by `pid`.) If the histogram shows 700 ms reads, the time is going to waiting on I/O, not to running code. The next step separates disk from network: bpftrace's own `biolatency` tool measures only the disk.
+
+<Pitfall title="A probe on a hot path">
+A tool attaches a probe (the program hooked to an event) to a function called 2 million times a second and emits one event per call. Each run is cheap, but the total eats whole cores and the service's latency rises. Aggregate inside the kernel (counters, histograms) instead of sending every event to user space, and measure the probe's cost before leaving it on.
+</Pitfall>
+
+<Pitfall title="Depending on kernel internals">
+A program reads an internal field of a kernel structure and works in staging. In production, another kernel version changed the structure and the program reads garbage or is rejected. Use stable tracepoints where possible, and the CO-RE mechanism (*compile once, run everywhere*), which adjusts field accesses to the running kernel at load time, using the type information the kernel itself publishes (BTF, *BPF Type Format*).
+</Pitfall>
+
+<Pitfall title="An eBPF agent with too much power">
+Loading eBPF programs needs high privileges, and an agent holding them can read the memory and traffic of every container on the node. A compromised agent, or a poorly chosen third-party tool, becomes the biggest hole in the machine. Restrict who can load programs, use agents from maintained and audited projects, and treat the agent as a security-critical component.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Observes and changes kernel behavior in production without altering applications, restarting or installing modules.',
+    'The verifier keeps a program from hanging or corrupting the kernel, which a kernel module can\'t guarantee.',
+    'Processing packets and events inside the kernel avoids copies and context switches, at very low cost.',
+  ]}
+  cons={[
+    'Linux-specific and sensitive to the kernel version: new features need recent kernels.',
+    'Writing programs is hard: the verifier rejects valid code it can\'t prove safe.',
+    'Needs high privileges, and a compromised agent sees everything happening on the node.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Investigating production performance problems that application instrumentation can\'t reach.',
+    'Container networking and load balancing at scale, with policies enforced in the kernel.',
+    'Real-time detection of suspicious behavior on nodes running many containers.',
+  ]}
+  avoid={[
+    'Writing your own eBPF programs when a ready-made tool, such as bpftrace or Cilium, already does the job.',
+    'Business metrics, such as orders per minute: that is application instrumentation.',
+    'Environments without control of the kernel or without privileges, such as some managed platforms.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the eBPF verifier?', a: 'The part of the kernel that analyzes every path through a program before loading it and rejects it if it might not terminate or might access memory it shouldn\'t.' },
+    { q: 'Why use eBPF instead of a kernel module?', a: 'Because an eBPF program is verified before it runs, which makes crashing the kernel very hard, and it can be loaded and removed in production without a restart.' },
+    { q: 'XDP or iptables to drop a packet flood?', a: 'XDP, because it runs as soon as the network driver receives the packet, before the kernel builds its networking structures, dropping millions of packets per second at far lower cost.' },
+    { q: 'What happens if an eBPF probe sends one event per call of a very hot function?', a: 'The combined cost of the runs and of copying to user space can eat whole cores and raise the latency of the service being observed.' },
+  ]}
+/>
+
+<Related slugs={['infrastructure/containers-internals', 'reliability/observability', 'open-specs/opentelemetry', 'architecture/service-mesh']} />
+
+## Further reading
+
+- [ebpf.io](https://ebpf.io/what-is-ebpf/), *What is eBPF?*, the introduction maintained by the eBPF community.
+- Linux kernel documentation, [*BPF Documentation*](https://docs.kernel.org/bpf/index.html).
+- [bpftrace](https://github.com/bpftrace/bpftrace), a high-level tracing language for eBPF.
+- [Cilium](https://docs.cilium.io/en/stable/overview/intro/), networking, observability and security for Kubernetes with eBPF.
