@@ -143,5 +143,9 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'IDOR', def: 'An authorization flaw where the system returns an object by ID without checking that it belongs to the requester.', see: 'exercises/security' },
     { term: 'Credential stuffing', def: 'An attack that tries passwords leaked from another service at scale, counting on password reuse.', see: 'exercises/security' },
     { term: 'Stateless application', def: 'An application whose instances keep nothing between requests, so any instance can serve any client.', see: 'decisions/scaling-path' },
+    { term: 'Burn rate', def: 'How fast the error budget is being spent; at burn rate 1 it runs out exactly at the end of the SLO window.', see: 'operations/slo-error-budgets' },
+    { term: 'Error budget policy', def: 'An upfront agreement between engineering and product on what changes in delivery when the error budget runs out.', see: 'operations/slo-error-budgets' },
+    { term: 'Erasure coding', def: 'A technique that splits data into fragments plus parity, so that a subset of them rebuilds the original using less space than full copies.', see: 'data/object-storage' },
+    { term: 'Multipart upload', def: 'Sending a large object as independent parts, each retried on its own, assembled by a final call.', see: 'data/object-storage' },
   ]}
 />

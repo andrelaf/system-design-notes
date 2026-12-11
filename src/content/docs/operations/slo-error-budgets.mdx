@@ -1,0 +1,161 @@
+---
+title: SLOs e error budget na prática
+description: Como escolher SLIs, definir metas, alertar por burn rate em várias janelas e usar o error budget para decidir quando entregar e quando frear.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Formula, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **SLO** (objetivo de nível de serviço) só ajuda se mudar decisões. Na prática, isso pede três peças: um **SLI** que conta eventos bons sobre eventos válidos, medido o mais perto possível do usuário; **alertas por burn rate** (a velocidade com que o **error budget**, a cota de falhas que o SLO permite, está sendo gasto) em duas janelas, que acordam alguém só quando esse ritmo esgotaria o orçamento em horas ou poucos dias; e uma **política de error budget** combinada antes do incidente, que diz o que acontece com as entregas quando o orçamento acaba.
+</TLDR>
+
+## O problema
+
+O time de checkout publicou um painel com "disponibilidade 99,97%" e mesmo assim os clientes reclamam. O número vem do health check do balanceador, que só pergunta se o processo responde. Pedidos que falham no pagamento, ou que levam 9 segundos, aparecem como sucesso.
+
+Do outro lado, o plantão recebe 40 alertas por semana de "taxa de erro acima de 1% por 1 minuto". Quase todos somem sozinhos, e a equipe aprende a ignorá-los. Quando a queda real chega, ninguém olha. E quando o produto pede uma entrega arriscada na véspera da Black Friday, a discussão vira opinião contra opinião, porque não há regra combinada.
+
+A nota [Observabilidade e SLOs](../../reliability/observability/) define SLI, SLO, SLA e error budget. Esta mostra como operar com eles.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Jornada do usuário, SLI eventos bons / válidos, SLO meta e janela, Error budget, Alertas por burn rate, Política de error budget, Entregas e prioridades.
+    JOR(["Jornada do usuário"]) --> SLI["SLI<br/>eventos bons / válidos"]
+    SLI --> SLO["SLO<br/>meta e janela"]
+    SLO --> EB["Error budget"]
+    EB --> ALE["Alertas por<br/>burn rate"]
+    EB --> POL["Política de<br/>error budget"]
+    POL --> ENT["Entregas e<br/>prioridades"]
+```
+
+1. **Comece pela jornada**: "o cliente finaliza a compra", não "o pod responde". Cada jornada importante ganha um ou dois SLIs.
+2. **Defina o SLI como razão**: eventos bons divididos por eventos válidos.
+3. **Escolha meta e janela**: por exemplo, 99,5% em 28 dias corridos.
+4. **Derive o orçamento**: o que sobra até 100% é a margem para falhar.
+5. **Ligue o orçamento a duas saídas**: alertas para o plantão e uma política para o planejamento.
+
+## Escolhendo o SLI
+
+<Formula
+  name="SLI como razão"
+  expr="SLI = eventos bons / eventos válidos"
+  terms={[
+    { sym: 'eventos bons', desc: 'ex.: checkouts com resposta não 5xx em menos de 800 ms' },
+    { sym: 'eventos válidos', desc: 'todos os checkouts, menos os que o cliente errou (4xx) e os testes sintéticos (requisições artificiais que um robô dispara para checar o serviço)' },
+  ]}
+/>
+
+O tipo do SLI depende do serviço:
+
+| Tipo de serviço | SLI típico | Exemplo de evento bom |
+|---|---|---|
+| **API síncrona** | Disponibilidade e latência | Resposta não 5xx em menos de 800 ms |
+| **Pipeline ou fila** | Frescor (*freshness*) | Pedido aparece no relatório em menos de 10 min |
+| **Job em lote** | Completude e pontualidade | Fechamento diário termina até 6h com 100% das contas |
+| **Armazenamento** | Durabilidade | Arquivo gravado é lido de volta íntegro |
+
+Onde medir também importa. Logs do servidor não veem requisições que morreram antes dele: um 502 gerado pelo próprio balanceador, um timeout no gateway. Os logs de acesso do balanceador veem esses casos (cada requisição real de cliente, não o health check); DNS quebrado ou erro dentro do app só aparecem no **monitoramento de usuário real** (RUM, dados enviados pelo próprio app ou navegador) ou em testes sintéticos. Muitos times usam o balanceador como fonte principal e o RUM como conferência.
+
+Para latência, use um limite com percentual de eventos ("95% abaixo de 800 ms"), não a média. A média esconde a cauda: com 99% das respostas em 200 ms e 1% em 6 s, a média fica em ~260 ms e parece ótima, mas 1 em cada 100 clientes espera 6 s.
+
+## Escolhendo a meta e a janela
+
+A meta sai do que o usuário tolera e do que o sistema já entrega, nunca de "quanto mais noves, melhor". Cada nove a mais custa caro: em 28 dias, 99,9% permite ~40 min de indisponibilidade total; 99,99%, só ~4 min, menos do que um rollback leva. Comece um pouco abaixo do desempenho atual e aperte depois.
+
+A **janela corrida** (os últimos 28 dias, recalculada todo dia) evita o efeito "zerou o mês, pode tudo". Janelas de calendário fazem sentido quando o SLO alimenta um relatório mensal ou um SLA.
+
+## Alertas por burn rate em várias janelas
+
+O **burn rate** é a velocidade de consumo do orçamento: a taxa de erro observada dividida pela taxa permitida pelo SLO. Com burn rate 1, o orçamento acaba exatamente no fim da janela; com SLO de 99,5% (0,5% de erro permitido), 7,2% de erro é burn rate 14,4. Um alerta simples de taxa de erro é barulhento (dispara com picos curtos) ou lento (demora a ver uma degradação contínua). A saída é combinar burn rate com **duas janelas**: uma longa, que prova que o problema é relevante, e uma curta (cerca de 1/12 da longa), que prova que ele ainda está acontecendo e faz o alerta parar logo depois da correção.
+
+Para um SLO de 30 dias, uma configuração bem difundida é a abaixo; com 28 dias, os números mudam pouco (1 h é 1/672 da janela).
+
+| Severidade | Janela longa | Janela curta | Burn rate | Orçamento consumido |
+|---|---|---|---|---|
+| **Acordar alguém** | 1 h | 5 min | 14,4 | 2% em 1 h |
+| **Acordar alguém** | 6 h | 30 min | 6 | 5% em 6 h |
+| **Abrir ticket** | 3 dias | 6 h | 1 | 10% em 3 dias |
+
+A conta da primeira linha: 1 h é 1/720 de 30 dias; consumir 2% do orçamento nesse tempo é ir 0,02 × 720 = 14,4 vezes mais rápido que o normal. Nesse ritmo, o orçamento inteiro some em pouco mais de 2 dias.
+
+```text
+# Alerta que acorda o plantão: as duas condições ao mesmo tempo (SLO 99,5%, erro permitido 0,5%)
+taxa_erro(1h)  > 14.4 * 0.005   # 7,2% de erro na última hora
+taxa_erro(5m)  > 14.4 * 0.005   # e ainda acontecendo agora
+```
+
+## Política de error budget
+
+A política é um documento curto, assinado por engenharia e produto **antes** do problema, que diz o que muda quando o orçamento acaba. Um exemplo:
+
+- **Orçamento acima de 25%**: entregas normais, inclusive experimentos.
+- **Entre 0% e 25%**: mudanças arriscadas precisam de rollout gradual e rollback testado.
+- **Esgotado**: congelamento de funcionalidades no serviço até o SLI voltar à meta; o time trabalha nas ações dos postmortems (análises pós-incidente). Correções de segurança e de bugs críticos passam sempre.
+- **Esgotado por causa externa** (provedor de nuvem, dependência de outro time): a regra não pune o time, mas a dependência entra na pauta.
+
+A política também serve para o outro lado. Se o orçamento sobra trimestre após trimestre, a meta está frouxa ou o time está cauteloso demais: dá para entregar mais rápido.
+
+Ela pode virar automação no pipeline: uma **trava de release** (*release gate*) consulta o orçamento restante antes do deploy e bloqueia mudanças que não são correção quando ele está esgotado (veja [CI/CD](../../delivery/ci-cd/)).
+
+<Pitfall title="SLI medido no lugar errado">
+O SLI vem do health check ou dos logs do próprio serviço e mostra 99,98%, enquanto o app mostra erro ao cliente. Falhas no DNS, no balanceador, no gateway ou no próprio app não chegam ao servidor e ficam fora da conta. Meça nos logs de acesso do balanceador e confira com RUM ou testes sintéticos de ponta a ponta, os únicos que veem falhas de DNS e do app.
+</Pitfall>
+
+<Pitfall title="Política que ninguém cumpre">
+O orçamento acaba, o painel fica vermelho e as entregas seguem como sempre, porque a regra nunca foi combinada com produto. Na próxima vez, ninguém nem olha o painel. Escreva a política com quem decide as prioridades, publique-a e aplique-a na primeira vez que o orçamento acabar.
+</Pitfall>
+
+<Pitfall title="SLO de 100% ou cheio de noves">
+Uma meta de 100% significa orçamento zero: qualquer deploy ou falha viola o SLO, e o time para de mudar o sistema. Já uma meta de 99,999% num serviço que depende de um banco de 99,95% é impossível por construção: o orçamento acaba com qualquer manutenção da dependência. Calcule a disponibilidade composta (o produto das disponibilidades das dependências em série) antes de prometer, e deixe margem para mudar o sistema.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Transforma a discussão entre velocidade e confiabilidade numa regra objetiva, combinada antes do conflito.',
+    'Alertas por burn rate em duas janelas reduzem muito os acionamentos falsos do plantão sem atrasar os reais.',
+    'Mostra onde investir: jornadas que vivem sem orçamento pedem trabalho de confiabilidade.',
+  ]}
+  cons={[
+    'Medir eventos bons e válidos na borda exige instrumentação e dados que muitos times ainda não têm.',
+    'Escolher meta e janela é tentativa e erro; as primeiras versões quase sempre mudam.',
+    'Sem apoio de produto e da liderança, a política vira papel e o SLO vira só um painel.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Serviços com usuários reais e entregas frequentes, em que é preciso decidir quanto risco aceitar.',
+    'Plantões com excesso de alertas que somem sozinhos.',
+    'Dependências entre times, em que o SLO vira o contrato interno entre fornecedor e consumidor.',
+  ]}
+  avoid={[
+    'Protótipos e sistemas internos com poucos usuários, em que o custo de medir supera o benefício.',
+    'Copiar a meta de outra empresa sem medir o que seus usuários toleram.',
+    'Usar o SLO como meta de desempenho individual: o time passa a maquiar o SLI.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma política de error budget?', a: 'Um acordo entre engenharia e produto, feito antes do problema, que diz o que muda nas entregas e prioridades quando o orçamento de erro acaba.' },
+    { q: 'Por que um alerta de burn rate usa duas janelas?', a: 'A janela longa prova que o consumo é relevante para o orçamento; a curta prova que o problema ainda acontece, o que evita disparos por picos antigos e faz o alerta parar logo após a correção.' },
+    { q: 'Medir o SLI nos logs do servidor ou no balanceador?', a: 'No ponto mais próximo do usuário, como o balanceador ou o RUM, porque falhas antes do servidor nunca aparecem nos logs dele.' },
+    { q: 'O que acontece com um SLO de 30 dias se 2% do orçamento some em 1 hora?', a: 'O burn rate é 14,4 e o orçamento inteiro acabaria em pouco mais de 2 dias; é caso de acordar o plantão.' },
+  ]}
+/>
+
+<Related slugs={['reliability/observability', 'operations/incident-management', 'delivery/ci-cd', 'toolbox/availability']} />
+
+## Para aprofundar
+
+- Google, *The Site Reliability Workbook*, capítulo [*Alerting on SLOs*](https://sre.google/workbook/alerting-on-slos/).
+- Google, *The Site Reliability Workbook*, capítulo [*Implementing SLOs*](https://sre.google/workbook/implementing-slos/), com um exemplo de política de error budget.
+- [OpenSLO](https://openslo.com/), especificação aberta para descrever SLOs como código.

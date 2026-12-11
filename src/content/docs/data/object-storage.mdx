@@ -1,0 +1,140 @@
+---
+title: Armazenamento de objetos
+description: Como funciona o armazenamento de objetos (S3, GCS, Azure Blob), e como projetar chaves, uploads grandes, acesso direto e ciclo de vida.
+level: intermediate
+sidebar:
+  order: 13
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O **armazenamento de objetos** guarda arquivos inteiros, chamados **objetos**, num espaço plano de **chaves** dentro de **buckets** (contêineres com nome único, região e permissões próprias), e os expõe por uma API HTTP. Ele troca recursos de sistema de arquivos (edição parcial, renomear barato, travas) por escala quase ilimitada, alta durabilidade e preço baixo por GB. O desenho certo guarda os bytes no bucket e os **metadados num banco**, envia e baixa os arquivos **direto do cliente com URLs pré-assinadas** e deixa **regras de ciclo de vida** moverem os dados antigos para classes mais baratas.
+</TLDR>
+
+## O problema
+
+Um marketplace guarda as fotos dos anúncios no disco do servidor da aplicação. Com 3 servidores atrás do balanceador, a foto enviada para o servidor A não existe no B. O time monta um disco compartilhado por rede, que fica lento com 20 milhões de fotos numa pasta só, e o backup noturno leva 9 horas.
+
+Os uploads também passam pela aplicação: um vendedor que envia um vídeo de 2 GB ocupa um processo por minutos, e um deploy no meio interrompe o envio, que recomeça do zero. Cada foto ocupa espaço num disco de alto desempenho, caro por GB, apesar de 90% delas nunca mais serem vistas depois de seis meses.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: App do vendedor, API do marketplace, pede URL de envio, URL pré-assinada, Bucket de mídia, PUT direto, Banco de anúncios chave + metadados, evento de objeto criado, Gerador de miniaturas, CDN, Comprador.
+    APP(["App do vendedor"]) -->|"pede URL de envio"| API["API do marketplace"]
+    API -->|"URL pré-assinada"| APP
+    APP -->|"PUT direto"| BKT[("Bucket de mídia")]
+    API --> DB[("Banco de anúncios<br/>chave + metadados")]
+    BKT -. "evento de objeto criado" .-> THB["Gerador de<br/>miniaturas"]
+    BKT --> CDN["CDN"]
+    CDN --> CMP(["Comprador"])
+```
+
+1. **O app pede permissão**: a API autentica o vendedor, escolhe a chave (`anuncios/8f3a/foto-1.jpg`) e devolve uma **URL pré-assinada**, um link temporário, assinado com as credenciais da API, que permite só aquela operação naquele objeto até expirar, em alguns minutos.
+2. **O app envia direto ao bucket**: os bytes não passam pela aplicação. Um deploy no meio não afeta o envio.
+3. **A API grava os metadados**: quando o app confirma o envio (ou chega o evento do bucket), a API registra dono, anúncio, tamanho, tipo e chave no banco, que sabe consultar e filtrar.
+4. **O bucket emite um evento**: "objeto criado" dispara o gerador de miniaturas de forma assíncrona.
+5. **A leitura passa pela CDN**, que guarda cópias perto do comprador e poupa o bucket.
+
+## O modelo: chave, objeto e bucket
+
+- **Objeto**: os bytes mais metadados (tipo de conteúdo, data, cabeçalhos próprios) e uma etiqueta que muda sempre que o conteúdo muda (o *ETag*, em geral um hash dos bytes).
+- **Chave**: uma string, como `anuncios/8f3a/foto-1.jpg`. As barras parecem pastas, mas o espaço é **plano**: "pastas" são só prefixos de chave.
+- **Imutável na prática**: não dá para mudar 10 bytes no meio de um objeto. Para alterar, grava-se o objeto inteiro de novo. Na maioria dos serviços, renomear também é copiar e apagar.
+
+Isso explica o que é caro: **listar** um prefixo com milhões de chaves é lento e cobrado por página, e "mover uma pasta" significa copiar cada objeto. Por isso o banco de metadados, e não a listagem do bucket, é a fonte das consultas.
+
+Os provedores grandes hoje oferecem **consistência forte de leitura após escrita**: depois de um PUT bem-sucedido, a próxima leitura já vê o objeto novo. Isso nem sempre foi verdade, e soluções compatíveis com a API podem ter outras garantias; confira a do seu provedor.
+
+## Uploads grandes: multipart
+
+Um arquivo grande enviado numa só requisição volta à estaca zero a cada falha de rede. O **upload multipart** divide o arquivo em partes enviadas em paralelo, cada uma com sua própria nova tentativa em caso de falha, e uma chamada final monta o objeto. No S3, cada parte tem de 5 MiB a 5 GiB (a última pode ser menor), com até 10 mil partes.
+
+```text
+1. iniciar upload          → uploadId
+2. enviar parte 1..N       → ETag de cada parte (em paralelo, com retry por parte)
+3. concluir(uploadId, [parte, ETag]...) → objeto completo aparece de uma vez
+```
+
+Um vídeo de 2 GB em partes de 16 MiB vira cerca de 120 partes. Se a parte 77 falhar, só ela é reenviada. Antes da conclusão o objeto não existe para quem lê, o que evita servir um arquivo pela metade.
+
+## Durabilidade e classes de armazenamento
+
+Para não perder dados, o serviço guarda cada objeto em vários discos e zonas. Muitos usam **erasure coding** (codificação de apagamento): o objeto vira, por exemplo, 6 fragmentos de dados mais 3 de paridade, e quaisquer 6 dos 9 reconstroem o original. Isso tolera a perda de 3 discos ocupando 1,5 vez o tamanho; três cópias completas ocupam 3 vezes e toleram só 2 perdas.
+
+As **classes de armazenamento** trocam preço por GB por custo e tempo de acesso:
+
+| Classe | Uso típico | Leitura | Custo relativo por GB |
+|---|---|---|---|
+| **Padrão** | Fotos de anúncios ativos | Milissegundos | Mais alto |
+| **Acesso raro** | Anúncios encerrados há meses | Milissegundos, com taxa por GB lido | Menor |
+| **Arquivo** | Notas fiscais guardadas por exigência legal | De milissegundos a horas, conforme o provedor; taxa alta por GB lido | Muito menor |
+
+As classes baratas também cobram um tempo mínimo de permanência (de 30 a 365 dias): apagar antes disso custa como se o objeto tivesse ficado.
+
+Uma **regra de ciclo de vida** faz a migração sozinha: "objetos com prefixo `anuncios/` vão para acesso raro após 180 dias e são apagados após 5 anos".
+
+## Escala por prefixo
+
+O serviço divide o espaço de chaves em faixas de prefixo (partições), cada uma atendida por servidores próprios, e cada partição aguenta uma taxa máxima. No S3, são pelo menos 3.500 escritas ou 11.000 leituras por segundo por prefixo particionado, e ele divide prefixos quentes de forma gradual, respondendo `503 Slow Down` enquanto isso. Chaves que começam por data (`2026-12-11/...`) concentram todo o tráfego do dia num prefixo só; começar a chave por um valor aleatório ou um hash curto do ID do anúncio (como o `8f3a` de `anuncios/8f3a/...`) espalha a carga; um ID sequencial concentraria o tráfego como a data.
+
+<Pitfall title="Listar o bucket como se fosse um banco">
+A tela "minhas fotos" chama a listagem do bucket com o prefixo do usuário e filtra no código. Com milhões de objetos, a listagem fica lenta, paginada e cobrada por chamada, e não sabe filtrar por data ou status. Guarde a chave e os metadados num banco, consulte o banco, e use o bucket só para ler e gravar bytes.
+</Pitfall>
+
+<Pitfall title="Bucket público por conveniência">
+Para "facilitar", o time torna o bucket de documentos público e confia que ninguém vai adivinhar as chaves. Chaves vazam em logs, em links compartilhados e por enumeração, e os documentos de clientes ficam expostos. Mantenha o bucket privado, sirva conteúdo público por uma CDN que é a única com permissão de ler o bucket e entregue arquivos privados por URLs pré-assinadas de curta duração.
+</Pitfall>
+
+<Pitfall title="Uploads multipart abandonados">
+Uploads iniciados e nunca concluídos deixam partes guardadas que não aparecem na listagem normal, mas são cobradas. Em um ano, isso pode chegar a terabytes pagos sem uso. Crie uma regra de ciclo de vida que aborte uploads incompletos após alguns dias.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Escala para bilhões de objetos e petabytes sem planejar discos, com preço baixo por GB.',
+    'Alta durabilidade por padrão, com cópias ou fragmentos espalhados por zonas.',
+    'Envio e download direto do cliente tiram tráfego pesado dos servidores da aplicação.',
+  ]}
+  cons={[
+    'Não há edição parcial nem renomear barato: toda mudança regrava o objeto inteiro.',
+    'Latência de dezenas de milissegundos por requisição, contra menos de 1 ms de um disco local, o que o torna ruim para muitos acessos pequenos.',
+    'Listar e consultar são fracos, o que obriga a manter um índice de metadados à parte.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Arquivos de usuários, mídia, anexos e arquivos estáticos de sites.',
+    'Backups, exportações e dados de auditoria guardados por anos.',
+    'Data lakes, com arquivos analíticos lidos em lote.',
+  ]}
+  avoid={[
+    'Dados que mudam aos pedaços com frequência, como um arquivo de banco de dados ou um log em constante escrita.',
+    'Milhões de registros pequenos consultados por campo: isso é trabalho de banco.',
+    'Cargas que precisam de latência de disco local por operação.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma URL pré-assinada?', a: 'Um link temporário, assinado pelo servidor, que autoriza uma operação específica (enviar ou baixar um objeto) direto no armazenamento até expirar, sem passar pela aplicação.' },
+    { q: 'Por que guardar os metadados num banco em vez de listar o bucket?', a: 'Porque a listagem é lenta, paginada e não filtra por campos; o banco consulta por dono, data ou status em milissegundos e o bucket fica só com os bytes.' },
+    { q: 'Erasure coding ou três cópias completas?', a: 'Erasure coding tolera a perda de vários fragmentos ocupando bem menos espaço (ex.: 1,5 vez em vez de 3), ao custo de mais CPU e de leituras que juntam vários fragmentos.' },
+    { q: 'O que acontece se o upload de um vídeo de 2 GB cair na metade sem multipart?', a: 'O envio recomeça do zero. Com multipart, só as partes que falharam são reenviadas e o objeto só aparece quando todas estão completas.' },
+  ]}
+/>
+
+<Related slugs={['foundations/storage', 'case-studies/file-storage', 'architecture/cdn-edge', 'case-studies/video-streaming']} />
+
+## Para aprofundar
+
+- Documentação da AWS, [*Amazon S3 data consistency model*](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html#ConsistencyModel).
+- Documentação da AWS, [*Uploading and copying objects using multipart upload*](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html).
+- Documentação da AWS, [*Best practices design patterns: optimizing Amazon S3 performance*](https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance.html).
+- Documentação do Google Cloud, [*Storage classes*](https://cloud.google.com/storage/docs/storage-classes).

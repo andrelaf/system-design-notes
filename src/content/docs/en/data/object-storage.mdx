@@ -1,0 +1,140 @@
+---
+title: Object storage
+description: How object storage (S3, GCS, Azure Blob) works, and how to design keys, large uploads, direct access and lifecycle rules.
+level: intermediate
+sidebar:
+  order: 13
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Object storage** keeps whole files, called **objects**, in a flat space of **keys** inside **buckets** (named containers with their own region and permissions), and exposes them over an HTTP API. It gives up file system features (partial edits, cheap renames, locks) in exchange for near-unlimited scale, high durability and a low price per GB. The right design keeps the bytes in the bucket and the **metadata in a database**, uploads and downloads **straight from the client with presigned URLs**, and lets **lifecycle rules** move old data to cheaper classes.
+</TLDR>
+
+## The problem
+
+A marketplace stores listing photos on the application server's disk. With 3 servers behind the load balancer, a photo uploaded to server A doesn't exist on B. The team mounts a shared network disk, which gets slow with 20 million photos in a single folder, and the nightly backup takes 9 hours.
+
+Uploads also go through the application: a seller sending a 2 GB video ties up a process for minutes, and a deploy in the middle restarts the upload from scratch. Every photo sits on high-performance disk, which is expensive per GB, even though 90% of them are never viewed again after six months.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Seller app, Marketplace API, asks for upload URL, presigned URL, Media bucket, direct PUT, Listings database key + metadata, object created event, Thumbnail generator, CDN, Buyer.
+    APP(["Seller app"]) -->|"asks for upload URL"| API["Marketplace API"]
+    API -->|"presigned URL"| APP
+    APP -->|"direct PUT"| BKT[("Media bucket")]
+    API --> DB[("Listings database<br/>key + metadata")]
+    BKT -. "object created event" .-> THB["Thumbnail<br/>generator"]
+    BKT --> CDN["CDN"]
+    CDN --> CMP(["Buyer"])
+```
+
+1. **The app asks for permission**: the API authenticates the seller, picks the key (`listings/8f3a/photo-1.jpg`) and returns a **presigned URL**, a temporary link, signed with the API's credentials, that allows only that operation on that object until it expires a few minutes later.
+2. **The app uploads straight to the bucket**: the bytes never pass through the application. A deploy in the middle doesn't affect the upload.
+3. **The API stores the metadata**: when the app confirms the upload (or the bucket event arrives), the API records owner, listing, size, type and key in the database, which knows how to query and filter.
+4. **The bucket emits an event**: "object created" triggers the thumbnail generator asynchronously.
+5. **Reads go through the CDN**, which keeps copies close to the buyer and shields the bucket.
+
+## The model: key, object and bucket
+
+- **Object**: the bytes plus metadata (content type, date, custom headers) and a tag that changes whenever the content changes (the *ETag*, usually a hash of the bytes).
+- **Key**: a string such as `listings/8f3a/photo-1.jpg`. The slashes look like folders, but the space is **flat**: "folders" are just key prefixes.
+- **Immutable in practice**: you can't change 10 bytes in the middle of an object. To change it, you write the whole object again. In most services, renaming is also copy and delete.
+
+That explains what is expensive: **listing** a prefix with millions of keys is slow and billed per page, and "moving a folder" means copying every object. That's why the metadata database, not the bucket listing, is the source for queries.
+
+The large providers now offer **strong read-after-write consistency**: after a successful PUT, the next read sees the new object. That wasn't always true, and API-compatible alternatives may give other guarantees; check yours.
+
+## Large uploads: multipart
+
+A large file sent in a single request starts over on every network failure. **Multipart upload** splits the file into parts sent in parallel, each with its own retry, and a final call assembles the object. In S3, each part is 5 MiB to 5 GiB (the last one can be smaller), up to 10,000 parts.
+
+```text
+1. start upload            → uploadId
+2. upload part 1..N        → ETag per part (in parallel, retried per part)
+3. complete(uploadId, [part, ETag]...) → the full object appears at once
+```
+
+A 2 GB video in 16 MiB parts becomes about 120 parts. If part 77 fails, only that part is resent. Until completion the object doesn't exist for readers, so nobody is ever served half a file.
+
+## Durability and storage classes
+
+To avoid losing data, the service stores each object across several disks and zones. Many use **erasure coding**: the object becomes, say, 6 data fragments plus 3 parity fragments, and any 6 of the 9 rebuild the original. That survives losing 3 disks while using 1.5 times the size; three full copies use 3 times the space and survive only 2 losses.
+
+**Storage classes** trade price per GB against access cost and time:
+
+| Class | Typical use | Read | Relative cost per GB |
+|---|---|---|---|
+| **Standard** | Photos of active listings | Milliseconds | Highest |
+| **Infrequent access** | Listings closed months ago | Milliseconds, with a fee per GB read | Lower |
+| **Archive** | Invoices kept for legal reasons | Milliseconds to hours, depending on the provider; high fee per GB read | Much lower |
+
+Cheaper classes also charge a minimum storage duration (30 to 365 days): deleting earlier costs as if the object had stayed.
+
+A **lifecycle rule** does the migration for you: "objects under `listings/` move to infrequent access after 180 days and are deleted after 5 years".
+
+## Scaling by prefix
+
+The service splits the key space into prefix ranges (partitions), each served by its own servers, and each partition handles a maximum rate. In S3, that is at least 3,500 writes or 11,000 reads per second per partitioned prefix, and hot prefixes are split gradually, with `503 Slow Down` responses in the meantime. Keys that start with a date (`2026-12-11/...`) put all of the day's traffic on one prefix; starting the key with a random value or a short hash of the listing ID (like the `8f3a` in `listings/8f3a/...`) spreads the load; a sequential ID would concentrate traffic just like the date.
+
+<Pitfall title="Listing the bucket as if it were a database">
+The "my photos" screen calls the bucket listing with the user's prefix and filters in code. With millions of objects, the listing gets slow, paginated and billed per call, and it can't filter by date or status. Keep the key and metadata in a database, query the database, and use the bucket only to read and write bytes.
+</Pitfall>
+
+<Pitfall title="A public bucket for convenience">
+To "keep it simple", the team makes the documents bucket public and trusts that nobody will guess the keys. Keys leak through logs, shared links and enumeration, and customer documents end up exposed. Keep the bucket private, serve public content through a CDN that is the only reader allowed on the bucket and hand out private files with short-lived presigned URLs.
+</Pitfall>
+
+<Pitfall title="Abandoned multipart uploads">
+Uploads that start and never complete leave stored parts that don't show up in a normal listing but are billed. Within a year, that can add up to terabytes paid for nothing. Add a lifecycle rule that aborts incomplete uploads after a few days.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Scales to billions of objects and petabytes without disk planning, at a low price per GB.',
+    'High durability by default, with copies or fragments spread across zones.',
+    'Direct upload and download from the client keep heavy traffic off the application servers.',
+  ]}
+  cons={[
+    'No partial edits and no cheap renames: every change rewrites the whole object.',
+    'Tens of milliseconds per request versus under 1 ms for a local disk, which makes it a poor fit for many small accesses.',
+    'Listing and querying are weak, so you have to keep a separate metadata index.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'User files, media, attachments and static website assets.',
+    'Backups, exports and audit data kept for years.',
+    'Data lakes, with analytical files read in batches.',
+  ]}
+  avoid={[
+    'Data that changes in small pieces all the time, such as a database file or a constantly written log.',
+    'Millions of small records queried by field: that is a database\'s job.',
+    'Workloads that need local-disk latency on every operation.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a presigned URL?', a: 'A temporary link signed by the server that authorizes one specific operation (uploading or downloading one object) directly against the storage until it expires, without going through the application.' },
+    { q: 'Why keep metadata in a database instead of listing the bucket?', a: 'Because listing is slow, paginated and can\'t filter by fields; the database queries by owner, date or status in milliseconds and the bucket only holds the bytes.' },
+    { q: 'Erasure coding or three full copies?', a: 'Erasure coding survives the loss of several fragments using much less space (e.g. 1.5 times instead of 3), at the cost of more CPU and reads that gather several fragments.' },
+    { q: 'What happens if a 2 GB video upload drops halfway without multipart?', a: 'The upload starts over from scratch. With multipart, only the failed parts are resent and the object only appears once every part is complete.' },
+  ]}
+/>
+
+<Related slugs={['foundations/storage', 'case-studies/file-storage', 'architecture/cdn-edge', 'case-studies/video-streaming']} />
+
+## Further reading
+
+- AWS documentation, [*Amazon S3 data consistency model*](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html#ConsistencyModel).
+- AWS documentation, [*Uploading and copying objects using multipart upload*](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html).
+- AWS documentation, [*Best practices design patterns: optimizing Amazon S3 performance*](https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance.html).
+- Google Cloud documentation, [*Storage classes*](https://cloud.google.com/storage/docs/storage-classes).

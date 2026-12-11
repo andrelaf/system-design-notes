@@ -143,5 +143,9 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'IDOR', def: 'Falha de autorização em que o sistema entrega um objeto pelo ID sem conferir se ele pertence a quem pediu.', see: 'exercises/security' },
     { term: 'Credential stuffing', def: 'Ataque que testa, em massa, senhas vazadas de outro serviço, contando com a reutilização de senhas.', see: 'exercises/security' },
     { term: 'Aplicação sem estado', def: 'Aplicação cujas instâncias não guardam nada entre requisições, de modo que qualquer uma atende qualquer cliente.', see: 'decisions/scaling-path' },
+    { term: 'Burn rate', def: 'Velocidade com que o error budget está sendo consumido; com burn rate 1 ele acaba exatamente no fim da janela do SLO.', see: 'operations/slo-error-budgets' },
+    { term: 'Política de error budget', def: 'Acordo prévio entre engenharia e produto sobre o que muda nas entregas quando o error budget acaba.', see: 'operations/slo-error-budgets' },
+    { term: 'Erasure coding', def: 'Técnica que divide um dado em fragmentos com paridade, de modo que um subconjunto deles reconstrói o original usando menos espaço que cópias completas.', see: 'data/object-storage' },
+    { term: 'Upload multipart', def: 'Envio de um objeto grande em partes independentes, com retry por parte, montadas numa chamada final.', see: 'data/object-storage' },
   ]}
 />
