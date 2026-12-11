@@ -1,0 +1,119 @@
+---
+title: Como isolar cada cliente de um SaaS
+description: Um guia para escolher entre banco compartilhado, esquema ou banco por cliente e pilha dedicada, e para misturar modelos por plano sem reescrever o sistema.
+level: intermediate
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Num SaaS, cada cliente é um **tenant**, e o modelo de isolamento decide quanto ele compartilha com os outros. A escolha depende de quatro coisas: **exigências contratuais e regulatórias**, a **distribuição de tamanho** dos clientes, quanto cada um **paga** e quanta **operação** o time aguenta. A resposta quase nunca é um modelo único. O padrão maduro é **compartilhar por padrão e isolar por exceção**. Para isso, o `tenant_id` precisa estar em todo dado desde o primeiro dia, e assim um cliente muda de modelo sem reescrever o sistema.
+</TLDR>
+
+## O problema
+
+Um SaaS de gestão para clínicas tem 3.000 clínicas pequenas, que pagam R$ 300 por mês, e acaba de fechar contrato com 40 redes hospitalares, que pagam R$ 15 mil por mês cada. Uma secretaria estadual de saúde quer o produto, mas exige que os dados fiquem num ambiente exclusivo, dentro do país, com chaves de criptografia próprias.
+
+Se o time mantiver tudo num banco compartilhado, perde a secretaria e corre o risco de uma rede hospitalar com 2 milhões de consultas deixar as clínicas pequenas lentas. Se der um banco próprio a cada cliente, passa a ter 3.041 bancos para atualizar a cada mudança de esquema, e o custo de infraestrutura de uma clínica de R$ 300 passa da receita dela.
+
+Os modelos estão descritos em [Multi-tenancy](../../security/multi-tenancy/); em resumo: no **pool**, todos os clientes dividem a aplicação e o banco, e cada linha leva o `tenant_id` (a coluna que identifica o cliente). No **bridge**, a aplicação é compartilhada, mas cada cliente tem um banco ou esquema próprio. No **silo**, cada cliente tem a pilha inteira só para ele. Este guia trata da escolha.
+
+## As perguntas que decidem
+
+1. **Há exigência contratual ou regulatória de um ambiente exclusivo?** Se o contrato ou a auditoria exige um ambiente só do cliente, a questão está fechada: ele vai para um **silo** (pilha dedicada). Residência de dados sozinha não exige silo, porque um pool numa região do país resolve. Chave de criptografia própria também não, porque o pool pode usar uma chave por tenant.
+2. **Algum cliente é grande o bastante para deixar os outros lentos?** Um cliente com 100 vezes o volume da média pede pelo menos um banco próprio ou uma **célula** separada (uma cópia completa da pilha que atende só um grupo de clientes).
+3. **Quanto cada cliente paga?** O custo de infraestrutura e de operação por tenant precisa caber na receita dele. Uma instância de banco dedicada, de ~R$ 800 por mês, não fecha a conta de quem paga R$ 300. Um banco lógico num servidor compartilhado custa menos, mas ainda soma uma migração e um backup a mais por cliente.
+4. **Os clientes precisam de versões ou configurações diferentes?** Essa pergunta não muda o modelo: diferenças por cliente pedem configuração por tenant, não código nem ambiente separados.
+5. **Quantos ambientes o time consegue operar?** Cada silo é mais uma pilha para atualizar, monitorar e restaurar.
+
+## Árvore de decisão
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Árvore de decisão
+    accDescr: Elementos: Contrato exige ambiente exclusivo?, sim, Silo pilha dedicada, não, Volume muito acima da média?, sim, Célula ou instância de banco dedicada, não, Paga o custo de um banco?, sim, Banco ou esquema por tenant (bridge), não, Pool com tenant_id e RLS.
+    Q1{"Contrato exige<br/>ambiente exclusivo?"} -->|"sim"| SI["Silo<br/>pilha dedicada"]
+    Q1 -->|"não"| Q2{"Volume muito<br/>acima da média?"}
+    Q2 -->|"sim"| CE["Célula ou instância<br/>de banco dedicada"]
+    Q2 -->|"não"| Q3{"Paga o custo<br/>de um banco?"}
+    Q3 -->|"sim"| BR["Banco ou esquema<br/>por tenant (bridge)"]
+    Q3 -->|"não"| PO["Pool com tenant_id<br/>e RLS"]
+```
+
+A árvore é percorrida **por cliente**, não uma vez para o sistema todo. As perguntas 4 e 5 não entram nela: a 4 se resolve com configuração, e a 5 limita quantos silos e bancos dedicados o time aceita ter. RLS (*row-level security*) é o recurso do banco que filtra as linhas pelo tenant da sessão, para que uma consulta que esqueça o `WHERE tenant_id` não vaze dados de outro cliente.
+
+## Comparação
+
+| Modelo | Custo por tenant | Isolamento | Mudança de esquema | Bom para |
+|---|---|---|---|---|
+| **Pool** (tudo compartilhado) | Centavos a poucos reais | Lógico, por `tenant_id` e RLS | Uma migração para todos | Milhares de clientes pequenos |
+| **Esquema por tenant** | Baixo | Lógico, por esquema | Uma por tenant, no mesmo banco | Dezenas a centenas de clientes médios |
+| **Banco por tenant** (bridge) | Dezenas a centenas de reais | Dados separados, app compartilhada | Uma por banco; exige automação | Clientes grandes que pagam por isso |
+| **Silo** (pilha dedicada) | Centenas a milhares de reais | Dedicado: rede, computação, banco e chaves próprios | Um deploy por ambiente | Exigência contratual ou regulatória |
+
+## Exemplo: o SaaS das clínicas
+
+- **3.000 clínicas**: pool, num cluster de banco compartilhado, com `tenant_id` em toda tabela e RLS ativo. Limites de taxa por tenant evitam que uma clínica com uma integração mal escrita afete as outras.
+- **40 redes hospitalares**: banco por tenant, com a mesma aplicação. As migrações rodam por uma ferramenta que aplica a mudança banco a banco, em ondas, e para se a taxa de erro subir.
+- **Secretaria estadual**: silo numa região do país, com as chaves de criptografia num serviço de gerenciamento de chaves (KMS) controlado pelo próprio cliente. Ele recebe a mesma versão do produto, implantada pelo mesmo pipeline, um ou dois dias depois dos outros.
+- **Mudança de modelo**: uma clínica que cresce e vira rede é movida do pool para um banco próprio por um processo de exportação e importação por `tenant_id`, com uma janela curta de escrita bloqueada para esse cliente.
+
+O roteamento é feito por um **catálogo de tenants** (o serviço de diretório da nota de Multi-tenancy): uma tabela pequena que diz, para cada `tenant_id`, em que banco ou ambiente ele está. Toda requisição consulta o catálogo (com cache) e segue para o lugar certo. Mudar um cliente de modelo é copiar os dados, atualizar uma linha do catálogo e invalidar o cache dessa linha antes de liberar as escritas.
+
+<Pitfall title="Esquecer o tenant_id porque hoje é tudo separado">
+O sistema começa com um banco por cliente, e as tabelas não têm `tenant_id`, porque "o banco já é o tenant". Anos depois, para cortar custos, o time quer juntar os clientes pequenos num pool e descobre que cada tabela, índice e consulta precisa mudar. Inclua o `tenant_id` em todo dado desde o começo, qualquer que seja o modelo inicial.
+</Pitfall>
+
+<Pitfall title="Silo para todos desde o início">
+Para "garantir isolamento", cada cliente novo ganha uma pilha própria. Com 200 clientes, cada deploy vira 200 deploys, cada correção de segurança leva semanas para chegar a todos, e o custo por cliente pequeno passa da receita. Comece compartilhando e ofereça isolamento dedicado como um plano pago, para quem precisa dele.
+</Pitfall>
+
+<Pitfall title="Versões diferentes por cliente">
+Cada silo começa a receber uma versão própria do código, a pedido do cliente. Em pouco tempo, o time mantém dez produtos parecidos. O isolamento deve separar dados e recursos, não o código: diferenças de comportamento vão para configuração e *feature flags* (chaves que ligam ou desligam um recurso) por tenant, e todo cliente roda a mesma versão.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cada cliente recebe o isolamento que exige e paga, sem impor o custo máximo a todos.',
+    'O pool mantém baixo o custo dos clientes pequenos, e o silo abre a porta para contratos regulados.',
+    'Com tenant_id em tudo e um catálogo de tenants, mudar um cliente de modelo vira uma operação de rotina.',
+  ]}
+  cons={[
+    'Vários modelos ao mesmo tempo exigem automação de migrações e deploys para todos eles.',
+    'O catálogo de tenants vira uma peça crítica no caminho de toda requisição.',
+    'Mover um cliente grande entre modelos ainda exige cópia de dados e uma janela de escrita bloqueada para esse cliente.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'SaaS B2B com clientes de tamanhos muito diferentes, de pequenos negócios a grandes contas.',
+    'Produtos que precisam atender setores regulados, como saúde, governo e finanças, sem encarecer o resto.',
+    'Planos de assinatura em que isolamento dedicado é um diferencial pago.',
+  ]}
+  avoid={[
+    'Misturar modelos antes de ter clientes que precisem disso: comece com pool e tenant_id bem feito.',
+    'Escolher o modelo pela sensação de segurança, sem olhar contrato, volume e receita de cada cliente.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um catálogo de tenants?', a: 'Uma tabela que diz, para cada tenant_id, em que banco ou ambiente o cliente está, usada para rotear cada requisição e para mover clientes entre modelos.' },
+    { q: 'Por que incluir tenant_id em todo dado mesmo com um banco por cliente?', a: 'Para poder juntar clientes num pool, separar um cliente que cresceu ou auditar o acesso depois, sem reescrever tabelas, índices e consultas.' },
+    { q: 'Pool ou banco por tenant para uma clínica que paga R$ 300 por mês?', a: 'Pool: o custo de um banco dedicado passaria da receita do cliente, e RLS com tenant_id dá o isolamento lógico de que ele precisa.' },
+    { q: 'O que acontece se cada cliente em silo recebe uma versão própria do código?', a: 'O time passa a manter vários produtos parecidos, as correções demoram a chegar a todos e o custo de cada mudança se multiplica.' },
+  ]}
+/>
+
+<Related slugs={['security/multi-tenancy', 'reliability/cell-based-architecture', 'data/sharding', 'security/rate-limiting']} />
+
+## Para aprofundar
+
+- AWS, [*SaaS Lens: Silo, Pool, and Bridge Models*](https://docs.aws.amazon.com/wellarchitected/latest/saas-lens/silo-pool-and-bridge-models.html).
+- Documentação do PostgreSQL, [*Row Security Policies*](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
+- Microsoft, [*Tenancy models for a multitenant solution*](https://learn.microsoft.com/en-us/azure/architecture/guide/multitenant/considerations/tenancy-models).

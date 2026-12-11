@@ -1,0 +1,119 @@
+---
+title: How to isolate each SaaS customer
+description: A guide to choosing between a shared database, a schema or database per customer and a dedicated stack, and to mixing models by plan without rewriting the system.
+level: intermediate
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In a SaaS product each customer is a **tenant**, and the isolation model decides how much it shares with the others. The choice depends on four things: **contractual and regulatory requirements**, the **size distribution** of customers, how much each one **pays** and how much **operations** the team can handle. The answer is almost never a single model. The mature pattern is **share by default, isolate by exception**. That takes `tenant_id` on every piece of data from day one, so a customer can switch models without rewriting the system.
+</TLDR>
+
+## The problem
+
+A practice management SaaS for clinics has 3,000 small clinics paying $300 a month, and has just signed 40 hospital networks paying $15,000 a month each. A state health department wants the product, but requires its data in an exclusive environment, inside the country, with its own encryption keys.
+
+If the team keeps everything in one shared database, it loses the health department and risks a hospital network with 2 million appointments slowing down the small clinics. If it gives every customer its own database, it ends up with 3,041 databases to update on every schema change, and the infrastructure cost of a $300 clinic exceeds its revenue.
+
+The models are described in [Multi-tenancy](../../security/multi-tenancy/). In short: in a **pool**, all customers share the application and the database, and every row carries `tenant_id` (the column that identifies the customer). In a **bridge**, the application is shared but each customer has its own database or schema. In a **silo**, each customer gets the whole stack. This guide is about the choice.
+
+## The questions that decide
+
+1. **Is there a contractual or regulatory requirement for an exclusive environment?** If the contract or audit requires one, that settles it: the customer goes to a **silo** (dedicated stack). Data residency alone doesn't require a silo, since a pool in an in-country region covers it, and neither do customer-owned keys, since a pool can use one key per tenant.
+2. **Is any customer big enough to slow down the others?** A customer with 100 times the average volume needs at least its own database or a separate **cell** (a full copy of the stack that serves only a group of customers).
+3. **How much does each customer pay?** The infrastructure and operations cost per tenant has to fit within its revenue. A dedicated database instance at ~$800 a month doesn't add up for someone paying $300. A logical database on a shared server costs less, but still adds one more migration and backup per customer.
+4. **Do customers need different versions or settings?** This question doesn't change the model: per-customer differences call for per-tenant configuration, not separate code or environments.
+5. **How many environments can the team run?** Every silo is one more stack to update, monitor and restore.
+
+## Decision tree
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Decision tree
+    accDescr: Elements: Contract requires an exclusive environment?, yes, Silo dedicated stack, no, Volume far above average?, yes, Cell or dedicated database instance, no, Pays for a database?, yes, Database or schema per tenant (bridge), no, Pool with tenant_id and RLS.
+    Q1{"Contract requires an<br/>exclusive environment?"} -->|"yes"| SI["Silo<br/>dedicated stack"]
+    Q1 -->|"no"| Q2{"Volume far<br/>above average?"}
+    Q2 -->|"yes"| CE["Cell or dedicated<br/>database instance"]
+    Q2 -->|"no"| Q3{"Pays for<br/>a database?"}
+    Q3 -->|"yes"| BR["Database or schema<br/>per tenant (bridge)"]
+    Q3 -->|"no"| PO["Pool with tenant_id<br/>and RLS"]
+```
+
+The tree is walked **per customer**, not once for the whole system. Questions 4 and 5 stay out of it: 4 is solved with configuration, and 5 caps how many silos and dedicated databases the team is willing to run. RLS (*row-level security*) is the database feature that filters rows by the session's tenant, so a query that forgets `WHERE tenant_id` doesn't leak another customer's data.
+
+## Comparison
+
+| Model | Cost per tenant | Isolation | Schema change | Good for |
+|---|---|---|---|---|
+| **Pool** (everything shared) | Cents to a few dollars | Logical, through `tenant_id` and RLS | One migration for everyone | Thousands of small customers |
+| **Schema per tenant** | Low | Logical, per schema | One per tenant, in the same database | Tens to hundreds of mid-size customers |
+| **Database per tenant** (bridge) | Tens to hundreds of dollars | Separate data, shared app | One per database; needs automation | Large customers who pay for it |
+| **Silo** (dedicated stack) | Hundreds to thousands of dollars | Dedicated: network, compute, database and keys | One deploy per environment | Contractual or regulatory requirements |
+
+## Example: the clinics SaaS
+
+- **3,000 clinics**: pool, on a shared database cluster, with `tenant_id` on every table and RLS on. Per-tenant rate limits keep a clinic with a badly written integration from affecting the others.
+- **40 hospital networks**: database per tenant, with the same application. Migrations run through a tool that applies each change database by database, in waves, and stops if the error rate rises.
+- **State health department**: a silo in an in-country region, with encryption keys in a key management service (KMS) the customer controls. It gets the same product version, deployed by the same pipeline, a day or two after everyone else.
+- **Moving between models**: a clinic that grows into a network is moved from the pool to its own database by exporting and importing by `tenant_id`, with a short write freeze for that customer only.
+
+Routing goes through a **tenant catalog** (the directory service in the Multi-tenancy note): a small table that says, for each `tenant_id`, which database or environment it lives in. Every request looks up the catalog (with caching) and goes to the right place. Moving a customer to another model means copying its data, updating one catalog row and invalidating that row's cache before writes resume.
+
+<Pitfall title="Skipping tenant_id because everything is separate today">
+The system starts with a database per customer, and the tables have no `tenant_id`, because "the database is the tenant". Years later, to cut costs, the team wants to merge small customers into a pool and finds that every table, index and query has to change. Put `tenant_id` on every piece of data from the start, whatever the initial model.
+</Pitfall>
+
+<Pitfall title="A silo for everyone from the start">
+To "guarantee isolation", every new customer gets its own stack. With 200 customers, every deploy becomes 200 deploys, every security fix takes weeks to reach everyone, and the cost per small customer exceeds its revenue. Start by sharing and offer dedicated isolation as a paid plan for those who need it.
+</Pitfall>
+
+<Pitfall title="Different versions per customer">
+Each silo starts getting its own version of the code, at the customer's request. Before long, the team maintains ten similar products. Isolation should separate data and resources, not code: behavior differences go into per-tenant configuration and *feature flags* (switches that turn a feature on or off), and every customer runs the same version.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Each customer gets the isolation it requires and pays for, without forcing the maximum cost on everyone.',
+    'The pool keeps small customers cheap, and the silo opens the door to regulated contracts.',
+    'With tenant_id everywhere and a tenant catalog, moving a customer between models becomes routine.',
+  ]}
+  cons={[
+    'Several models at once require automated migrations and deploys for all of them.',
+    'The tenant catalog becomes a critical piece on every request\'s path.',
+    'Moving a large customer between models still means copying data and a short write freeze for that customer.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'B2B SaaS with customers of very different sizes, from small businesses to large accounts.',
+    'Products that must serve regulated sectors, such as health, government and finance, without raising costs for everyone else.',
+    'Subscription plans where dedicated isolation is a paid feature.',
+  ]}
+  avoid={[
+    'Mixing models before any customer needs it: start with a pool and a solid tenant_id.',
+    'Choosing a model on a feeling of safety, without looking at each customer\'s contract, volume and revenue.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a tenant catalog?', a: 'A table that says, for each tenant_id, which database or environment the customer lives in, used to route every request and to move customers between models.' },
+    { q: 'Why put tenant_id on every piece of data even with one database per customer?', a: 'So you can later merge customers into a pool, split out a customer that has grown or audit access, without rewriting tables, indexes and queries.' },
+    { q: 'Pool or database per tenant for a clinic paying $300 a month?', a: 'Pool: a dedicated database would cost more than the customer\'s revenue, and RLS with tenant_id gives the logical isolation it needs.' },
+    { q: 'What happens if every customer in a silo gets its own version of the code?', a: 'The team ends up maintaining several similar products, fixes take a long time to reach everyone and the cost of every change multiplies.' },
+  ]}
+/>
+
+<Related slugs={['security/multi-tenancy', 'reliability/cell-based-architecture', 'data/sharding', 'security/rate-limiting']} />
+
+## Further reading
+
+- AWS, [*SaaS Lens: Silo, Pool, and Bridge Models*](https://docs.aws.amazon.com/wellarchitected/latest/saas-lens/silo-pool-and-bridge-models.html).
+- PostgreSQL documentation, [*Row Security Policies*](https://www.postgresql.org/docs/current/ddl-rowsecurity.html).
+- Microsoft, [*Tenancy models for a multitenant solution*](https://learn.microsoft.com/en-us/azure/architecture/guide/multitenant/considerations/tenancy-models).

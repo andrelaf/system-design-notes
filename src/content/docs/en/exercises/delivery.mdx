@@ -1,0 +1,111 @@
+---
+title: Delivery
+description: Four problems with worked answers on DORA metrics, canary analysis, zero-downtime schema migration and evolving API contracts.
+level: intermediate
+sidebar:
+  order: 9
+---
+
+import { TLDR, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Four problems on getting changes into production safely: computing and reading a month of **DORA metrics** (from the DevOps Research and Assessment program), deciding whether a **canary** is worse than the stable version, renaming a column **without downtime** and changing an API field without breaking **old apps** still installed on people's phones.
+</TLDR>
+
+## 1. The month's metrics
+
+In November, the orders team made 40 production deploys over 20 working days. Six of them needed a rollback or an urgent fix, with recovery times of 12, 18, 25, 30, 40 and 90 minutes. Four of the six failures were fixed with an unplanned fix deploy and the other two with a rollback. Those four fix deploys are part of the 40. Lead time (from commit to production) had a median of 26 hours.
+
+**Task**: compute deployment frequency, change failure rate, recovery time and rework rate. Then say what you would look into first.
+
+<details>
+<summary>Worked answer</summary>
+
+- **Deployment frequency**: 40 ÷ 20 = 2 deploys per working day.
+- **Change failure rate**: 6 ÷ 40 = 15%.
+- **Failed deployment recovery time**: in order, 12, 18, 25, 30, 40, 90. With six values, the median is the average of the middle two: (25 + 30) ÷ 2 = 27.5 min. The mean would be 35.8 min, pulled up by the 90-minute case, which is why the median is used.
+- **Deployment rework rate** (unplanned deploys made only because of an incident, over the total): 4 ÷ 40 = 10%.
+
+Throughput is good: 2 deploys a day with a lead time of about a day. The weakest spot is stability: 15% of deploys fail. I would look at the six failures together, hunting for a pattern: the same part of the code, a flow without tests, database migrations. And I would look at the 90-minute case to understand why the rollback wasn't fast. The mistake would be to react by slowing deploys down: bigger batches tend to fail more, not less. See [DORA metrics](../../delivery/dora-metrics/).
+
+</details>
+
+## 2. Is the canary worse?
+
+The checkout service receives 6,000 requests per minute. A new version goes into canary: only 5% of traffic goes to it, while the rest stays on the stable version. Over the same 10 minutes, the stable version had a 0.5% error rate. After 10 minutes, the canary has served 3,000 requests with 27 errors.
+
+**Task**: decide whether the canary should advance, wait or roll back, and show the math.
+
+<details>
+<summary>Worked answer</summary>
+
+At the stable version's rate, 3,000 requests would produce on average 3,000 × 0.005 = **15 errors**. Rare, independent errors roughly follow a Poisson distribution, where the standard deviation is the square root of the mean: √15 ≈ 3.9. The canary had 27, so (27 − 15) ÷ 3.9 ≈ **3.1 standard deviations** above expected. That is very unlikely to be chance.
+
+The decision is to **roll back** and investigate. The canary's rate is 27 ÷ 3,000 = 0.9%, almost double the stable one.
+
+Two caveats. First, with few requests the math decides nothing: after 1 minute (300 requests), the expected count would be 1.5 errors, and 3 errors wouldn't say much. That's why a canary needs enough time or traffic. Second, compare against the stable version **over the same period**, not the weekly average: a payment provider acting up at that moment affects both versions. Canary analysis tools automate exactly this comparison. See [deployment strategies](../../delivery/deployment-strategies/).
+
+</details>
+
+## 3. Renaming a column without downtime
+
+The `customers` table has a `tax_id` column, and the product now accepts foreign customers, who have other kinds of ID. The team wants to rename it to `document`. There are 12 application instances, and the deploy is gradual: for a few minutes, old and new versions run side by side.
+
+**Task**: describe the sequence of steps to make the change without downtime.
+
+<details>
+<summary>Worked answer</summary>
+
+A plain `ALTER TABLE ... RENAME COLUMN` breaks the old instances the moment it runs, because they still look for `tax_id`. The way out is the **expand and contract** pattern, with every step compatible with the previous version:
+
+1. **Expand**: create the `document` column, allowing nulls. No code changes.
+2. **Write to both**: deploy a version that writes to `tax_id` and `document` and still reads from `tax_id`.
+3. **Copy the past**: a job fills `document` on old rows, in small batches so as not to lock the table.
+4. **Read from the new one**: deploy a version that reads from `document` and still writes to both, just in case.
+5. **Stop using the old one**: drop the `NOT NULL` constraint on `tax_id`, if any, and deploy a version that only uses `document`.
+6. **Contract**: after an observation period, drop `tax_id`.
+
+Up to step 5, every step can be undone without losing data, and at no point does a running version look for a column that doesn't exist. The cost is turning a one-line change into five or six deploys spread over days. See [deployment strategies](../../delivery/deployment-strategies/).
+
+</details>
+
+## 4. The field the old app reads
+
+The orders API returns `{"total": 129.90}`. The team wants to switch to `{"orderTotal": {"amount": "129.90", "currency": "BRL"}}` to support several currencies. The mobile app reads `total`. According to app store statistics, 18% of users are still on app versions from six months ago.
+
+**Task**: plan the change and explain how contract tests help.
+
+<details>
+<summary>Worked answer</summary>
+
+The key point is that the team **doesn't control when apps get updated**. Switching the field in one go breaks checkout for 18% of users. And rolling back the server doesn't help either: then the new app versions, which already expect `orderTotal`, break.
+
+The plan:
+
+1. **Add without removing**: the API returns `total` and `orderTotal` together. An additive change breaks nobody.
+2. **Update the app**: the new version reads `orderTotal`.
+3. **Measure before removing**: record which app version calls the API (through a version header) and track how many requests still come from versions that only read `total`.
+4. **Remove on a clear criterion**: only drop `total` when that usage falls below an agreed threshold, or when old versions are blocked by an "update the app" screen.
+
+**Consumer-driven contract tests** make this automatic. Each app version still in use publishes the contract of what it reads ("an order has a numeric `total`"). The API's pipeline checks all of those contracts and fails if someone removes `total` while an active contract depends on it. The error shows up in the build, not in production. See [contract testing](../../delivery/contract-testing/).
+
+</details>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the change failure rate?', a: 'The share of production deploys that needed immediate intervention, such as a rollback or an urgent fix.' },
+    { q: 'Why use the median rather than the mean for recovery time?', a: 'Because a few long cases pull the mean up and hide the typical behavior; the median shows the case in the middle.' },
+    { q: 'Direct rename or expand and contract to change a column?', a: 'Expand and contract whenever old and new versions run side by side: every step stays compatible with the previous version, and nothing looks for a missing column.' },
+    { q: 'What happens if the API removes a field that old app versions still read?', a: 'Users on those versions get errors until the field comes back, and the team can\'t force them to update. That\'s why a field is only removed after measuring that almost nobody reads it.' },
+  ]}
+/>
+
+<Related slugs={['delivery/dora-metrics', 'delivery/deployment-strategies', 'delivery/contract-testing', 'delivery/ci-cd']} />
+
+## Further reading
+
+- DORA, [*DORA's software delivery performance metrics*](https://dora.dev/guides/dora-metrics/).
+- Danilo Sato, [*Parallel Change*](https://martinfowler.com/bliki/ParallelChange.html), on the expand and contract pattern.
+- [Pact](https://docs.pact.io/), documentation for the consumer-driven contract testing tool.

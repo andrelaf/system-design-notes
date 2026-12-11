@@ -1,0 +1,100 @@
+---
+title: Domínios e times
+description: Quatro problemas com resposta comentada sobre subdomínios, mapa de contextos, topologia de times e a Lei de Conway.
+level: intermediate
+sidebar:
+  order: 8
+---
+
+import { TLDR, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quatro problemas sobre a fronteira entre negócio, software e pessoas: decidir o que construir e o que comprar classificando **subdomínios**, escolher o padrão de integração certo num **mapa de contextos**, reorganizar times sobrecarregados com **Team Topologies** e prever o que a **Lei de Conway** fará com uma proposta de times por camada técnica.
+</TLDR>
+
+## 1. Construir ou comprar
+
+Um app de entrega de comida tem 30 desenvolvedores. O backlog do próximo ano tem cinco frentes: o algoritmo que escolhe qual entregador leva cada pedido, o cadastro de restaurantes, o login com redes sociais, o processamento de pagamentos com cartão e o painel interno de atendimento.
+
+**Tarefa**: classifique cada frente como subdomínio núcleo, de suporte ou genérico e diga onde o time deve investir.
+
+<details>
+<summary>Resposta comentada</summary>
+
+- **Núcleo**: o algoritmo de despacho (a escolha do entregador). É o que diferencia o app: entregas mais rápidas com menos entregadores ociosos. Merece os melhores engenheiros, código próprio e modelagem cuidadosa.
+- **Suporte**: o cadastro de restaurantes e o painel de atendimento. São específicos do negócio, então não há produto pronto que sirva bem, mas não trazem vantagem competitiva. Construa simples, sem sofisticar.
+- **Genérico**: login e pagamentos com cartão. Todo mundo precisa e ninguém ganha clientes por fazer melhor. Compre: um provedor de identidade e um gateway de pagamento.
+
+A regra que sai da classificação é concentrar o esforço caro onde ele vira vantagem. Um erro comum é o contrário: o time passa seis meses construindo um sistema de login próprio e terceiriza o despacho para uma biblioteca genérica. Veja [DDD estratégico](../../domains-teams/strategic-ddd/).
+
+</details>
+
+## 2. O mainframe das apólices
+
+Uma seguradora está construindo um sistema novo de sinistros (pedidos de indenização). Ele precisa ler as apólices num mainframe de 25 anos, cujos campos têm nomes como `CD-SIT-APL-03` e cujo significado muda conforme o produto. O time do mainframe não tem orçamento para mudar nada. O sistema também precisa enviar pagamentos de indenização pela API de um banco parceiro, que é bem documentada e usada por centenas de clientes.
+
+**Tarefa**: defina o padrão de relação com cada sistema e justifique.
+
+<details>
+<summary>Resposta comentada</summary>
+
+- **Mainframe de apólices → sinistros**: **camada anticorrupção** (ACL, do inglês *anti-corruption layer*). O mainframe é o upstream (o lado cujo modelo o outro precisa seguir, em geral quem fornece o dado ou o serviço), não vai mudar e tem um modelo confuso. Se o sistema de sinistros usar `CD-SIT-APL-03` direto, o legado contamina o modelo novo. A ACL é um módulo de tradução na fronteira: lê o formato do mainframe e entrega ao domínio uma `Apolice` com `situacao: ATIVA | SUSPENSA | CANCELADA`. Quando o mainframe for substituído, só a ACL muda.
+- **Banco parceiro → sinistros**: **conformista**. Os pagamentos vão de sinistros para o banco, mas o banco é o upstream: é o modelo dele que vale, e o sistema de sinistros se adapta. A API do banco é estável, bem documentada e não vai se adaptar a um cliente entre centenas. Traduzir tudo custaria esforço sem ganho; o sistema de sinistros adota o modelo do banco para pagamentos, que nem é parte do núcleo dele.
+
+A diferença entre os dois casos está na qualidade e na estabilidade do modelo de fora. Um modelo ruim e instável pede tradução; um modelo bom e estável pode ser adotado. Veja [DDD estratégico](../../domains-teams/strategic-ddd/).
+
+</details>
+
+## 3. Seis times, sessenta serviços
+
+Uma empresa de software para varejo tem seis times de produto com 6 a 7 pessoas cada. Cada time cuida de cerca de 10 serviços, mantém seus próprios pipelines e clusters de Kubernetes e configura seu próprio monitoramento. As entregas desaceleraram; em todo incidente, alguém chama a única pessoa da empresa que entende de infraestrutura. Integrar uma pessoa nova leva quatro meses.
+
+**Tarefa**: diagnostique o problema e proponha uma reorganização.
+
+<details>
+<summary>Resposta comentada</summary>
+
+O diagnóstico é **carga cognitiva** (o volume de coisas que um time precisa dominar ao mesmo tempo) acima do limite. Cada time precisa dominar o negócio e, ao mesmo tempo, Kubernetes, pipelines e observabilidade. Os sinais clássicos estão todos aí: muitos serviços por time, um especialista único chamado em todo incidente e quatro meses para integrar uma pessoa nova.
+
+Uma proposta:
+
+- **Time de plataforma**: 5 a 6 pessoas, incluindo quem hoje resolve os incidentes de infraestrutura. O time oferece cluster, pipeline padrão e observabilidade **como serviço**: um time de produto cria um serviço novo a partir de um modelo pronto, sem abrir ticket. A plataforma é um produto interno, com documentação e metas de atendimento.
+- **Times de produto alinhados a fluxos de negócio** (*stream-aligned*): continuam donos dos seus serviços, mas deixam de operar a infraestrutura de base. Vale revisar os ~60 serviços e juntar os que sempre mudam juntos.
+- **Time habilitador** (*enabling*): dois especialistas passam algumas semanas com cada time, ajudando a adotar a plataforma e as práticas de observabilidade, e seguem para o próximo. Em 3 a 6 meses, todos foram atendidos.
+
+A meta não é centralizar tudo: é tirar dos times de produto o que é repetido e não diferencia. Os riscos são a plataforma virar um gargalo de tickets ou empurrar ferramentas que ninguém pediu. Por isso ela precisa ser tratada como produto, com os times de produto como clientes. Veja [Team Topologies](../../domains-teams/team-topologies/).
+
+</details>
+
+## 4. Times por camada
+
+Para acelerar um novo checkout, a diretoria propõe três times: um de front-end, um de back-end e um de banco de dados, "cada um especialista no que faz".
+
+**Tarefa**: preveja o efeito dessa estrutura na arquitetura e nas entregas, e proponha uma alternativa.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Pela **Lei de Conway**, a arquitetura tende a copiar a estrutura de comunicação da organização. Com times por camada, cada funcionalidade (por exemplo, "aceitar cupom no checkout") exige mudanças nos três times. Isso significa três backlogs, três prioridades e entregas que esperam a camada mais lenta. As interfaces entre camadas viram contratos negociados em reuniões, e a arquitetura endurece nessas fronteiras técnicas, que não correspondem a nenhuma fronteira de negócio.
+
+A alternativa é a **manobra inversa de Conway**: desenhar os times de acordo com a arquitetura desejada. Um time de checkout com front-end, back-end e alguém forte em dados entrega o cupom de ponta a ponta. O conhecimento especializado continua existindo, organizado em comunidades de prática (grupos que juntam os especialistas de vários times) ou num time habilitador, sem virar uma fila de espera. Veja [Team Topologies e a Lei de Conway](../../domains-teams/team-topologies/).
+
+</details>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma camada anticorrupção?', a: 'Um módulo de tradução na fronteira entre contextos que converte o modelo de um sistema externo ou legado no modelo próprio, para que os termos de fora não contaminem o domínio.' },
+    { q: 'Por que comprar soluções para subdomínios genéricos?', a: 'Porque eles não trazem vantagem competitiva: o esforço gasto em construí-los sai do núcleo, que é onde o investimento vira diferencial.' },
+    { q: 'ACL ou conformista diante de uma API externa?', a: 'Conformista quando o modelo de fora é bom e estável e a integração não é parte do núcleo; ACL quando ele é confuso, instável ou ameaça o modelo do seu domínio.' },
+    { q: 'O que acontece quando times são organizados por camada técnica?', a: 'Cada funcionalidade depende de vários times, as entregas esperam a camada mais lenta e a arquitetura endurece nas fronteiras técnicas, como prevê a Lei de Conway.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'domains-teams/team-topologies', 'domains-teams/wardley-maps', 'domains-teams/event-storming']} />
+
+## Para aprofundar
+
+- Melvin Conway, [*How Do Committees Invent?*](https://www.melconway.com/Home/Committees_Paper.html) (1968), o artigo original da lei.
+- [Team Topologies, *Key Concepts*](https://teamtopologies.com/key-concepts), dos autores do livro.

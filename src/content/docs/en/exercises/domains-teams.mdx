@@ -1,0 +1,100 @@
+---
+title: Domains and teams
+description: Four problems with worked answers on subdomains, context maps, team topology and Conway's law.
+level: intermediate
+sidebar:
+  order: 8
+---
+
+import { TLDR, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Four problems on the boundary between business, software and people: deciding what to build and what to buy by classifying **subdomains**, picking the right integration pattern on a **context map**, reorganizing overloaded teams with **Team Topologies** and predicting what **Conway's law** will do to a proposal for teams split by technical layer.
+</TLDR>
+
+## 1. Build or buy
+
+A food delivery app has 30 developers. Next year's backlog has five fronts: the algorithm that picks which courier takes each order, restaurant onboarding, social login, card payment processing and the internal customer support dashboard.
+
+**Task**: classify each front as a core, supporting or generic subdomain and say where the team should invest.
+
+<details>
+<summary>Worked answer</summary>
+
+- **Core**: the dispatch algorithm (choosing the courier). It is what sets the app apart: faster deliveries with fewer idle couriers. It deserves the best engineers, in-house code and careful modeling.
+- **Supporting**: restaurant onboarding and the support dashboard. They are specific to the business, so no off-the-shelf product fits well, but they bring no competitive edge. Build them simple, without gold-plating.
+- **Generic**: login and card payments. Everyone needs them and nobody wins customers by doing them better. Buy: an identity provider and a payment gateway.
+
+The rule that comes out of the classification is to spend expensive effort where it becomes an advantage. A common mistake is the reverse: the team spends six months building its own login system and outsources dispatch to a generic library. See [strategic DDD](../../domains-teams/strategic-ddd/).
+
+</details>
+
+## 2. The policy mainframe
+
+An insurer is building a new claims system. It has to read policies from a 25-year-old mainframe whose fields have names like `CD-SIT-APL-03` and whose meaning changes from product to product. The mainframe team has no budget to change anything. The system also has to send claim payouts through a partner bank's API, which is well documented and used by hundreds of clients.
+
+**Task**: define the relationship pattern with each system and justify it.
+
+<details>
+<summary>Worked answer</summary>
+
+- **Policy mainframe → claims**: **anti-corruption layer** (ACL). The mainframe is upstream (the side whose model the other has to follow, usually the one supplying the data or service), won't change and has a confusing model. If the claims system uses `CD-SIT-APL-03` directly, the legacy contaminates the new model. The ACL is a translation module at the boundary: it reads the mainframe's format and hands the domain a `Policy` with `status: ACTIVE | SUSPENDED | CANCELLED`. When the mainframe is replaced, only the ACL changes.
+- **Partner bank → claims**: **conformist**. Payouts flow from claims to the bank, but the bank is upstream: its model rules and the claims system adapts. The bank's API is stable, well documented and won't adapt to one client among hundreds. Translating everything would cost effort for no gain; the claims system adopts the bank's model for payouts, which isn't part of its core anyway.
+
+The difference between the two cases is the quality and stability of the outside model. A bad, unstable model calls for translation; a good, stable one can be adopted. See [strategic DDD](../../domains-teams/strategic-ddd/).
+
+</details>
+
+## 3. Six teams, sixty services
+
+A retail software company has six product teams of 6 to 7 people each. Each team looks after about 10 services, maintains its own pipelines and Kubernetes clusters and sets up its own monitoring. Delivery has slowed down; in every incident, someone calls the one person in the company who understands the infrastructure. Onboarding a new hire takes four months.
+
+**Task**: diagnose the problem and propose a reorganization.
+
+<details>
+<summary>Worked answer</summary>
+
+The diagnosis is **cognitive load** (how much a team has to keep in its head at once) past the limit. Each team has to master the business and, at the same time, Kubernetes, pipelines and observability. The classic signs are all there: many services per team, a single expert called into every incident and four months to onboard a new hire.
+
+A proposal:
+
+- **Platform team**: 5 to 6 people, including whoever handles the infrastructure incidents today. The team offers the cluster, a standard pipeline and observability **as a service**: a product team creates a new service from a ready-made template, without filing a ticket. The platform is an internal product, with documentation and service targets.
+- **Stream-aligned product teams** (aligned to a business flow): they still own their services but stop running the base infrastructure. It is worth reviewing the ~60 services and merging the ones that always change together.
+- **Enabling team**: two specialists spend a few weeks with each team helping it adopt the platform and observability practices, then move on to the next. Within 3 to 6 months every team has been covered.
+
+The goal is not to centralize everything: it is to take away from product teams what is repetitive and doesn't differentiate. The risks are the platform becoming a ticket bottleneck or pushing tools nobody asked for, which is why it must be run as a product, with product teams as its customers. See [Team Topologies](../../domains-teams/team-topologies/).
+
+</details>
+
+## 4. Teams by layer
+
+To speed up a new checkout, leadership proposes three teams: front end, back end and database, "each one expert in what it does".
+
+**Task**: predict the effect of this structure on the architecture and on delivery, and propose an alternative.
+
+<details>
+<summary>Worked answer</summary>
+
+By **Conway's law**, architecture tends to copy the organization's communication structure. With teams by layer, every feature (say, "accept a coupon at checkout") needs changes from all three teams. That means three backlogs, three sets of priorities and deliveries that wait on the slowest layer. The interfaces between layers become contracts negotiated in meetings, and the architecture hardens along technical boundaries that match no business boundary.
+
+The alternative is the **inverse Conway maneuver**: design the teams to match the architecture you want. A checkout team with front-end, back-end and someone strong in data delivers the coupon end to end. Specialist knowledge still exists, organized in communities of practice (groups that bring together specialists from several teams) or in an enabling team, without becoming a waiting line. See [Team Topologies and Conway's law](../../domains-teams/team-topologies/).
+
+</details>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is an anti-corruption layer?', a: 'A translation module at the boundary between contexts that converts an external or legacy system\'s model into your own, so outside terms don\'t contaminate the domain.' },
+    { q: 'Why buy solutions for generic subdomains?', a: 'Because they bring no competitive edge: effort spent building them comes out of the core, which is where investment turns into an advantage.' },
+    { q: 'ACL or conformist when facing an external API?', a: 'Conformist when the outside model is good and stable and the integration isn\'t part of your core; ACL when it is confusing, unstable or threatens your domain model.' },
+    { q: 'What happens when teams are organized by technical layer?', a: 'Every feature depends on several teams, delivery waits on the slowest layer and the architecture hardens along technical boundaries, as Conway\'s law predicts.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'domains-teams/team-topologies', 'domains-teams/wardley-maps', 'domains-teams/event-storming']} />
+
+## Further reading
+
+- Melvin Conway, [*How Do Committees Invent?*](https://www.melconway.com/Home/Committees_Paper.html) (1968), the original paper behind the law.
+- [Team Topologies, *Key Concepts*](https://teamtopologies.com/key-concepts), from the book's authors.

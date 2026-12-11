@@ -1,0 +1,111 @@
+---
+title: Entrega
+description: Quatro problemas com resposta comentada sobre métricas DORA, análise de canary, migração de esquema sem parada e evolução de contratos de API.
+level: intermediate
+sidebar:
+  order: 9
+---
+
+import { TLDR, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quatro problemas sobre colocar mudanças em produção com segurança: calcular e interpretar as **métricas DORA** (do programa de pesquisa DevOps Research and Assessment) de um mês, decidir se um **canary** está pior que a versão estável, renomear uma coluna **sem parar o sistema** e mudar um campo de API sem quebrar **apps antigos** que continuam instalados nos celulares.
+</TLDR>
+
+## 1. As métricas do mês
+
+Em novembro, o time de pedidos fez 40 deploys em produção, em 20 dias úteis. Seis deles precisaram de rollback ou correção urgente, com tempos de recuperação de 12, 18, 25, 30, 40 e 90 minutos. Quatro das seis falhas foram resolvidas com um deploy de correção não planejado, e as outras duas com rollback. Esses quatro deploys de correção fazem parte dos 40. O lead time (do commit até produção) teve mediana de 26 horas.
+
+**Tarefa**: calcule a frequência de deploy, a taxa de falha de mudança, o tempo de recuperação e a taxa de retrabalho. Depois, diga o que você investigaria primeiro.
+
+<details>
+<summary>Resposta comentada</summary>
+
+- **Frequência de deploy**: 40 ÷ 20 = 2 deploys por dia útil.
+- **Taxa de falha de mudança**: 6 ÷ 40 = 15%.
+- **Tempo de recuperação de deploy com falha**: em ordem, 12, 18, 25, 30, 40, 90. Com seis valores, a mediana é a média dos dois do meio: (25 + 30) ÷ 2 = 27,5 min. A média daria 35,8 min, puxada pelo caso de 90 min; por isso se usa a mediana.
+- **Taxa de retrabalho de deploy** (deploys não planejados, feitos só por causa de um incidente, sobre o total): 4 ÷ 40 = 10%.
+
+A vazão é boa: 2 deploys por dia com lead time de cerca de um dia. O ponto mais fraco é a estabilidade: 15% dos deploys falham. Eu investigaria as seis falhas juntas, procurando um padrão: mesma parte do código, falta de teste em algum fluxo, migrações de banco. E olharia o caso de 90 min, para entender por que o rollback não foi rápido. O erro seria reagir freando a frequência de deploys: lotes maiores tendem a falhar mais, não menos. Veja [métricas DORA](../../delivery/dora-metrics/).
+
+</details>
+
+## 2. O canary está pior?
+
+O serviço de checkout recebe 6.000 requisições por minuto. Uma versão nova entra em canary: só 5% do tráfego vai para ela, enquanto o resto continua na versão estável. Nos mesmos 10 minutos, a versão estável teve taxa de erro de 0,5%. Depois de 10 minutos, o canary atendeu 3.000 requisições e teve 27 erros.
+
+**Tarefa**: decida se o canary deve avançar, esperar ou voltar, e mostre a conta.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Com a taxa da versão estável, 3.000 requisições produziriam em média 3.000 × 0,005 = **15 erros**. Erros raros e independentes seguem aproximadamente uma distribuição de Poisson, em que o desvio padrão é a raiz da média: √15 ≈ 3,9. O canary teve 27, ou seja, (27 − 15) ÷ 3,9 ≈ **3,1 desvios padrão** acima do esperado. Isso dificilmente é acaso.
+
+A decisão é **voltar** (rollback) e investigar. A taxa do canary é 27 ÷ 3.000 = 0,9%, quase o dobro da estável.
+
+Dois cuidados. Primeiro, com poucas requisições a conta não decide nada: depois de 1 minuto (300 requisições), o esperado seria 1,5 erro, e 3 erros não diriam muita coisa. Por isso o canary precisa de tempo ou tráfego suficientes. Segundo, compare com a versão estável **no mesmo período**, e não com a média da semana: um provedor de pagamento instável naquele momento afeta as duas versões. Ferramentas de análise de canary automatizam exatamente essa comparação. Veja [estratégias de deploy](../../delivery/deployment-strategies/).
+
+</details>
+
+## 3. Renomear uma coluna sem parar
+
+A tabela `clientes` tem uma coluna `cpf`, e o produto passou a aceitar clientes estrangeiros com outros documentos. O time quer renomeá-la para `documento`. Há 12 instâncias da aplicação, e o deploy é gradual: por alguns minutos, versões nova e antiga rodam juntas.
+
+**Tarefa**: descreva a sequência de passos para fazer a mudança sem indisponibilidade.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Um `ALTER TABLE ... RENAME COLUMN` direto quebra as instâncias antigas no instante em que roda, porque elas ainda procuram `cpf`. A saída é o padrão **expandir e contrair**, com cada passo compatível com a versão anterior:
+
+1. **Expandir**: criar a coluna `documento`, aceitando nulos. Nenhum código muda.
+2. **Gravar nas duas**: fazer deploy de uma versão que grava em `cpf` e em `documento` e ainda lê de `cpf`.
+3. **Copiar o passado**: um job preenche `documento` nas linhas antigas, em lotes pequenos para não travar a tabela.
+4. **Ler da nova**: fazer deploy de uma versão que lê de `documento` e ainda grava nas duas, por segurança.
+5. **Parar de usar a antiga**: remover a restrição `NOT NULL` de `cpf`, se houver, e fazer deploy de uma versão que só usa `documento`.
+6. **Contrair**: depois de um período de observação, apagar `cpf`.
+
+Até o passo 5, cada passo pode ser desfeito sem perder dados, e em nenhum momento uma versão em execução procura uma coluna que não existe. O custo é transformar uma mudança de uma linha em cinco ou seis deploys ao longo de dias. Veja [estratégias de deploy](../../delivery/deployment-strategies/).
+
+</details>
+
+## 4. O campo que o app antigo usa
+
+A API de pedidos devolve `{"total": 129.90}`. O time quer trocar para `{"valorTotal": {"quantia": "129.90", "moeda": "BRL"}}`, para suportar várias moedas. O app de celular lê `total`. Pelas estatísticas da loja de aplicativos, 18% dos usuários ainda estão em versões do app de seis meses atrás.
+
+**Tarefa**: planeje a mudança e diga como testes de contrato ajudam.
+
+<details>
+<summary>Resposta comentada</summary>
+
+O ponto central é que o time **não controla quando os apps são atualizados**. Trocar o campo de uma vez quebra o checkout para 18% dos usuários. E voltar o servidor também não resolve: aí quebram as versões novas do app, que já esperam `valorTotal`.
+
+O plano:
+
+1. **Adicionar sem remover**: a API passa a devolver `total` e `valorTotal` juntos. Mudança aditiva não quebra ninguém.
+2. **Atualizar o app**: a versão nova lê `valorTotal`.
+3. **Medir antes de remover**: registrar qual versão do app chama a API (por um cabeçalho de versão) e acompanhar quantas requisições ainda vêm de versões que só leem `total`.
+4. **Remover com critério**: só retirar `total` quando esse uso cair abaixo de um limite combinado, ou quando as versões antigas forem bloqueadas por uma tela de "atualize o app".
+
+Os **testes de contrato** guiados pelo consumidor tornam isso automático. Cada versão do app ainda em uso publica o contrato do que lê ("o pedido tem `total` numérico"). O pipeline da API verifica todos esses contratos e falha se alguém remover `total` enquanto um contrato ativo depender dele. O erro aparece no build, e não em produção. Veja [testes de contrato](../../delivery/contract-testing/).
+
+</details>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é a taxa de falha de mudança?', a: 'A fração dos deploys em produção que precisaram de intervenção imediata, como rollback ou correção urgente.' },
+    { q: 'Por que usar a mediana, e não a média, no tempo de recuperação?', a: 'Porque poucos casos longos puxam a média para cima e escondem o comportamento típico; a mediana mostra o caso do meio.' },
+    { q: 'Rename direto ou expandir e contrair para mudar uma coluna?', a: 'Expandir e contrair sempre que versões antigas e novas rodam juntas: cada passo continua compatível com a versão anterior, e nada procura uma coluna inexistente.' },
+    { q: 'O que acontece se a API remove um campo que versões antigas do app ainda leem?', a: 'Os usuários dessas versões têm erros até o campo voltar, e o time não pode forçá-los a atualizar. Por isso, só se remove um campo depois de medir que quase ninguém o lê.' },
+  ]}
+/>
+
+<Related slugs={['delivery/dora-metrics', 'delivery/deployment-strategies', 'delivery/contract-testing', 'delivery/ci-cd']} />
+
+## Para aprofundar
+
+- DORA, [*DORA's software delivery performance metrics*](https://dora.dev/guides/dora-metrics/).
+- Danilo Sato, [*Parallel Change*](https://martinfowler.com/bliki/ParallelChange.html), sobre o padrão expandir e contrair.
+- [Pact](https://docs.pact.io/), documentação da ferramenta de testes de contrato guiados pelo consumidor.
