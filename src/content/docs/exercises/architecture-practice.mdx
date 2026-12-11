@@ -1,0 +1,121 @@
+---
+title: Arquitetura e prática
+description: Quatro problemas com resposta comentada sobre monólito modular, cenários de qualidade, registro de decisões e limites de contexto.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quatro problemas sobre decisões de arquitetura que não se resolvem com contas: escolher entre **monólito e microsserviços** para um time pequeno, transformar um requisito vago num **cenário de qualidade** mensurável, registrar uma escolha num **ADR** e descobrir os **contextos delimitados** escondidos atrás de uma palavra.
+</TLDR>
+
+## 1. Microsserviços para seis pessoas
+
+Uma startup de agendamento para clínicas tem seis desenvolvedores, um produto em busca de encaixe no mercado e deploy uma vez por semana. O tech lead propõe começar com oito microsserviços "para escalar depois".
+
+**Tarefa**: avalie a proposta e sugira uma alternativa.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Oito serviços para seis pessoas trazem os custos de um sistema distribuído (rede entre serviços, deploys coordenados, rastreamento, consistência entre bancos) sem os benefícios, que aparecem quando **times diferentes** precisam fazer deploy de forma independente. E com o produto ainda mudando, as fronteiras escolhidas hoje provavelmente estarão erradas em seis meses; mover código entre módulos é barato, mover entre serviços é caro.
+
+A alternativa é um **monólito modular**: um só deploy, com módulos (agenda, pacientes, cobrança) que só se comunicam por interfaces públicas e não leem as tabelas uns dos outros. Uma verificação automática no build barra dependências proibidas. Quando um módulo precisar escalar ou ganhar um time próprio, ele já tem fronteira clara para ser extraído. Veja [monólito e microsserviços](../../architecture/monolith-microservices/).
+
+</details>
+
+## 2. "O sistema precisa ser rápido"
+
+O documento de requisitos do novo app de farmácia diz: "o sistema precisa ser rápido e estar sempre disponível".
+
+**Tarefa**: reescreva os dois requisitos como cenários de qualidade testáveis.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Um cenário de qualidade diz o estímulo, a condição e a resposta medida.
+
+- **Desempenho**: "Com 2.000 usuários simultâneos, a busca de medicamentos responde em até 300 ms para 95% das requisições e em até 1 s para 99%."
+- **Disponibilidade**: "Se uma zona de disponibilidade (um data center isolado dentro da região) cair, o app volta a aceitar pedidos em até 2 minutos, sem perder pedidos já confirmados. Meta mensal: 99,9% das requisições de pedido com sucesso."
+
+"Sempre disponível" virou um número que tem custo e pode ser verificado. Isso permite discutir se 99,9% basta ou se vale pagar por 99,99%, e testar o cenário num exercício de caos. Veja [atributos de qualidade](../../architecture-practice/quality-attributes/).
+
+</details>
+
+## 3. O ADR da fila
+
+O time decidiu usar RabbitMQ, e não Kafka, para os jobs de geração de relatórios em PDF. Daqui a um ano, ninguém vai lembrar por quê.
+
+**Tarefa**: escreva o esqueleto do ADR (registro de decisão de arquitetura).
+
+<details>
+<summary>Resposta comentada</summary>
+
+```
+# ADR 014: RabbitMQ para os jobs de relatórios
+
+Status: aceito (2026-12-10)
+
+Contexto
+Relatórios em PDF levam de 5 s a 3 min para gerar. São ~20 mil por dia,
+cada job tem um único consumidor, precisa de retentativa individual e
+alguns clientes pagam por prioridade. O time já opera RabbitMQ para e-mail.
+
+Decisão
+Usar uma fila RabbitMQ com prioridade e DLQ, consumida por workers
+com autoscaling pelo tamanho da fila.
+
+Alternativas consideradas
+- Kafka: bom para vários consumidores e releitura, que não precisamos;
+  sem prioridade nem reenvio individual simples.
+- Tabela no banco como fila: simples, mas disputa locks com o OLTP.
+
+Consequências
++ Prioridade e reenvio por job nativos; nenhuma infraestrutura nova.
+- Sem histórico de jobs na fila: guardamos o status no banco.
+- Revisar se surgirem consumidores múltiplos para os mesmos eventos.
+```
+
+No ADR, DLQ é a fila para onde vão os jobs que esgotaram as tentativas, e OLTP é o banco transacional da aplicação. O que dá valor ao ADR é o contexto e as alternativas descartadas: daqui a um ano, quem ler sabe sob quais condições a decisão faz sentido e quando revê-la. Veja [ADRs e RFCs](../../architecture-practice/adr-rfc/).
+
+</details>
+
+## 4. Um "produto", três significados
+
+Numa loja online, "produto" aparece em três times. O catálogo fala de nome, fotos e descrição. O estoque fala de quantidade por depósito e lote. A logística fala de peso, dimensões e se é frágil. Hoje existe uma única tabela `produtos` com 90 colunas que os três alteram.
+
+**Tarefa**: identifique os contextos delimitados e como eles devem se integrar.
+
+<details>
+<summary>Resposta comentada</summary>
+
+São três **contextos delimitados** (bounded contexts), cada um com seu próprio modelo de produto:
+
+- **Catálogo**: `Produto` com nome, fotos, descrição e categoria. É dono do cadastro e do identificador (SKU).
+- **Estoque**: `ItemDeEstoque` com SKU, depósito, lote e quantidade.
+- **Logística**: `Volume` com SKU, peso, dimensões e restrições de transporte.
+
+A integração passa pelo **SKU** como identificador comum e por eventos: quando o catálogo cria um produto, publica `ProdutoCadastrado`, e os outros contextos criam os seus registros. Cada contexto guarda só o que usa. A tabela de 90 colunas vira três modelos menores, e cada time muda o seu sem quebrar os outros. Se a logística consumir dados de uma transportadora externa, uma camada anticorrupção (código de tradução na fronteira) converte o modelo da transportadora para o modelo da logística, sem que os termos de fora vazem para dentro. Veja [DDD estratégico](../../domains-teams/strategic-ddd/).
+
+</details>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um monólito modular?', a: 'Uma aplicação com um só deploy, dividida em módulos que só se comunicam por interfaces públicas e não compartilham tabelas, o que permite extraí-los depois.' },
+    { q: 'Por que um ADR registra as alternativas descartadas?', a: 'Porque é isso que permite, no futuro, saber sob quais condições a decisão fazia sentido e reconhecer quando elas mudaram.' },
+    { q: 'Monólito modular ou microsserviços para um time de seis pessoas?', a: 'Monólito modular: microsserviços cobram os custos de um sistema distribuído e só se pagam quando vários times precisam de deploys independentes.' },
+    { q: 'O que acontece quando três times alteram a mesma tabela de produtos?', a: 'Cada mudança arrisca quebrar os outros, as reuniões de coordenação crescem e o modelo vira uma soma de interesses. Separar contextos, cada um com seu modelo, devolve a autonomia.' },
+  ]}
+/>
+
+<Related slugs={['architecture/monolith-microservices', 'architecture-practice/quality-attributes', 'architecture-practice/adr-rfc', 'domains-teams/strategic-ddd']} />
+
+## Para aprofundar
+
+- Michael Nygard, [*Documenting Architecture Decisions*](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions), o texto que popularizou os ADRs.
+- [Análise de trade-offs](../../architecture-practice/tradeoff-analysis/), nesta base.

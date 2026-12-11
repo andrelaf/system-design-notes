@@ -28,7 +28,8 @@ Três tipos, definidos pela pasta. O verificador (`scripts/check-notes.py`) cobr
 |---|---|---|
 | Conceito | qualquer trilha | TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related |
 | Estudo de caso | `case-studies/` | TLDR, Tradeoffs, Pitfall, Flashcards, Related |
-| Referência | `toolbox/` | TLDR, Flashcards, Related |
+| Referência | `toolbox/`, `exercises/` | TLDR, Flashcards, Related |
+| Guia de decisão | `decisions/` | como Conceito; o corpo traz perguntas que decidem, árvore de decisão e tabela comparativa |
 
 Esqueleto de uma nota de conceito (PT):
 
@@ -69,6 +70,10 @@ Três a cinco frases, sem jargão não explicado.
 
 Em EN: import de `'../../../../components'`, títulos `## Practice questions` e `## Further reading`.
 Em strings JSX com aspas simples, escape apóstrofos (`'it\'s'`).
+
+Exercícios (`exercises/`) trazem 4 problemas numerados (`## 1. Título`), cada um com cenário, tarefa e a
+resposta comentada num `<details><summary>Resposta comentada</summary>...</details>` (EN: `Worked answer`),
+com linha em branco antes e depois do conteúdo interno.
 
 Estudos de caso usam as seções `Requisitos`, `Estimativas`, `Arquitetura`, `Aprofundamentos`
 (EN: `Requirements`, `Estimates`, `Architecture`, `Deep dives`) no lugar de "O problema/Como funciona".

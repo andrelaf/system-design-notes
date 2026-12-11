@@ -1,0 +1,109 @@
+---
+title: Estimates and capacity
+description: Four problems with worked answers on traffic and storage math, Little's law, availability in series and queues that pile up.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Four problems to practice the math that shows up in every system design: **traffic and storage** from user counts, **concurrency** with Little's law, **availability** of dependencies in series and a **queue** that piles up during a spike. Try them with pen and paper before opening the answer; the goal is the right order of magnitude, not the decimal place.
+</TLDR>
+
+## 1. Photos in a classifieds app
+
+A classifieds app has 5 million daily active users. Of those, 10% post one listing a day, with 4 photos of 500 KB each (already compressed). Each user views 40 listings a day, and each listing in the feed shows a 50 KB thumbnail.
+
+**Task**: estimate listings per second, photo storage per day and per year, views per second at peak (factor 3) and outbound bandwidth for thumbnails.
+
+<details>
+<summary>Worked answer</summary>
+
+Using 1 day ≈ 10⁵ seconds:
+
+| Item | Math | Result |
+|---|---|---|
+| Listings per day | 5 × 10⁶ × 10% | 500 thousand |
+| Listings per second | 5 × 10⁵ ÷ 10⁵ | ~5/s (20 photos/s) |
+| Photos per day | 500 thousand × 4 | 2 million |
+| Storage per day | 2 × 10⁶ × 500 KB | ~1 TB |
+| Storage per year | 1 TB × 365 | ~365 TB, before replicas |
+| Views per second | 5 × 10⁶ × 40 ÷ 10⁵ | ~2,000/s, ~6,000/s at peak |
+| Thumbnail bandwidth | 6,000/s × 50 KB | ~300 MB/s at peak |
+
+The conclusions matter more than the numbers. Writes are small (5 listings per second), but storage grows fast: photos go to **object storage** (such as S3), never to the database, which keeps only the URL. And 300 MB/s of thumbnails call for a **CDN** in front, or the origin pays for all that bandwidth.
+
+</details>
+
+## 2. How many instances for an API
+
+A shipping-quote API receives 3,000 requests per second at peak, with an average latency of 80 ms. Each instance handles at most 50 concurrent requests, and the team wants to run at 70% of capacity to keep headroom.
+
+**Task**: how many instances are needed? And if one carrier slows down and average latency rises to 400 ms?
+
+<details>
+<summary>Worked answer</summary>
+
+By [Little's law](../../performance/littles-law/), requests in flight = rate × time:
+
+- **Normal**: 3,000/s × 0.08 s = 240 concurrent requests. With 50 per instance at 70%, each instance takes 35, so 240 ÷ 35 ≈ 7 instances.
+- **Slow carrier**: 3,000/s × 0.4 s = 1,200 concurrent, or about 35 instances.
+
+The lesson is that **latency turns into capacity**: the same arrival rate needs five times more instances when response time grows fivefold. If autoscaling cannot keep up, instances run out and the API falls over. A short timeout on the carrier call (say, 300 ms) caps the effect: in the worst case, 3,000/s × 0.3 s = 900 concurrent, about 26 instances. Still expensive, but a number you can plan for.
+
+</details>
+
+## 3. Checkout availability
+
+Checkout calls four services in series: cart, inventory, payments and coupons. Each has 99.9% availability and failures are independent.
+
+**Task**: what is checkout's availability and how much downtime does that mean in a 30-day month? What changes if coupons becomes optional (the order goes through without the discount when the coupons service fails)?
+
+<details>
+<summary>Worked answer</summary>
+
+In series, availabilities multiply:
+
+- **Four in series**: 0.999⁴ ≈ 0.996, or 99.6%. A month has 43,200 minutes; 0.4% of that is about **173 minutes**, almost 3 hours.
+- **Coupons optional**: 0.999³ ≈ 0.997, or 99.7%, about **130 minutes** a month.
+
+Taking one dependency off the critical path wins back about 43 minutes a month without improving any service. In practice the math is pessimistic: failures tend to coincide (one network outage takes down several services in the same minute), and overlapping minutes do not add up. Still, it shows the rule: **every mandatory synchronous dependency lowers the availability of the whole**. See the [availability calculator](../../toolbox/availability/).
+
+</details>
+
+## 4. The campaign that stalled the login codes
+
+A single notification queue has workers that, together, send 200 messages per second. Marketing launches a campaign of 1.2 million messages, enqueued over 10 minutes. In the middle of it, login codes arrive, which must go out within seconds.
+
+**Task**: what is the queue's maximum size, how long does a login code wait at the worst moment and how do you avoid it?
+
+<details>
+<summary>Worked answer</summary>
+
+- **Campaign inflow**: 1.2 million ÷ 600 s = 2,000 messages per second.
+- **Backlog**: 2,000 − 200 = 1,800 per second, for 600 s, or about **1.08 million** messages queued when the campaign finishes enqueuing.
+- **Code wait**: a code arriving at that moment sits behind everything: 1.08 million ÷ 200/s = 5,400 s, or **an hour and a half**.
+
+[Queueing theory](../../performance/queueing-theory/) explains it: when inflow exceeds outflow, the queue grows without limit and the wait grows with it. The fix is **separate queues by priority**, with workers always draining the transactional one first, and a throughput cap on marketing consumption. More workers help, but do not solve it if the campaign is bigger.
+
+</details>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does Little\'s law state?', a: 'That the average number of items inside a stable system equals the arrival rate times the average time each item spends in it (L = λ × W).' },
+    { q: 'Why do photos go to object storage rather than the database?', a: 'Because the volume (hundreds of TB a year) and the access pattern (large files read whole) cost far less in object storage with a CDN; the database keeps only the reference.' },
+    { q: 'Mandatory or optional synchronous dependency: what is the effect on availability?', a: 'Each mandatory dependency multiplies the availability of the whole by a number below 1. An optional one, with a degraded answer when it fails, drops out of the math.' },
+    { q: 'What happens to the wait in a queue when inflow exceeds worker capacity?', a: 'The queue grows by the difference between inflow and outflow, and the wait for each new message grows with it, until the spike ends and the queue drains.' },
+  ]}
+/>
+
+<Related slugs={['toolbox/estimation', 'performance/littles-law', 'toolbox/availability', 'performance/queueing-theory']} />
+
+## Further reading
+
+- [Back-of-the-envelope estimation](../../toolbox/estimation/) and [latency numbers](../../toolbox/latency-numbers/), in this knowledge base.
+- The case studies, such as the [notification system](../../case-studies/notification-system/), apply this math to a complete design.

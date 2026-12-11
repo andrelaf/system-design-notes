@@ -32,7 +32,7 @@ CARDS = 4
 def kind_of(slug):
     if slug.startswith("case-studies/"):
         return "case-study"
-    if slug.startswith("toolbox/"):
+    if slug.startswith(("toolbox/", "exercises/")):
         return "reference"
     return "concept"
 

@@ -1,0 +1,106 @@
+---
+title: Dados
+description: Quatro problemas com resposta comentada sobre chave de particionamento, atraso de réplica, taxa de acerto do cache e corridas entre transações.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quatro problemas sobre as decisões de dados que mais causam incidentes: escolher a **chave de particionamento**, lidar com o **atraso das réplicas**, dimensionar o banco contando com o **cache** e evitar **corridas entre transações** concorrentes. Cada resposta mostra o raciocínio e a correção mais simples que resolve.
+</TLDR>
+
+## 1. A chave de particionamento dos pedidos
+
+Um marketplace tem 2 bilhões de pedidos e vai particionar a tabela em 32 shards. As consultas mais frequentes são: o cliente vê o próprio histórico (70% das leituras) e o vendedor vê o painel de pedidos recebidos (25%). Há vendedores grandes, com 5% de todos os pedidos.
+
+**Tarefa**: qual chave usar: `pedidoId`, `clienteId` ou `vendedorId`? Como atender a consulta que a chave escolhida não favorece?
+
+<details>
+<summary>Resposta comentada</summary>
+
+- **`pedidoId`**: distribui bem, mas o histórico do cliente e o painel do vendedor viram consultas em todos os 32 shards.
+- **`vendedorId`**: favorece o painel, mas um vendedor com 5% dos pedidos concentra carga num shard só, e o histórico do cliente fica espalhado.
+- **`clienteId`**: atende 70% das leituras num único shard e distribui bem, porque nenhum cliente tem uma fração relevante dos pedidos.
+
+A escolha é **`clienteId`**. O painel do vendedor sai de uma **visão derivada**: um consumidor de [CDC](../../data-advanced/cdc/) copia os pedidos para uma tabela organizada por vendedor, ou para um índice de busca. Ela fica alguns segundos atrasada, o que um painel tolera. Veja [particionamento](../../data/sharding/).
+
+</details>
+
+## 2. O endereço que não mudou
+
+Um usuário altera o endereço de entrega e, dois segundos depois, fecha a compra. O pedido sai com o endereço antigo. As leituras vão para réplicas assíncronas, cujo atraso médio é de 300 ms, mas passa de 3 s nos picos.
+
+**Tarefa**: explique o que aconteceu e proponha duas correções, uma barata e uma mais robusta.
+
+<details>
+<summary>Resposta comentada</summary>
+
+A escrita foi para o líder, mas a leitura do checkout caiu numa réplica que ainda não tinha recebido a mudança. Falta a garantia de **ler as próprias escritas**.
+
+- **Barata**: depois que o usuário grava algo, as leituras dele vão ao líder por alguns segundos (por exemplo, guardando no cookie de sessão o horário da última escrita).
+- **Robusta**: a escrita devolve a versão (ou a posição no log de replicação), e a leitura só é aceita numa réplica que já chegou a essa versão; senão, vai ao líder.
+
+Há ainda uma terceira saída, que talvez seja a melhor aqui: o checkout é uma leitura que **decide uma escrita**, então pode ler sempre do líder. Veja [que consistência cada dado precisa](../../decisions/consistency-per-data/).
+
+</details>
+
+## 3. O banco que dependia do cache
+
+Uma API recebe 10.000 leituras por segundo. O banco aguenta 2.000 consultas por segundo com folga. Um Redis na frente atende o restante.
+
+**Tarefa**: qual a taxa de acerto mínima do cache? O que acontece se o Redis reiniciar vazio, e como se proteger?
+
+<details>
+<summary>Resposta comentada</summary>
+
+- **Taxa mínima**: o banco pode receber no máximo 2.000 das 10.000 leituras, então o cache precisa acertar pelo menos **80%**.
+- **Reinício vazio**: a taxa cai para perto de 0%, as 10.000 leituras vão ao banco, que recebe cinco vezes a capacidade e para de responder. O cache não consegue se aquecer, porque cada falta depende do banco.
+
+Proteções, da mais simples à mais completa:
+
+1. **Coalescer requisições**: só uma requisição busca cada chave ausente; as demais esperam o resultado dela.
+2. **Limitar a vazão** que chega ao banco e recusar o excedente com erro rápido, para que ele continue respondendo.
+3. **Réplicas do Redis** para que um nó que cai não leve o cache inteiro, e aquecimento das chaves mais lidas antes de pôr tráfego.
+
+O ponto central é que, neste desenho, o cache deixou de ser otimização: ele é **capacidade**, e precisa ser tratado com a mesma disponibilidade do banco. Veja [cache](../../data/caching/).
+
+</details>
+
+## 4. O cupom usado 101 vezes
+
+Um cupom pode ser usado no máximo 100 vezes. O código faz, numa transação: conta os usos (`SELECT count(*) FROM usos WHERE cupom = 'NATAL'`), e se for menor que 100, insere um uso. O banco roda com isolamento padrão (read committed). Numa promoção, o cupom foi usado 101 vezes.
+
+**Tarefa**: explique a corrida e proponha duas correções.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Duas transações contam 99 ao mesmo tempo. Cada uma vê 99, porque a inserção da outra ainda não foi confirmada, e as duas inserem. Nenhuma linha foi alterada por ambas, então o banco não detecta conflito. Isso é **write skew**: cada transação decide com base numa leitura que a escrita da outra torna falsa. Também acontece com snapshot isolation, porque cada uma lê uma foto do banco que não inclui a inserção da outra.
+
+- **Contador com escrita condicional**: guarde um contador `vezesUsado` na linha do cupom e faça `UPDATE cupons SET vezesUsado = vezesUsado + 1 WHERE codigo = 'NATAL' AND vezesUsado < 100`. Se nenhuma linha for atualizada, o cupom esgotou. A conferência e a escrita viram uma operação atômica.
+- **Bloquear a linha do cupom**: `SELECT ... FROM cupons WHERE codigo = 'NATAL' FOR UPDATE` antes de contar, o que serializa os usos daquele cupom.
+
+Rodar a transação em **serializable** também resolve, ao custo de retentativas quando houver conflito. Veja [níveis de isolamento](../../data/isolation-levels/).
+
+</details>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é write skew?', a: 'Uma anomalia em que duas transações leem o mesmo dado, decidem com base nele e gravam linhas diferentes, violando juntas uma regra que cada uma respeitava sozinha.' },
+    { q: 'Por que um cache que atende 80% das leituras deixa de ser só otimização?', a: 'Porque o banco foi dimensionado para os 20% restantes; se o cache cair, a carga quintuplica e derruba o banco.' },
+    { q: 'Particionar pela chave da consulta mais frequente ou pela que distribui melhor?', a: 'Pela que atende a consulta mais frequente num shard só, desde que nenhuma chave concentre carga demais. As outras consultas saem de visões derivadas.' },
+    { q: 'O que acontece se o checkout ler o endereço numa réplica 3 s atrasada logo após a alteração?', a: 'O pedido usa o endereço antigo. Leituras que decidem uma escrita, ou que vêm logo após a escrita do próprio usuário, devem ir ao líder.' },
+  ]}
+/>
+
+<Related slugs={['data/sharding', 'data/replication', 'data/caching', 'data/isolation-levels']} />
+
+## Para aprofundar
+
+- [Que consistência cada dado precisa](../../decisions/consistency-per-data/) e [onde e como cachear](../../decisions/caching-strategy/), nos guias de decisão.
+- PostgreSQL, [Transaction Isolation](https://www.postgresql.org/docs/current/transaction-iso.html), sobre o que cada nível garante.

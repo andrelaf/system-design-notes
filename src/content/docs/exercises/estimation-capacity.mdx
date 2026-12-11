@@ -1,0 +1,109 @@
+---
+title: Estimativas e capacidade
+description: Quatro problemas com resposta comentada sobre contas de tráfego e armazenamento, lei de Little, disponibilidade em série e filas que acumulam.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quatro problemas para treinar as contas que aparecem em todo desenho de sistema: **tráfego e armazenamento** a partir de usuários, **concorrência** com a lei de Little, **disponibilidade** de dependências em série e **fila** que acumula num pico. Tente resolver com papel e caneta antes de abrir a resposta; o objetivo é acertar a ordem de grandeza, não a casa decimal.
+</TLDR>
+
+## 1. Fotos de um app de classificados
+
+Um app de classificados tem 5 milhões de usuários ativos por dia. Desses, 10% publicam um anúncio por dia, com 4 fotos de 500 KB cada (já comprimidas). Cada usuário vê 40 anúncios por dia, e cada anúncio na lista mostra uma miniatura de 50 KB.
+
+**Tarefa**: estime as publicações por segundo, o armazenamento de fotos por dia e por ano, as visualizações por segundo no pico (fator 3) e a banda de saída das miniaturas.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Usando 1 dia ≈ 10⁵ segundos:
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Anúncios por dia | 5 × 10⁶ × 10% | 500 mil |
+| Anúncios por segundo | 5 × 10⁵ ÷ 10⁵ | ~5/s (20 fotos/s) |
+| Fotos por dia | 500 mil × 4 | 2 milhões |
+| Armazenamento por dia | 2 × 10⁶ × 500 KB | ~1 TB |
+| Armazenamento por ano | 1 TB × 365 | ~365 TB, sem réplicas |
+| Visualizações por segundo | 5 × 10⁶ × 40 ÷ 10⁵ | ~2.000/s, ~6.000/s no pico |
+| Banda das miniaturas | 6.000/s × 50 KB | ~300 MB/s no pico |
+
+As conclusões importam mais que os números. A escrita é pequena (5 anúncios por segundo), mas o armazenamento cresce rápido: a foto vai para um **armazenamento de objetos** (como S3), nunca para o banco, que guarda só a URL. E 300 MB/s de miniaturas pedem uma **CDN** na frente, senão a origem paga toda essa banda.
+
+</details>
+
+## 2. Quantas instâncias para uma API
+
+Uma API de consulta de frete recebe 3.000 requisições por segundo no pico, com latência média de 80 ms. Cada instância atende no máximo 50 requisições simultâneas, e o time quer rodar a 70% da capacidade para ter folga.
+
+**Tarefa**: quantas instâncias são necessárias? E se uma transportadora ficar lenta e a latência média subir para 400 ms?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Pela [lei de Little](../../performance/littles-law/), requisições em andamento = taxa × tempo:
+
+- **Normal**: 3.000/s × 0,08 s = 240 requisições simultâneas. Com 50 por instância a 70%, cada instância leva 35, então 240 ÷ 35 ≈ 7 instâncias.
+- **Transportadora lenta**: 3.000/s × 0,4 s = 1.200 simultâneas, ou cerca de 35 instâncias.
+
+A lição é que **latência vira capacidade**: a mesma taxa de entrada exige cinco vezes mais instâncias quando o tempo de resposta quintuplica. Se o autoscaling não acompanhar, as instâncias esgotam e a API cai. Um timeout curto para a transportadora (por exemplo, 300 ms) põe um teto nesse efeito: no pior caso, 3.000/s × 0,3 s = 900 simultâneas, cerca de 26 instâncias. Ainda é caro, mas é um número que dá para planejar.
+
+</details>
+
+## 3. Disponibilidade do checkout
+
+O checkout chama em série quatro serviços: carrinho, estoque, pagamentos e cupons. Cada um tem disponibilidade de 99,9% e as falhas são independentes.
+
+**Tarefa**: qual a disponibilidade do checkout e quanto tempo fora do ar isso significa num mês de 30 dias? O que muda se cupons virar opcional (o pedido segue sem desconto quando o serviço de cupons falhar)?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Em série, as disponibilidades se multiplicam:
+
+- **Quatro em série**: 0,999⁴ ≈ 0,996, ou 99,6%. Um mês tem 43.200 minutos; 0,4% disso é cerca de **173 minutos**, quase 3 horas.
+- **Cupons opcional**: 0,999³ ≈ 0,997, ou 99,7%, cerca de **130 minutos** por mês.
+
+Tirar uma dependência do caminho crítico recupera cerca de 43 minutos por mês sem melhorar nenhum serviço. Na prática, a conta é pessimista: falhas costumam coincidir (uma queda de rede derruba vários serviços no mesmo minuto), e minutos sobrepostos não somam. Mesmo assim, ela mostra a regra: **cada dependência síncrona obrigatória reduz a disponibilidade do todo**. Veja a [calculadora de disponibilidade](../../toolbox/availability/).
+
+</details>
+
+## 4. A campanha que travou os códigos de login
+
+Uma fila única de notificações tem workers que, juntos, enviam 200 mensagens por segundo. O marketing dispara uma campanha de 1,2 milhão de mensagens, enfileiradas em 10 minutos. No meio disso chegam os códigos de login, que precisam sair em segundos.
+
+**Tarefa**: qual o tamanho máximo da fila, quanto tempo um código de login espera no pior momento e como evitar isso?
+
+<details>
+<summary>Resposta comentada</summary>
+
+- **Entrada da campanha**: 1,2 milhão ÷ 600 s = 2.000 mensagens por segundo.
+- **Acúmulo**: 2.000 − 200 = 1.800 por segundo, durante 600 s, ou cerca de **1,08 milhão** de mensagens na fila ao fim do disparo.
+- **Espera do código**: um código que entra nesse momento fica atrás de tudo: 1,08 milhão ÷ 200/s = 5.400 s, ou **1 hora e meia**.
+
+A [teoria das filas](../../performance/queueing-theory/) explica: quando a entrada supera a saída, a fila cresce sem limite e a espera cresce junto. A saída é separar **filas por prioridade**, com os workers sempre esvaziando a transacional primeiro, e limitar a vazão de consumo do marketing. Mais workers ajudam, mas não resolvem se a campanha for maior.
+
+</details>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que diz a lei de Little?', a: 'Que o número médio de itens dentro de um sistema estável é igual à taxa de chegada vezes o tempo médio que cada item passa nele (L = λ × W).' },
+    { q: 'Por que fotos vão para um armazenamento de objetos, e não para o banco?', a: 'Porque o volume (centenas de TB por ano) e o padrão de acesso (arquivos grandes, lidos inteiros) custam muito menos num armazenamento de objetos com CDN; o banco guarda só a referência.' },
+    { q: 'Dependência síncrona obrigatória ou opcional: qual o efeito na disponibilidade?', a: 'Cada dependência obrigatória multiplica a disponibilidade do todo por um número menor que 1. Uma opcional, com resposta degradada quando falha, deixa de entrar na conta.' },
+    { q: 'O que acontece com a espera numa fila quando a entrada passa da capacidade dos workers?', a: 'A fila cresce na diferença entre entrada e saída, e a espera de cada nova mensagem cresce junto, até o pico acabar e a fila ser drenada.' },
+  ]}
+/>
+
+<Related slugs={['toolbox/estimation', 'performance/littles-law', 'toolbox/availability', 'performance/queueing-theory']} />
+
+## Para aprofundar
+
+- [Estimativas de ordem de grandeza](../../toolbox/estimation/) e [números de latência](../../toolbox/latency-numbers/), nesta base.
+- Os estudos de caso, como o [sistema de notificações](../../case-studies/notification-system/), aplicam essas contas a um desenho completo.

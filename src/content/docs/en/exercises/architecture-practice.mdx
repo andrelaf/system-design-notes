@@ -1,0 +1,121 @@
+---
+title: Architecture and practice
+description: Four problems with worked answers on modular monoliths, quality scenarios, decision records and context boundaries.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Four problems on architecture decisions that math cannot settle: choosing between a **monolith and microservices** for a small team, turning a vague requirement into a measurable **quality scenario**, recording a choice in an **ADR** and finding the **bounded contexts** hiding behind a single word.
+</TLDR>
+
+## 1. Microservices for six people
+
+A scheduling startup for clinics has six developers, a product still searching for market fit and deploys once a week. The tech lead proposes starting with eight microservices "to scale later".
+
+**Task**: assess the proposal and suggest an alternative.
+
+<details>
+<summary>Worked answer</summary>
+
+Eight services for six people bring the costs of a distributed system (network calls between services, coordinated deploys, tracing, consistency across databases) without the benefits, which show up when **different teams** need to deploy independently. And with the product still changing, the boundaries chosen today will probably be wrong in six months; moving code between modules is cheap, moving it between services is expensive.
+
+The alternative is a **modular monolith**: a single deploy, with modules (scheduling, patients, billing) that only talk through public interfaces and do not read each other's tables. An automated check in the build blocks forbidden dependencies. When a module needs to scale or gets its own team, it already has a clear boundary to be extracted. See [monolith and microservices](../../architecture/monolith-microservices/).
+
+</details>
+
+## 2. "The system must be fast"
+
+The requirements document for a new pharmacy app says: "the system must be fast and always available".
+
+**Task**: rewrite both requirements as testable quality scenarios.
+
+<details>
+<summary>Worked answer</summary>
+
+A quality scenario states the stimulus, the condition and the measured response.
+
+- **Performance**: "With 2,000 concurrent users, medicine search responds within 300 ms for 95% of requests and within 1 s for 99%."
+- **Availability**: "If an availability zone (an isolated data center within the region) goes down, the app is accepting orders again within 2 minutes, without losing orders already confirmed. Monthly target: 99.9% of order requests succeed."
+
+"Always available" became a number that has a cost and can be verified. That lets the team discuss whether 99.9% is enough or whether 99.99% is worth paying for, and test the scenario in a chaos exercise. See [quality attributes](../../architecture-practice/quality-attributes/).
+
+</details>
+
+## 3. The queue ADR
+
+The team chose RabbitMQ, not Kafka, for the PDF report generation jobs. A year from now, nobody will remember why.
+
+**Task**: write the skeleton of the ADR (architecture decision record).
+
+<details>
+<summary>Worked answer</summary>
+
+```
+# ADR 014: RabbitMQ for report jobs
+
+Status: accepted (2026-12-10)
+
+Context
+PDF reports take 5 s to 3 min to generate. There are ~20 thousand a day,
+each job has a single consumer, needs individual retries and some
+customers pay for priority. The team already runs RabbitMQ for email.
+
+Decision
+Use a RabbitMQ queue with priority and a DLQ, consumed by workers
+that autoscale on queue length.
+
+Alternatives considered
+- Kafka: good for multiple consumers and replay, which we do not need;
+  no priority and no simple per-message redelivery.
+- A database table as a queue: simple, but competes for locks with OLTP.
+
+Consequences
++ Native priority and per-job redelivery; no new infrastructure.
+- No job history in the queue: we keep status in the database.
+- Revisit if multiple consumers appear for the same events.
+```
+
+In the ADR, a DLQ (dead-letter queue) holds jobs that ran out of retries, and OLTP is the application's transactional database. What gives the ADR its value is the context and the discarded alternatives: a year from now, readers know under which conditions the decision makes sense and when to revisit it. See [ADRs and RFCs](../../architecture-practice/adr-rfc/).
+
+</details>
+
+## 4. One "product", three meanings
+
+In an online store, "product" shows up in three teams. The catalog talks about name, photos and description. Inventory talks about quantity per warehouse and batch. Logistics talks about weight, dimensions and whether it is fragile. Today there is a single `products` table with 90 columns that all three change.
+
+**Task**: identify the bounded contexts and how they should integrate.
+
+<details>
+<summary>Worked answer</summary>
+
+There are three **bounded contexts**, each with its own product model:
+
+- **Catalog**: `Product` with name, photos, description and category. It owns the registration and the identifier (SKU).
+- **Inventory**: `StockItem` with SKU, warehouse, batch and quantity.
+- **Logistics**: `Parcel` with SKU, weight, dimensions and shipping restrictions.
+
+Integration goes through the **SKU** as the shared identifier and through events: when the catalog creates a product, it publishes `ProductRegistered`, and the other contexts create their own records. Each context keeps only what it uses. The 90-column table becomes three smaller models, and each team changes its own without breaking the others. If logistics consumes data from an external carrier, an anti-corruption layer (translation code at the boundary) converts the carrier's model into logistics' own, so outside terms do not leak in. See [strategic DDD](../../domains-teams/strategic-ddd/).
+
+</details>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a modular monolith?', a: 'An application with a single deploy, split into modules that only talk through public interfaces and share no tables, which lets them be extracted later.' },
+    { q: 'Why does an ADR record the discarded alternatives?', a: 'Because that is what later shows under which conditions the decision made sense, and lets readers recognize when those conditions changed.' },
+    { q: 'Modular monolith or microservices for a team of six?', a: 'A modular monolith: microservices charge the costs of a distributed system and only pay off when several teams need independent deploys.' },
+    { q: 'What happens when three teams change the same products table?', a: 'Every change risks breaking the others, coordination meetings grow and the model becomes a sum of interests. Separating contexts, each with its own model, gives back autonomy.' },
+  ]}
+/>
+
+<Related slugs={['architecture/monolith-microservices', 'architecture-practice/quality-attributes', 'architecture-practice/adr-rfc', 'domains-teams/strategic-ddd']} />
+
+## Further reading
+
+- Michael Nygard, [*Documenting Architecture Decisions*](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions), the post that popularized ADRs.
+- [Trade-off analysis](../../architecture-practice/tradeoff-analysis/), in this knowledge base.

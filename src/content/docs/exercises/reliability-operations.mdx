@@ -1,0 +1,106 @@
+---
+title: Confiabilidade e operações
+description: Quatro problemas com resposta comentada sobre orçamento de erros, ajuste de timeout e retry, postmortem sem culpa e metas de recuperação de desastre.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quatro problemas sobre manter um sistema no ar e aprender quando ele cai: calcular o **orçamento de erros** de um SLO, ajustar **timeout e retry** a partir da latência medida, escrever as causas de um **postmortem sem culpa** e escolher a estratégia que cumpre um **RPO e um RTO**.
+</TLDR>
+
+## 1. Quanto do orçamento um incidente gastou
+
+O SLO da API de pagamentos é 99,9% de requisições bem-sucedidas em 30 dias. A API recebe 50 milhões de requisições por mês, distribuídas de forma uniforme. Um incidente de 1 hora gerou 20.000 erros.
+
+**Tarefa**: qual o orçamento de erros do mês, quanto o incidente consumiu e qual foi a taxa de consumo (burn rate) durante ele?
+
+<details>
+<summary>Resposta comentada</summary>
+
+- **Orçamento**: 0,1% de 50 milhões = **50.000** erros por mês.
+- **Consumo**: 20.000 ÷ 50.000 = **40%** do orçamento numa hora.
+- **Burn rate**: numa hora chegam cerca de 50 milhões ÷ 720 h ≈ 69.400 requisições. A taxa de erro foi 20.000 ÷ 69.400 ≈ 29%, contra 0,1% permitido: um burn rate de cerca de **290**. Nesse ritmo, o orçamento inteiro acabaria em umas 2,5 horas.
+
+Um alerta de burn rate alto em janela curta (por exemplo, acima de 14 em 1 hora) teria disparado em poucos minutos. Com 60% do orçamento restante, o time pode decidir congelar mudanças arriscadas até o fim do mês. Veja [observabilidade](../../reliability/observability/).
+
+</details>
+
+## 2. Timeout e retry para o antifraude
+
+O checkout chama o serviço antifraude. As medições mostram p50 de 40 ms, p99 de 300 ms e p99,9 de 2 s. O checkout inteiro tem um prazo de 2 s para responder ao cliente, e a chamada ao antifraude pode usar no máximo 1 s disso.
+
+**Tarefa**: escolha o timeout e o número de retentativas para a chamada ao antifraude.
+
+<details>
+<summary>Resposta comentada</summary>
+
+- **Timeout de ~400 ms**: um pouco acima do p99. Corta só a cauda extrema (menos de 1% das chamadas), que de outro modo levaria 2 s ou mais.
+- **Uma retentativa**, com espera curta e aleatória (jitter) de 20 a 50 ms: 400 + 50 + 400 = 850 ms, dentro do 1 s reservado ao antifraude. Duas retentativas (3 × 400 + 2 × 50 = 1.300 ms) estourariam esse limite.
+- **Condições**: a consulta ao antifraude é idempotente, então pode ser repetida; e um orçamento de retentativas (por exemplo, no máximo 10% das chamadas) evita multiplicar a carga se o antifraude estiver sobrecarregado.
+
+Se as duas tentativas falharem, o checkout precisa de uma regra de negócio: recusar, aprovar compras de baixo valor e revisar depois, ou mandar para análise manual. Veja [qual proteção para qual falha](../../decisions/failure-handling/).
+
+</details>
+
+## 3. As causas do incidente do cache
+
+Uma mudança de configuração desligou o cache de produtos às 14h. Ela foi aplicada a todas as regiões de uma vez, sem canary (liberar antes para uma fração pequena do tráfego e observar). O banco saturou em 3 minutos. O alerta de latência só disparou às 14h20, porque olhava a média de 15 minutos. A pessoa de plantão reverteu a mudança às 14h45.
+
+**Tarefa**: liste os fatores que contribuíram, sem culpar pessoas, e uma ação para cada um.
+
+<details>
+<summary>Resposta comentada</summary>
+
+| Fator | Ação |
+|---|---|
+| Configuração aplicada a todas as regiões de uma vez | Aplicar mudanças de configuração em etapas, uma região por vez, como um deploy |
+| O banco dependia do cache para ter capacidade | Limitar a vazão que chega ao banco e testar a queda do cache num exercício de caos |
+| Alerta pela média de 15 minutos | Alertar por burn rate do SLO, em janela curta |
+| 25 minutos entre o alerta e a reversão | Runbook (roteiro passo a passo para o plantão) com o passo "reverter a última mudança" e um comando de rollback de configuração |
+
+Repare que nenhum fator é "a pessoa errou". A mudança foi possível, foi aplicada em todo lugar e passou despercebida por causa do sistema, e é o sistema que as ações corrigem. Veja [postmortems](../../operations/postmortems/).
+
+</details>
+
+## 4. RPO e RTO do banco de pedidos
+
+O negócio pede, para o banco de pedidos: perder no máximo 1 minuto de dados (RPO) e voltar a operar em até 30 minutos (RTO) se a região inteira cair. Hoje existe um backup diário em outra região.
+
+**Tarefa**: o backup diário atende? O que atende?
+
+<details>
+<summary>Resposta comentada</summary>
+
+O backup diário não atende: no pior caso perde 24 horas de pedidos (RPO de 24 h), e restaurar um banco grande a partir de backup costuma levar horas.
+
+O que atende:
+
+- **Réplica assíncrona em outra região**: o atraso típico é de segundos, dentro do RPO de 1 minuto. Monitore o atraso e alerte se ele passar de, por exemplo, 30 s.
+- **Failover com runbook testado**: promover a réplica, apontar a aplicação para ela e ter capacidade de aplicação pronta na região de destino. Para caber em 30 minutos, isso precisa ser ensaiado, não apenas documentado.
+- **Backups continuam**: a réplica copia também os erros, como um `DELETE` acidental. Para isso, o backup com recuperação até um ponto no tempo continua necessário.
+
+Veja [SPOF e recuperação de desastres](../../reliability/spof-disaster-recovery/).
+
+</details>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é burn rate?', a: 'A razão entre a taxa de erro observada e a taxa permitida pelo SLO. Burn rate 1 gasta o orçamento exatamente no fim da janela; 290 o esgota em poucas horas.' },
+    { q: 'Por que o timeout deve ficar um pouco acima do p99 da dependência?', a: 'Porque corta só a cauda extrema, liberando a chamada para uma retentativa, sem gerar erros falsos nas chamadas normais.' },
+    { q: 'Réplica em outra região ou backup: qual atende um RPO de 1 minuto?', a: 'A réplica assíncrona, com atraso de segundos. O backup diário perde até 24 horas, mas continua necessário para recuperar de erros que a réplica também copia.' },
+    { q: 'O que acontece num postmortem que conclui "a pessoa errou"?', a: 'A organização para de aprender: as pessoas escondem informação e as condições que permitiram o erro continuam lá para o próximo incidente.' },
+  ]}
+/>
+
+<Related slugs={['reliability/observability', 'reliability/resilience-patterns', 'operations/postmortems', 'reliability/spof-disaster-recovery']} />
+
+## Para aprofundar
+
+- Google SRE Workbook, [*Alerting on SLOs*](https://sre.google/workbook/alerting-on-slos/), sobre alertas por burn rate.
+- [Gestão de incidentes](../../operations/incident-management/), nesta base.

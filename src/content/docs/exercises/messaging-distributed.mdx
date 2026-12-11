@@ -1,0 +1,115 @@
+---
+title: Mensageria e padrões distribuídos
+description: Quatro problemas com resposta comentada sobre cobranças duplicadas, eventos fora de ordem, desenho de saga e consumidores que não dão conta.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quatro problemas sobre o que dá errado quando serviços conversam por mensagens: **entrega repetida**, **ordem** entre eventos da mesma entidade, **compensações** numa saga e **paralelismo** limitado pelas partições. Em todos, a resposta parte da mesma premissa: a mensagem pode chegar duas vezes, atrasada ou fora de ordem.
+</TLDR>
+
+## 1. A cobrança em dobro
+
+O serviço de pagamentos consome `PagamentoSolicitado` de um tópico Kafka e chama o provedor de cartão. Depois de um deploy, alguns clientes foram cobrados duas vezes. Os logs mostram que o consumidor processou a mesma mensagem duas vezes, logo após um rebalanceamento (quando o Kafka redistribui as partições entre as instâncias).
+
+**Tarefa**: por que a mensagem foi entregue de novo, e como garantir uma cobrança só?
+
+<details>
+<summary>Resposta comentada</summary>
+
+O consumidor confirma o offset depois de processar. A instância antiga chamou o provedor, mas perdeu a partição antes de confirmar; a nova instância recomeçou do último offset confirmado e processou de novo. Isso é a entrega **pelo menos uma vez**, e, como a cobrança acontece fora do Kafka, nenhuma configuração do broker a elimina.
+
+A correção tem duas partes:
+
+- **Consumidor idempotente**: antes de chamar o provedor, procure o `pagamentoId` numa tabela de pagamentos processados, com restrição única; se ele já estiver lá, confirme o offset e ignore a mensagem. Depois da cobrança, grave o `pagamentoId` nessa tabela, na mesma transação do registro do pagamento.
+- **Chave de idempotência no provedor**: envie o `pagamentoId` como chave para o provedor de cartão. Se o consumidor cair depois de chamar o provedor e antes de gravar, a segunda chamada devolve a cobrança original em vez de criar outra.
+
+Veja [consumidor idempotente](../../distributed-patterns/idempotent-consumer/).
+
+</details>
+
+## 2. O pedido cancelado antes de existir
+
+O serviço de estoque consome eventos de pedidos e, às vezes, recebe `PedidoCancelado` antes de `PedidoCriado`. O cancelamento é ignorado porque o pedido ainda não existe; quando `PedidoCriado` chega em seguida, o estoque é reservado para um pedido já cancelado e nunca é liberado. O produtor publica com chave aleatória.
+
+**Tarefa**: por que a ordem se perde e como corrigir?
+
+<details>
+<summary>Resposta comentada</summary>
+
+O Kafka garante ordem **dentro de uma partição**, não entre partições. Com chave aleatória, os dois eventos do mesmo pedido caem em partições diferentes, lidas por consumidores diferentes e em ritmos diferentes.
+
+- **Use o `pedidoId` como chave**: todos os eventos do mesmo pedido vão para a mesma partição e chegam na ordem em que foram publicados.
+- **Defesa extra**: cada evento leva o número de versão do pedido. O consumidor guarda a última versão aplicada, descarta eventos com versão menor ou igual a ela e, se chegar um evento de um pedido desconhecido, registra-o como pendente em vez de descartar.
+
+A ordem também pode se perder antes do broker, se dois processos publicarem eventos do mesmo pedido. Publicar a partir de uma [outbox](../../distributed-patterns/saga/) (tabela onde o serviço grava o evento na mesma transação do dado, e um único processo a publica em ordem) preserva a ordem em que as escritas foram confirmadas.
+
+</details>
+
+## 3. A saga do pedido de delivery
+
+Um pedido num app de delivery passa por: autorizar o pagamento no cartão, confirmar com o restaurante, alocar um entregador e enviar a notificação "pedido confirmado" ao cliente. Qualquer passo pode falhar.
+
+**Tarefa**: desenhe a saga: a ordem dos passos e a compensação de cada um.
+
+<details>
+<summary>Resposta comentada</summary>
+
+| Ordem | Passo | Compensação |
+|---|---|---|
+| 1 | Autorizar o pagamento (reserva o valor no limite) | Cancelar a autorização |
+| 2 | Confirmar com o restaurante | Cancelar o pedido no restaurante |
+| 3 | Alocar entregador | Liberar o entregador |
+| 4 | Capturar o pagamento e notificar o cliente | Nenhuma: só acontece quando tudo deu certo |
+
+As decisões que importam:
+
+- **Autorizar, não capturar**, no primeiro passo: cancelar uma autorização é barato e não gera estorno na fatura do cliente.
+- **Passos sem compensação no fim**: a captura e a notificação vêm depois do último passo que pode desistir, e, se falharem, são repetidas até dar certo, em vez de desfazer a saga.
+- Se o entregador não for alocado em 10 minutos, a saga compensa os passos 2 e 1 na ordem inversa e avisa o cliente.
+
+Veja [saga](../../distributed-patterns/saga/) e [consistência entre serviços](../../decisions/cross-service-consistency/).
+
+</details>
+
+## 4. O consumidor que não dá conta
+
+Um tópico tem 12 partições e recebe 9.000 eventos por segundo. Cada instância do consumidor processa 500 eventos por segundo. O time escalou o grupo para 20 instâncias, mas o atraso (lag) continua crescendo.
+
+**Tarefa**: por que escalar não ajudou, e o que fazer?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Num grupo de consumidores, cada partição é lida por **uma instância só**. Com 12 partições, no máximo 12 instâncias trabalham; as outras 8 ficam ociosas. A vazão máxima é 12 × 500 = 6.000 eventos por segundo, abaixo dos 9.000 que chegam, então o lag cresce 3.000 por segundo.
+
+Saídas:
+
+- **Mais partições**: são necessárias pelo menos 9.000 ÷ 500 = 18, e o ideal é deixar folga (por exemplo, 24). Cuidado: aumentar partições muda o mapeamento de chave para partição, e eventos novos de uma chave podem cair numa partição diferente dos antigos.
+- **Processar mais rápido**: gravar em lote no banco, ou paralelizar dentro da instância por chave, mantendo a ordem por entidade.
+
+Decidir o número de partições pela vazão esperada no futuro, e não pela de hoje, evita esse problema. Veja [streaming de eventos](../../communication/event-streaming/).
+
+</details>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que significa entrega pelo menos uma vez?', a: 'Que toda mensagem confirmada pelo broker chega ao consumidor, mas pode chegar mais de uma vez depois de falhas e rebalanceamentos.' },
+    { q: 'Por que a chave de partição decide a ordem dos eventos?', a: 'Porque o Kafka só garante ordem dentro de uma partição; eventos com a mesma chave vão para a mesma partição e são lidos em sequência por um único consumidor.' },
+    { q: 'Autorizar ou capturar o pagamento no primeiro passo da saga?', a: 'Autorizar: cancelar uma autorização é barato e não vira cobrança nem estorno na fatura, enquanto desfazer uma captura exige estorno.' },
+    { q: 'O que acontece se um grupo tiver mais consumidores que partições?', a: 'Os consumidores excedentes ficam ociosos, porque cada partição é lida por uma instância só; a vazão máxima é limitada pelo número de partições.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/idempotent-consumer', 'distributed-patterns/saga', 'communication/event-streaming', 'communication/messaging']} />
+
+## Para aprofundar
+
+- Apache Kafka, [documentação](https://kafka.apache.org/documentation/), sobre partições, grupos de consumidores e semântica de entrega.
+- [Chamada, fila ou stream](../../decisions/sync-or-async/), nos guias de decisão.

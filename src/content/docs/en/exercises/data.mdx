@@ -1,0 +1,106 @@
+---
+title: Data
+description: Four problems with worked answers on partition keys, replica lag, cache hit ratio and races between transactions.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Four problems on the data decisions that cause the most incidents: choosing the **partition key**, dealing with **replica lag**, sizing the database around the **cache** and avoiding **races between concurrent transactions**. Each answer shows the reasoning and the simplest fix that works.
+</TLDR>
+
+## 1. The partition key for orders
+
+A marketplace has 2 billion orders and will partition the table into 32 shards. The most frequent queries are: customers view their own history (70% of reads) and sellers view the dashboard of orders received (25%). Some sellers are large, with 5% of all orders.
+
+**Task**: which key should you use: `orderId`, `customerId` or `sellerId`? How do you serve the query the chosen key does not favor?
+
+<details>
+<summary>Worked answer</summary>
+
+- **`orderId`**: spreads well, but both the customer history and the seller dashboard become queries across all 32 shards.
+- **`sellerId`**: favors the dashboard, but a seller with 5% of orders concentrates load on one shard, and customer history ends up scattered.
+- **`customerId`**: serves 70% of reads from a single shard and spreads well, because no customer holds a meaningful share of orders.
+
+The choice is **`customerId`**. The seller dashboard comes from a **derived view**: a [CDC](../../data-advanced/cdc/) consumer copies orders into a table organized by seller, or into a search index. It lags a few seconds behind, which a dashboard tolerates. See [sharding](../../data/sharding/).
+
+</details>
+
+## 2. The address that did not change
+
+A user updates their delivery address and, two seconds later, places an order. The order goes out with the old address. Reads go to asynchronous replicas, whose average lag is 300 ms but exceeds 3 s at peak.
+
+**Task**: explain what happened and propose two fixes, one cheap and one more robust.
+
+<details>
+<summary>Worked answer</summary>
+
+The write went to the leader, but checkout's read hit a replica that had not received the change yet. The **read-your-writes** guarantee is missing.
+
+- **Cheap**: after a user writes something, their reads go to the leader for a few seconds (for example, by storing the last write time in the session cookie).
+- **Robust**: the write returns the version (or the position in the replication log), and the read is only accepted on a replica that has reached that version; otherwise, it goes to the leader.
+
+There is a third option, perhaps the best one here: checkout is a read that **decides a write**, so it can always read from the leader. See [what consistency each piece of data needs](../../decisions/consistency-per-data/).
+
+</details>
+
+## 3. The database that depended on the cache
+
+An API receives 10,000 reads per second. The database comfortably handles 2,000 queries per second. A Redis in front serves the rest.
+
+**Task**: what is the minimum cache hit ratio? What happens if Redis restarts empty, and how do you protect against it?
+
+<details>
+<summary>Worked answer</summary>
+
+- **Minimum ratio**: the database can take at most 2,000 of the 10,000 reads, so the cache must hit at least **80%**.
+- **Empty restart**: the ratio drops close to 0%, all 10,000 reads go to the database, which gets five times its capacity and stops responding. The cache cannot warm up, because every miss depends on the database.
+
+Protections, from simplest to most complete:
+
+1. **Request coalescing**: only one request fetches each missing key; the others wait for its result.
+2. **Cap the throughput** reaching the database and refuse the excess with a fast error, so it keeps responding.
+3. **Redis replicas** so one failed node does not take the whole cache, and warm up the hottest keys before sending traffic.
+
+The key point is that, in this design, the cache is no longer an optimization: it is **capacity**, and it needs the same availability as the database. See [caching](../../data/caching/).
+
+</details>
+
+## 4. The coupon used 101 times
+
+A coupon can be used at most 100 times. In one transaction, the code counts the uses (`SELECT count(*) FROM uses WHERE coupon = 'XMAS'`) and, if it is below 100, inserts a use. The database runs at its default isolation (read committed). During a promotion, the coupon was used 101 times.
+
+**Task**: explain the race and propose two fixes.
+
+<details>
+<summary>Worked answer</summary>
+
+Two transactions count 99 at the same time. Each sees 99, because the other's insert is not committed yet, and both insert. No row was changed by both, so the database detects no conflict. This is **write skew**: each transaction decides based on a read that the other's write makes false. It also happens under snapshot isolation, because each one reads a snapshot that does not include the other's insert.
+
+- **Counter with a conditional write**: keep a `timesUsed` counter on the coupon row and run `UPDATE coupons SET timesUsed = timesUsed + 1 WHERE code = 'XMAS' AND timesUsed < 100`. If no row is updated, the coupon is exhausted. The check and the write become one atomic operation.
+- **Lock the coupon row**: `SELECT ... FROM coupons WHERE code = 'XMAS' FOR UPDATE` before counting, which serializes uses of that coupon.
+
+Running the transaction as **serializable** also works, at the cost of retries on conflict. See [isolation levels](../../data/isolation-levels/).
+
+</details>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is write skew?', a: 'An anomaly where two transactions read the same data, decide based on it and write different rows, together breaking a rule each one respected on its own.' },
+    { q: 'Why is a cache that serves 80% of reads no longer just an optimization?', a: 'Because the database was sized for the remaining 20%; if the cache goes down, load grows fivefold and takes the database down.' },
+    { q: 'Partition by the most frequent query\'s key or by the one that spreads best?', a: 'By the one that serves the most frequent query from a single shard, as long as no key concentrates too much load. The other queries come from derived views.' },
+    { q: 'What happens if checkout reads the address from a replica 3 s behind right after the change?', a: 'The order uses the old address. Reads that decide a write, or that come right after the user\'s own write, should go to the leader.' },
+  ]}
+/>
+
+<Related slugs={['data/sharding', 'data/replication', 'data/caching', 'data/isolation-levels']} />
+
+## Further reading
+
+- [What consistency each piece of data needs](../../decisions/consistency-per-data/) and [where and how to cache](../../decisions/caching-strategy/), in the decision guides.
+- PostgreSQL, [Transaction Isolation](https://www.postgresql.org/docs/current/transaction-iso.html), on what each level guarantees.

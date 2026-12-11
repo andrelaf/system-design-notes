@@ -1,0 +1,106 @@
+---
+title: Reliability and operations
+description: Four problems with worked answers on error budgets, tuning timeouts and retries, blameless postmortems and disaster recovery targets.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Four problems on keeping a system up and learning when it goes down: computing an SLO's **error budget**, tuning **timeouts and retries** from measured latency, writing the causes of a **blameless postmortem** and choosing the strategy that meets an **RPO and RTO**.
+</TLDR>
+
+## 1. How much budget one incident burned
+
+The payments API SLO is 99.9% successful requests over 30 days. The API receives 50 million requests a month, evenly spread. A 1-hour incident produced 20,000 errors.
+
+**Task**: what is the month's error budget, how much did the incident consume and what was the burn rate during it?
+
+<details>
+<summary>Worked answer</summary>
+
+- **Budget**: 0.1% of 50 million = **50,000** errors a month.
+- **Consumption**: 20,000 ÷ 50,000 = **40%** of the budget in one hour.
+- **Burn rate**: an hour brings about 50 million ÷ 720 h ≈ 69,400 requests. The error rate was 20,000 ÷ 69,400 ≈ 29%, against 0.1% allowed: a burn rate of about **290**. At that pace, the whole budget would be gone in about 2.5 hours.
+
+A high burn-rate alert over a short window (say, above 14 over 1 hour) would have fired within minutes. With 60% of the budget left, the team may decide to freeze risky changes until the end of the month. See [observability](../../reliability/observability/).
+
+</details>
+
+## 2. Timeout and retry for the fraud check
+
+Checkout calls the fraud service. Measurements show p50 of 40 ms, p99 of 300 ms and p99.9 of 2 s. The whole checkout has 2 s to answer the customer, and the fraud call may use at most 1 s of that.
+
+**Task**: choose the timeout and the number of retries for the fraud call.
+
+<details>
+<summary>Worked answer</summary>
+
+- **Timeout of ~400 ms**: a bit above the p99. It only cuts the extreme tail (under 1% of calls), which would otherwise take 2 s or more.
+- **One retry**, with a short random wait (jitter) of 20 to 50 ms: 400 + 50 + 400 = 850 ms, within the 1 s set aside for the fraud check. Two retries (3 × 400 + 2 × 50 = 1,300 ms) would blow that limit.
+- **Conditions**: the fraud check is idempotent, so it can be repeated; and a retry budget (say, at most 10% of calls) avoids multiplying load if the fraud service is overloaded.
+
+If both attempts fail, checkout needs a business rule: decline, approve low-value purchases and review later, or send to manual review. See [which protection for which failure](../../decisions/failure-handling/).
+
+</details>
+
+## 3. The causes of the cache incident
+
+A configuration change switched off the product cache at 2 p.m. It was applied to every region at once, with no canary (releasing to a small slice of traffic first and watching). The database saturated within 3 minutes. The latency alert only fired at 2:20 p.m., because it watched a 15-minute average. The on-call engineer rolled back the change at 2:45 p.m.
+
+**Task**: list the contributing factors, without blaming people, and one action for each.
+
+<details>
+<summary>Worked answer</summary>
+
+| Factor | Action |
+|---|---|
+| Config applied to every region at once | Roll out config changes in stages, one region at a time, like a deploy |
+| The database relied on the cache for capacity | Cap the throughput reaching the database and test the cache going down in a chaos exercise |
+| Alert on a 15-minute average | Alert on SLO burn rate, over a short window |
+| 25 minutes between the alert and the rollback | A runbook (step-by-step guide for on-call) with a "roll back the last change" step and a config rollback command |
+
+Note that no factor is "the person made a mistake". The change was possible, went everywhere and went unnoticed because of the system, and the system is what the actions fix. See [postmortems](../../operations/postmortems/).
+
+</details>
+
+## 4. RPO and RTO for the orders database
+
+The business asks, for the orders database: lose at most 1 minute of data (RPO) and be back in operation within 30 minutes (RTO) if the whole region goes down. Today there is a daily backup in another region.
+
+**Task**: does the daily backup meet this? What does?
+
+<details>
+<summary>Worked answer</summary>
+
+The daily backup does not: in the worst case it loses 24 hours of orders (a 24 h RPO), and restoring a large database from backup usually takes hours.
+
+What meets it:
+
+- **Asynchronous replica in another region**: typical lag is seconds, within the 1-minute RPO. Monitor the lag and alert if it goes past, say, 30 s.
+- **Failover with a tested runbook**: promote the replica, point the application to it and have application capacity ready in the target region. To fit in 30 minutes, this must be rehearsed, not just documented.
+- **Backups stay**: the replica also copies mistakes, such as an accidental `DELETE`. For that, point-in-time recovery from backups is still needed.
+
+See [SPOF and disaster recovery](../../reliability/spof-disaster-recovery/).
+
+</details>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a burn rate?', a: 'The ratio between the observed error rate and the rate the SLO allows. A burn rate of 1 spends the budget exactly at the end of the window; 290 exhausts it within hours.' },
+    { q: 'Why should the timeout sit slightly above the dependency\'s p99?', a: 'Because it only cuts the extreme tail, freeing the call for a retry, without causing false errors on normal calls.' },
+    { q: 'Replica in another region or backup: which meets a 1-minute RPO?', a: 'The asynchronous replica, with seconds of lag. A daily backup loses up to 24 hours, but is still needed to recover from mistakes the replica also copies.' },
+    { q: 'What happens in a postmortem that concludes "the person made a mistake"?', a: 'The organization stops learning: people hide information and the conditions that allowed the mistake stay in place for the next incident.' },
+  ]}
+/>
+
+<Related slugs={['reliability/observability', 'reliability/resilience-patterns', 'operations/postmortems', 'reliability/spof-disaster-recovery']} />
+
+## Further reading
+
+- Google SRE Workbook, [*Alerting on SLOs*](https://sre.google/workbook/alerting-on-slos/), on burn-rate alerts.
+- [Incident management](../../operations/incident-management/), in this knowledge base.
