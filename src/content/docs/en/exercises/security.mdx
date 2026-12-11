@@ -1,0 +1,113 @@
+---
+title: Security
+description: Four problems with worked answers on token revocation, cross-tenant access, a leaked secret and distributed login attacks.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Four problems on common security failures in real systems: a **token** that cannot be revoked, a customer reading another customer's data, a **secret** pushed to the repository and a login attack coming from thousands of IPs. The answers put first things first, then show what changes in the design so the problem does not come back.
+</TLDR>
+
+## 1. The fired employee who still has access
+
+An internal system issues JWTs (signed tokens the server validates without asking anyone) valid for 24 hours. An employee is let go at 10 a.m., the account is disabled in the identity provider, but at 4 p.m. they still open reports with the token issued that morning.
+
+**Task**: why did disabling the account have no effect, and how should token issuing be redesigned?
+
+<details>
+<summary>Worked answer</summary>
+
+The JWT is checked only by its signature and expiry date. No service asks the identity provider on each request, so the token stays valid until it expires, whatever happens to the account.
+
+- **Short access token**: valid for 5 to 15 minutes. That becomes the worst-case access window after the account is disabled.
+- **Revocable refresh token**: to renew the access token, the client presents a refresh token that the authorization server checks and can revoke. Account disabled, renewal refused.
+- **Denylist for emergencies**: in serious cases, services check a short list of revoked token identifiers (`jti`), kept in memory until the token expires.
+
+The cost is more renewals and a lookup on the renewal path, but exposure drops from hours to minutes. See [authentication and authorization](../../security/authn-authz/).
+
+</details>
+
+## 2. The neighbor's invoice
+
+In a management SaaS for gyms, the `GET /invoices/{id}` route returns the invoice by ID. A customer notices that changing the number in the URL shows other gyms' invoices. The team proposes replacing sequential IDs with random UUIDs.
+
+**Task**: does the UUID fix it? What is the real fix?
+
+<details>
+<summary>Worked answer</summary>
+
+It does not. A UUID only makes the ID hard to guess, but IDs leak through logs, shared links and emails. The defect is in **authorization**: the system checks who the user is, but not whether that invoice belongs to them. This flaw is known as IDOR (insecure direct object reference).
+
+The fix, in layers:
+
+1. **Filter by tenant in every query**: `SELECT ... FROM invoices WHERE id = $1 AND gym_id = $2`, with `gym_id` taken from the token, never from the request.
+2. **Defense in depth in the database**: with PostgreSQL Row-Level Security, the database hides other tenants' rows even if someone forgets the filter. The application sets the tenant in each transaction (`SET LOCAL app.gym_id`) and must not connect as the table owner, which bypasses the policy.
+3. **Automated test**: for each route, a test that tries to read another tenant's resource and expects a 404.
+
+Answering 404 rather than 403 avoids confirming the invoice exists. See [multi-tenancy](../../security/multi-tenancy/).
+
+</details>
+
+## 3. The key in the public repository
+
+Someone on the team commits a `.env` file with the payment provider's production key to a public repository. Twenty minutes later, someone notices.
+
+**Task**: order the actions and say what changes so it does not happen again.
+
+<details>
+<summary>Worked answer</summary>
+
+Bots scan public repositories for keys within minutes, so the key must be treated as **already compromised**.
+
+1. **Revoke and rotate the key** at the provider, right away. This is the step that ends the risk; deleting the commit does not, because the key may already have been copied.
+2. **Investigate usage**: check the provider's logs between the commit and the revocation, looking for calls from unknown IPs.
+3. **Clean the repository history** and ask the platform to purge cached views, as hygiene; forks and clones already made still hold the key.
+4. **Record the incident** and assess whether there is a duty to notify, if personal data was exposed.
+
+To avoid a repeat: secrets in a **vault** (such as Vault or the cloud's secrets manager), injected into the environment at runtime; `.env` in `.gitignore`; and **secret scanning** before commits and on the repository. See [secrets and encryption](../../security/secrets-encryption/).
+
+</details>
+
+## 4. The login attack from 10,000 IPs
+
+Login allows 5 attempts per minute per IP. An attacker uses a list of emails and passwords leaked from another site and spreads the attempts across 10,000 residential IPs.
+
+**Task**: how many attempts per minute does the current limit allow, and which defenses work against this attack?
+
+<details>
+<summary>Worked answer</summary>
+
+At 5 per minute on each of 10,000 IPs, the attacker can make up to **50,000 attempts per minute** without tripping any limit. This attack is called **credential stuffing**: trying passwords leaked from another service, counting on people reusing passwords.
+
+Defenses that work together:
+
+- **Challenges driven by global signals**, on top of per-IP limits: when the login failure rate climbs, require a captcha for logins from IPs or devices with no history. Per-account limits help little here, because the attacker tries each email and password pair only once.
+- **Check for leaked passwords** at sign-up, on password change and at login, rejecting or forcing a reset for those that appear in known breaches.
+- **MFA** (a second factor) for accounts holding money or sensitive data, which makes the password alone useless.
+- **Behavioral signals**: an unusual global failure rate, many nonexistent emails, device patterns. An alert on the login failure rate would have caught the attack within minutes.
+
+See [rate limiting](../../security/rate-limiting/).
+
+</details>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is IDOR?', a: 'An authorization flaw where the system returns an object by its identifier without checking that it belongs to the requester, letting anyone read other people\'s data by changing the ID.' },
+    { q: 'Why is deleting the commit not enough when a key leaks to a public repository?', a: 'Because bots may have copied the key within minutes; only revoking and rotating the key at the provider ends the risk.' },
+    { q: 'A long access token, or a short one with a refresh token?', a: 'Short with a refresh token: the access token expires in minutes and renewal goes through a point that can refuse disabled accounts. A long token stays valid for hours after revocation.' },
+    { q: 'What happens to a per-IP limit against an attack spread across 10,000 IPs?', a: 'Each IP stays under the limit and the whole attack gets through: 5 attempts per minute become 50,000. You need to watch the global failure rate, challenge logins when it climbs and offer MFA, because the attacker tries each account only once.' },
+  ]}
+/>
+
+<Related slugs={['security/authn-authz', 'security/multi-tenancy', 'security/secrets-encryption', 'security/rate-limiting']} />
+
+## Further reading
+
+- OWASP, [Top 10](https://owasp.org/www-project-top-ten/), where access control failures such as IDOR top the list.
+- OWASP, [Credential Stuffing Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Credential_Stuffing_Prevention_Cheat_Sheet.html).

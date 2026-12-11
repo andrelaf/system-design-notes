@@ -140,5 +140,8 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Ler as próprias escritas', def: 'Garantia de que quem gravou um dado sempre vê a própria mudança nas leituras seguintes, mesmo que outros ainda vejam o valor antigo.', see: 'decisions/consistency-per-data' },
     { term: 'Stale-while-revalidate', def: 'Estratégia de cache que serve a cópia velha na hora e busca a nova em segundo plano, para ninguém esperar pela origem.', see: 'decisions/caching-strategy' },
     { term: 'Orçamento de retentativas', def: 'Limite para a fração do tráfego que pode ser repetida, para que um incidente não multiplique a carga sobre a dependência.', see: 'decisions/failure-handling' },
+    { term: 'IDOR', def: 'Falha de autorização em que o sistema entrega um objeto pelo ID sem conferir se ele pertence a quem pediu.', see: 'exercises/security' },
+    { term: 'Credential stuffing', def: 'Ataque que testa, em massa, senhas vazadas de outro serviço, contando com a reutilização de senhas.', see: 'exercises/security' },
+    { term: 'Aplicação sem estado', def: 'Aplicação cujas instâncias não guardam nada entre requisições, de modo que qualquer uma atende qualquer cliente.', see: 'decisions/scaling-path' },
   ]}
 />

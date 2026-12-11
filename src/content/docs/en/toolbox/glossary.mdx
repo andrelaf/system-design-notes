@@ -140,5 +140,8 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Read-your-writes', def: 'A guarantee that whoever wrote a piece of data always sees their own change on later reads, even if others still see the old value.', see: 'decisions/consistency-per-data' },
     { term: 'Stale-while-revalidate', def: 'A caching strategy that serves the stale copy right away and fetches the new one in the background, so nobody waits on the origin.', see: 'decisions/caching-strategy' },
     { term: 'Retry budget', def: 'A cap on the share of traffic that may be retried, so an incident does not multiply the load on the dependency.', see: 'decisions/failure-handling' },
+    { term: 'IDOR', def: 'An authorization flaw where the system returns an object by ID without checking that it belongs to the requester.', see: 'exercises/security' },
+    { term: 'Credential stuffing', def: 'An attack that tries passwords leaked from another service at scale, counting on password reuse.', see: 'exercises/security' },
+    { term: 'Stateless application', def: 'An application whose instances keep nothing between requests, so any instance can serve any client.', see: 'decisions/scaling-path' },
   ]}
 />

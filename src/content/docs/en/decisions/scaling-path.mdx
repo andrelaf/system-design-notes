@@ -1,0 +1,109 @@
+---
+title: What to do when the system hits its limit
+description: A guide to choosing the next scaling step, from fixing a query to partitioning, based on the measured cause of the bottleneck.
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+When a system hits its limit, the order of steps matters: **measure first** where the bottleneck is, then apply the **cheapest** step that fixes that cause. Usually: fix the query and index, get a bigger machine, scale the stateless application, add caching and read replicas for reads, queues for write spikes and, last, **partition** the data. Each rung fixes one kind of bottleneck and brings complexity that never goes away.
+</TLDR>
+
+## The problem
+
+An online course platform grows fourfold in a year. Pages get slow at peak hours, and the team proposes moving the database to a partitioned cluster, a six-month project. Before starting, someone measures: 80% of the database's time comes from a single query, the student's "courses in progress" list, which reads the progress table without an index. A composite index takes that query from 900 ms to 4 ms, and database CPU drops from 85% to 30%.
+
+Partitioning would only have spread the same unindexed query across several machines, at a hundred times the cost and with cross-partition transactions forever. The right step depended on knowing **which resource** was at its limit and **why**.
+
+## The questions that decide
+
+1. **Which resource is saturated?** Application CPU, database CPU, disk, connections, memory or network. Without that answer, any step is a guess.
+2. **Is the load reads or writes?** Reads scale with copies (caches, replicas); writes do not.
+3. **Is the load steady or spiky?** Short write spikes can wait in a queue; steady load above capacity cannot.
+4. **Does a bigger machine still exist and fit the budget?** Scaling up is usually the cheapest change that leaves the code alone, up to the largest size available.
+
+## Decision tree
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Decision tree
+    accDescr: Elements: Where is the bottleneck?, application, More stateless instances, database, Do a few queries dominate the time?, yes, Index and query, no, Reads or writes?, reads, Cache and read replicas, writes, Spiky or steady?, spiky, Queue in front of writes, steady, Bigger machine, then partition.
+    Q1{"Where is the<br/>bottleneck?"} -->|"application"| AP["More stateless<br/>instances"]
+    Q1 -->|"database"| Q2{"Do a few queries<br/>dominate the time?"}
+    Q2 -->|"yes"| IX["Index and query"]
+    Q2 -->|"no"| Q3{"Reads or<br/>writes?"}
+    Q3 -->|"reads"| RC["Cache and<br/>read replicas"]
+    Q3 -->|"writes"| Q4{"Spiky or<br/>steady?"}
+    Q4 -->|"spiky"| QU[["Queue in front<br/>of writes"]]
+    Q4 -->|"steady"| SH["Bigger machine,<br/>then partition"]
+```
+
+The branches are not exclusive: a real system goes through several over the years. The rule is to apply the rung that fixes the cause measured today, not the one that would fix every imaginable cause.
+
+## The rungs, from cheapest to most expensive
+
+| Rung | Fixes | Cost | Complexity left behind |
+|---|---|---|---|
+| **Index and query** | Queries that read too much data | Hours | Almost none |
+| **Bigger machine** (vertical) | Any resource, up to the hardware ceiling | Money and a switchover window | None |
+| **Stateless application with more instances** | Application CPU and memory | A load balancer and sessions outside the process | Little |
+| **Cache** | Repeated reads | One more system | Invalidation and stale data |
+| **Read replicas** | Reads that rarely repeat and miss the cache | More database nodes | Replication lag |
+| **Queue** | Write spikes and heavy work | A broker and consumers | Asynchronous processing |
+| **Partitioning** | Writes and volume beyond one machine | Weeks to months | Cross-partition queries and transactions, rebalancing |
+
+**Stateless** means the instance keeps nothing between requests (sessions, files), so any instance can serve any client and instances can be added or removed at will.
+
+<Pitfall title="Partitioning before measuring">
+Partitioning only fixes the write and volume limit of one machine, and it charges forever: cross-partition queries, distributed transactions and rebalancing. If the bottleneck was an unindexed query, it is still there, now in 16 places. Measure, apply the cheap rungs and partition when measured writes exceed what the largest machine can handle.
+</Pitfall>
+
+<Pitfall title="Scaling the application and forgetting the database">
+Doubling application instances also doubles the connection pools and the concurrent queries reaching the database. If the database was the bottleneck, autoscaling makes things worse: more connections fighting over the same CPU. Before scaling a layer, check that the layer below can take the extra load.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Each step is the cheapest one that fixes the real cause.',
+    'Complexity only grows when growth justifies it.',
+    'Measuring first avoids long projects that miss the bottleneck.',
+  ]}
+  cons={[
+    'It needs enough observability to find the saturated resource.',
+    'Cheap rungs may only delay an unavoidable partitioning.',
+    'Waiting too long to partition makes the migration harder, with more data and more pressure.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Before any scaling project, to choose the rung.',
+    'When planning capacity for expected growth.',
+    'When reviewing proposals to switch databases or architectures for performance.',
+  ]}
+  avoid={[
+    'Jumping straight to partitioning for an imagined scale.',
+    'Scaling a layer without confirming it is the bottleneck.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a stateless application?', a: 'An application whose instances keep nothing between requests, such as sessions or files, so any instance can serve any client and instances can be added or removed freely.' },
+    { q: 'Why do read replicas not fix a write bottleneck?', a: 'Because every write must be applied on every replica; they split the reads, but each one receives the full write load.' },
+    { q: 'Scale up or partition?', a: 'Scale up first, because it changes neither the code nor the data model. Partition when measured writes exceed what the largest available machine can handle.' },
+    { q: 'What happens if autoscaling doubles application instances when the bottleneck is the database?', a: 'The database gets twice the connections and concurrent queries on the same CPU, latency worsens and the system may fall over. The fix lies in the database, not the application.' },
+  ]}
+/>
+
+<Related slugs={['performance/scalability', 'data/sharding', 'data/replication', 'decisions/caching-strategy']} />
+
+## Further reading
+
+- PostgreSQL, [Using EXPLAIN](https://www.postgresql.org/docs/current/using-explain.html), to find out why a query is slow.
+- Brendan Gregg, [*The USE Method*](https://www.brendangregg.com/usemethod.html), a routine for finding the saturated resource.

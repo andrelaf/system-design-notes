@@ -1,0 +1,114 @@
+---
+title: REST, gRPC, GraphQL or events
+description: A guide to choosing an API style based on the kind of client, the shape of its queries and who needs to know about changes.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+API style depends on **who consumes it** and **how**. For external clients and partners, **REST** with JSON is the default: every language speaks HTTP, and web caching works. Between internal services with heavy traffic, **gRPC** gives typed contracts and smaller messages. When several screens need different slices of the same data, **GraphQL** lets the client pick the fields. And when the consumer only needs to know that something changed, publish **events** or call a **webhook** (a URL on the consumer's side that your system calls on every change) instead of offering a query.
+</TLDR>
+
+## The problem
+
+A fintech exposes a single REST accounts API. The mobile app makes 7 calls to build the home screen (profile, balance, cards, recent transactions, goals, offers and notifications) and takes 2 s on 4G. The fraud service calls `GET /accounts/{id}` 40,000 times per second, in JSON, and half its CPU goes to parsing and writing JSON. And the accounting team polls (asks again every minute) `GET /transactions?since=...` to find out what changed.
+
+All three consumers suffer from the same API for different reasons. REST is not missing an optimization: each consumer is missing the right style.
+
+## The questions that decide
+
+1. **Who is calling?** Partners and the public need something universal and stable; internal services owned by the same team can take specific tooling.
+2. **Does the client need varied slices?** Different screens, different fields and several entities per screen favor an aggregating layer.
+3. **Do volume and latency between services matter?** Tens of thousands of calls per second make the cost of JSON and HTTP/1.1 visible.
+4. **Does the consumer want to ask or to be told?** If it only reacts to changes, polling wastes resources and delays the news.
+
+## Decision tree
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Decision tree
+    accDescr: Elements: Consumer wants to be told about changes?, yes, Events or webhooks, no, External client or partner?, yes, REST with OpenAPI, no, Screens with varied slices?, yes, GraphQL or BFF, no, High volume between services?, yes, gRPC between services, no, Internal REST.
+    Q1{"Consumer wants to be<br/>told about changes?"} -->|"yes"| EV[["Events or<br/>webhooks"]]
+    Q1 -->|"no"| Q2{"External client<br/>or partner?"}
+    Q2 -->|"yes"| RE["REST with OpenAPI"]
+    Q2 -->|"no"| Q3{"Screens with<br/>varied slices?"}
+    Q3 -->|"yes"| GQ["GraphQL or BFF"]
+    Q3 -->|"no"| Q4{"High volume<br/>between services?"}
+    Q4 -->|"yes"| GR["gRPC between services"]
+    Q4 -->|"no"| RI["Internal REST"]
+```
+
+One system usually has several branches. At the fintech, partners use REST, the app uses a **BFF** (backend for frontend, an API built for one screen or client) or GraphQL, the fraud service uses gRPC and accounting consumes the `TransactionRecorded` event.
+
+## Comparison
+
+| Style | Contract | HTTP caching | Good for | Watch out |
+|---|---|---|---|---|
+| **REST** | OpenAPI, optional | Yes, built in | Public APIs, partners, CRUD | Many round trips for rich screens |
+| **gRPC** | Protobuf, mandatory | No | High-volume internal calls, streaming between services | Browsers only through a proxy; debugging needs tooling |
+| **GraphQL** | Typed schema, mandatory | Hard (usually a POST to a single URL) | Front ends with varied screens | Expensive queries and N+1 on the server |
+| **Events and webhooks** | AsyncAPI or CloudEvents | Not applicable | Telling whoever reacts about changes | At-least-once delivery and ordering |
+
+**Protobuf** is gRPC's binary format, defined in a schema file that generates client and server code. **N+1** is when the server runs one query for the list and one more for each item, such as 1 for 50 accounts plus 50 for each account's cards.
+
+## Example: the redesigned fintech
+
+- **Partners**: versioned REST (`/v1/accounts`) with a published OpenAPI contract, per-key rate limits and `ETag` (a resource version that lets the server answer 304 when nothing changed) for caching.
+- **Mobile app**: a BFF builds the home screen in a single call, calling internal services in parallel. The screen goes from 7 round trips over 4G to 1.
+- **Fraud**: gRPC with Protobuf, persistent HTTP/2 connections and messages much smaller than the equivalent JSON.
+- **Accounting**: subscribes to the `TransactionRecorded` event and stops polling.
+
+<Pitfall title="Public GraphQL with no cost limit">
+A client can ask for accounts, each with 1,000 transactions, each transaction with the merchant and its addresses, in a single query. Without a depth limit, cost analysis before execution and mandatory pagination, one query takes the database down. On public APIs, compute each query's cost before running it and reject those over the limit; for your own apps, accept only pre-registered queries.
+</Pitfall>
+
+<Pitfall title="Polling as integration">
+Querying `?since=` every minute creates constant load even with no changes, delays news by up to a minute and loses events if the clock or the filter is off. If the consumer only needs to react, publish events or offer webhooks.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Each consumer gets the interface that fits how it uses the data.',
+    'Internal traffic gets cheaper without forcing tooling on partners.',
+    'Events remove polling load and cut the delay of notifications.',
+  ]}
+  cons={[
+    'Several styles mean more tooling, conventions and contracts to maintain.',
+    'A BFF or a GraphQL layer is one more service on the path.',
+    'The team needs clear criteria, or every service picks a different style.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'REST for public and partner APIs, with a published contract.',
+    'gRPC for high-volume internal calls between services.',
+    'GraphQL or a BFF when several screens need different slices.',
+    'Events when the consumer only reacts to changes.',
+  ]}
+  avoid={[
+    'gRPC for external clients you do not control.',
+    'Open GraphQL with no cost or depth limits.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a BFF?', a: 'A backend for frontend: an API built for one specific client, such as the mobile app, that aggregates calls to internal services and returns exactly what the screen needs.' },
+    { q: 'Why is REST still the default for public APIs?', a: 'Because every language and tool speaks HTTP with JSON, web caching works natively and partners do not have to adopt any specific technology.' },
+    { q: 'gRPC or REST between internal services?', a: 'gRPC when volume is high and the teams control both sides: typed contracts and smaller binary messages. REST when volume is modest and the simplicity of debugging with common tools matters more.' },
+    { q: 'What happens if accounting polls a transactions API every minute?', a: 'There is constant load even with no changes, up to a minute of delay and a risk of missing transactions through a badly tuned date filter. One event per transaction fixes all three.' },
+  ]}
+/>
+
+<Related slugs={['communication/sync-apis', 'architecture/bff', 'open-specs/openapi-asyncapi', 'decisions/sync-or-async']} />
+
+## Further reading
+
+- [gRPC: Introduction](https://grpc.io/docs/what-is-grpc/introduction/), official documentation.
+- [GraphQL: Security](https://graphql.org/learn/security/), on depth limits and query cost.

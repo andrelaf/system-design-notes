@@ -1,0 +1,113 @@
+---
+title: Segurança
+description: Quatro problemas com resposta comentada sobre revogação de tokens, acesso entre clientes, segredo vazado e ataques de login distribuídos.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quatro problemas sobre falhas de segurança comuns em sistemas reais: um **token** que não dá para revogar, um cliente que lê os dados de outro, um **segredo** publicado no repositório e um ataque de login vindo de milhares de IPs. As respostas priorizam o que fazer primeiro e o que muda no desenho para o problema não voltar.
+</TLDR>
+
+## 1. O funcionário demitido que continua acessando
+
+Um sistema interno emite JWTs (tokens assinados que o servidor valida sem consultar ninguém) com validade de 24 horas. Uma pessoa é desligada às 10h, a conta é desativada no provedor de identidade, mas às 16h ela ainda acessa relatórios com o token emitido de manhã.
+
+**Tarefa**: por que a desativação não teve efeito, e como redesenhar a emissão de tokens?
+
+<details>
+<summary>Resposta comentada</summary>
+
+O JWT é validado só pela assinatura e pela data de expiração. Nenhum serviço consulta o provedor de identidade a cada requisição, então o token continua válido até expirar, não importa o que aconteça com a conta.
+
+- **Access token curto**: validade de 5 a 15 minutos. Esse passa a ser o pior caso de acesso depois da desativação.
+- **Refresh token revogável**: para renovar o access token, o cliente apresenta um refresh token, que o servidor de autorização confere e pode revogar. Conta desativada, renovação recusada.
+- **Lista de bloqueio para emergências**: em casos graves, os serviços consultam uma lista curta de identificadores de token (`jti`) revogados, mantida em memória até o token expirar.
+
+O custo é mais renovações e um ponto de consulta no fluxo de renovação, mas o tempo de exposição cai de horas para minutos. Veja [autenticação e autorização](../../security/authn-authz/).
+
+</details>
+
+## 2. A fatura do vizinho
+
+Num SaaS de gestão para academias, a rota `GET /faturas/{id}` devolve a fatura pelo ID. Um cliente percebe que, ao trocar o número na URL, vê faturas de outras academias. O time propõe trocar os IDs sequenciais por UUIDs aleatórios.
+
+**Tarefa**: o UUID resolve? Qual é a correção de verdade?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Não resolve. O UUID só torna o ID difícil de adivinhar, mas IDs vazam em logs, links compartilhados e e-mails. O defeito é de **autorização**: o sistema confere quem é o usuário, mas não se aquela fatura pertence a ele. Essa falha é conhecida como IDOR (referência direta e insegura a objeto).
+
+A correção, em camadas:
+
+1. **Filtrar pelo inquilino em toda consulta**: `SELECT ... FROM faturas WHERE id = $1 AND academia_id = $2`, com o `academia_id` vindo do token, nunca da requisição.
+2. **Defesa em profundidade no banco**: com Row-Level Security no PostgreSQL, o banco esconde as linhas de outro inquilino mesmo que alguém esqueça o filtro. A aplicação informa o inquilino em cada transação (`SET LOCAL app.academia_id`) e não pode se conectar como dona da tabela, que ignora a política.
+3. **Teste automático**: para cada rota, um teste que tenta ler um recurso de outro inquilino e espera 404.
+
+Responder 404, e não 403, evita confirmar que a fatura existe. Veja [multi-tenancy](../../security/multi-tenancy/).
+
+</details>
+
+## 3. A chave no repositório público
+
+Uma pessoa do time faz commit de um arquivo `.env` com a chave de produção do provedor de pagamentos num repositório público. Vinte minutos depois, alguém percebe.
+
+**Tarefa**: ordene as ações e diga o que muda para não acontecer de novo.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Robôs varrem repositórios públicos em busca de chaves em poucos minutos, então a chave deve ser tratada como **já comprometida**.
+
+1. **Revogar e trocar a chave** no provedor, imediatamente. Esse é o passo que encerra o risco; apagar o commit não, porque a chave já pode ter sido copiada.
+2. **Investigar o uso**: consultar os logs do provedor no intervalo entre o commit e a revogação, procurando chamadas de IPs desconhecidos.
+3. **Limpar o histórico** do repositório e pedir à plataforma que remova as visões em cache, por higiene; forks e clones já feitos continuam com a chave.
+4. **Registrar o incidente** e avaliar se há dever de notificar, se dados pessoais foram expostos.
+
+Para não repetir: segredos num **cofre** (como Vault ou o gerenciador de segredos da nuvem), injetados no ambiente na execução; `.env` no `.gitignore`; e **varredura de segredos** antes do commit e no repositório. Veja [segredos e criptografia](../../security/secrets-encryption/).
+
+</details>
+
+## 4. O ataque de login de 10 mil IPs
+
+O login tem limite de 5 tentativas por minuto por IP. Um atacante usa uma lista de e-mails e senhas vazadas de outro site e distribui as tentativas por 10 mil IPs residenciais.
+
+**Tarefa**: quantas tentativas por minuto o limite atual permite, e que defesas funcionam contra esse ataque?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Com 5 por minuto em cada um dos 10 mil IPs, o atacante faz até **50 mil tentativas por minuto** sem disparar nenhum limite. Esse ataque se chama **credential stuffing**: testar senhas que vazaram em outro serviço, contando que as pessoas reutilizam senhas.
+
+Defesas que funcionam juntas:
+
+- **Desafio por sinal global**, além do limite por IP: quando a taxa de falhas de login sobe, exigir captcha de todo login vindo de IPs ou dispositivos sem histórico. Um limite por conta ajuda pouco aqui, porque o atacante testa cada par e-mail e senha uma vez só.
+- **Verificar senhas vazadas** no cadastro, na troca de senha e no login, recusando ou forçando a troca das que aparecem em vazamentos conhecidos.
+- **MFA** (segundo fator) para contas com dinheiro ou dados sensíveis, o que torna a senha sozinha inútil.
+- **Sinais de comportamento**: taxa de falhas global fora do normal, muitos e-mails inexistentes, padrões de dispositivo. Um alerta sobre a taxa de falhas de login teria detectado o ataque em minutos.
+
+Veja [rate limiting](../../security/rate-limiting/).
+
+</details>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é IDOR?', a: 'Uma falha de autorização em que o sistema entrega um objeto pelo identificador sem conferir se ele pertence a quem pediu, permitindo ler dados alheios trocando o ID.' },
+    { q: 'Por que apagar o commit não basta quando uma chave vaza num repositório público?', a: 'Porque a chave pode ter sido copiada em minutos por robôs; só revogar e trocar a chave no provedor encerra o risco.' },
+    { q: 'Access token longo ou access token curto com refresh token?', a: 'Curto com refresh token: o access token expira em minutos e a renovação passa por um ponto que pode recusar contas desativadas. Um token longo fica válido por horas depois da revogação.' },
+    { q: 'O que acontece com um limite só por IP diante de um ataque distribuído por 10 mil IPs?', a: 'Cada IP fica abaixo do limite e o ataque passa inteiro: 5 tentativas por minuto viram 50 mil. É preciso observar a taxa global de falhas, exigir desafio quando ela sobe e oferecer MFA, porque o atacante tenta cada conta uma vez só.' },
+  ]}
+/>
+
+<Related slugs={['security/authn-authz', 'security/multi-tenancy', 'security/secrets-encryption', 'security/rate-limiting']} />
+
+## Para aprofundar
+
+- OWASP, [Top 10](https://owasp.org/www-project-top-ten/), em que falhas de controle de acesso como IDOR lideram a lista.
+- OWASP, [Credential Stuffing Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Credential_Stuffing_Prevention_Cheat_Sheet.html).

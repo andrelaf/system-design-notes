@@ -1,0 +1,109 @@
+---
+title: O que fazer quando não aguenta mais
+description: Um guia para escolher o próximo passo de escala, de otimizar a consulta a particionar, pela causa medida do gargalo.
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quando o sistema chega ao limite, a ordem dos passos importa: **meça primeiro** onde está o gargalo, depois aplique o passo **mais barato** que resolve aquela causa. Em geral: otimizar consulta e índice, aumentar a máquina, escalar a aplicação sem estado, pôr cache e réplicas de leitura para leituras, filas para picos de escrita e, por último, **particionar** os dados. Cada degrau resolve um tipo de gargalo e traz uma complexidade que não sai mais.
+</TLDR>
+
+## O problema
+
+Uma plataforma de cursos online cresce 4 vezes em um ano. As páginas ficam lentas no horário de pico, e o time propõe migrar o banco para um cluster particionado, um projeto de seis meses. Antes de começar, alguém mede: 80% do tempo do banco vem de uma única consulta, a lista de "cursos em andamento" do aluno, que lê a tabela de progresso sem índice. Um índice composto reduz essa consulta de 900 ms para 4 ms, e a CPU do banco cai de 85% para 30%.
+
+O particionamento só espalharia a mesma consulta sem índice por várias máquinas, a um custo cem vezes maior e com transações entre partições para sempre. O passo certo dependia de saber **qual recurso** estava no limite e **por quê**.
+
+## As perguntas que decidem
+
+1. **Qual recurso está saturado?** CPU da aplicação, CPU do banco, disco, conexões, memória ou rede. Sem essa resposta, qualquer passo é chute.
+2. **A carga é de leitura ou de escrita?** Leitura escala com cópias (cache, réplicas); escrita, não.
+3. **A carga é constante ou em picos?** Picos curtos de escrita podem esperar numa fila; carga constante acima da capacidade, não.
+4. **Uma máquina maior ainda existe e cabe no orçamento?** Escalar verticalmente costuma ser a mudança mais barata que não mexe no código, até o limite do maior tamanho disponível.
+
+## Árvore de decisão
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Árvore de decisão
+    accDescr: Elementos: Onde está o gargalo?, aplicação, Mais instâncias sem estado, banco, Poucas consultas dominam o tempo?, sim, Índice e consulta, não, Leitura ou escrita?, leitura, Cache e réplicas de leitura, escrita, Picos ou constante?, picos, Fila na frente das escritas, constante, Máquina maior, depois particionar.
+    Q1{"Onde está<br/>o gargalo?"} -->|"aplicação"| AP["Mais instâncias<br/>sem estado"]
+    Q1 -->|"banco"| Q2{"Poucas consultas<br/>dominam o tempo?"}
+    Q2 -->|"sim"| IX["Índice e consulta"]
+    Q2 -->|"não"| Q3{"Leitura ou<br/>escrita?"}
+    Q3 -->|"leitura"| RC["Cache e réplicas<br/>de leitura"]
+    Q3 -->|"escrita"| Q4{"Picos ou<br/>constante?"}
+    Q4 -->|"picos"| QU[["Fila na frente<br/>das escritas"]]
+    Q4 -->|"constante"| SH["Máquina maior,<br/>depois particionar"]
+```
+
+Os ramos não são excludentes: um sistema real passa por vários deles ao longo dos anos. A regra é aplicar o degrau que resolve a causa medida hoje, e não o que resolveria todas as causas imagináveis.
+
+## Os degraus, do mais barato ao mais caro
+
+| Degrau | Resolve | Custo | Complexidade que fica |
+|---|---|---|---|
+| **Índice e consulta** | Consultas que leem dados demais | Horas | Quase nenhuma |
+| **Máquina maior** (vertical) | Qualquer recurso, até o teto do hardware | Dinheiro e uma janela de troca | Nenhuma |
+| **Aplicação sem estado com mais instâncias** | CPU e memória da aplicação | Balanceador e sessão fora do processo | Pouca |
+| **Cache** | Leituras repetidas | Um sistema a mais | Invalidação e dados velhos |
+| **Réplicas de leitura** | Leituras que se repetem pouco e escapam do cache | Mais nós de banco | Atraso de replicação |
+| **Fila** | Picos de escrita e trabalho pesado | Broker e consumidores | Processamento assíncrono |
+| **Particionamento** | Escrita e volume além de uma máquina | Semanas a meses | Consultas e transações entre partições, rebalanceamento |
+
+**Sem estado** quer dizer que a instância não guarda nada entre requisições (sessão, arquivos), então qualquer uma atende qualquer cliente e dá para adicionar ou remover instâncias à vontade.
+
+<Pitfall title="Particionar antes de medir">
+Particionar resolve só o limite de escrita e volume de uma máquina, e cobra para sempre: consultas que cruzam partições, transações distribuídas e rebalanceamento. Se o gargalo era uma consulta sem índice, ele continua lá, agora em 16 lugares. Meça, aplique os degraus baratos e particione quando a escrita medida passar do que a maior máquina aguenta.
+</Pitfall>
+
+<Pitfall title="Escalar a aplicação e esquecer o banco">
+Dobrar as instâncias da aplicação dobra também os pools de conexão e as consultas simultâneas que chegam ao banco. Se o gargalo era o banco, o autoscaling piora tudo: mais conexões disputando a mesma CPU. Antes de escalar uma camada, confira se a camada de baixo aguenta a carga a mais.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cada passo é o mais barato que resolve a causa real.',
+    'A complexidade cresce só quando o crescimento a justifica.',
+    'Medir antes evita projetos longos que não atacam o gargalo.',
+  ]}
+  cons={[
+    'Exige observabilidade suficiente para achar o recurso saturado.',
+    'Degraus baratos podem só adiar um particionamento inevitável.',
+    'Esperar demais para particionar torna a migração mais difícil, com mais dados e mais pressão.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Antes de qualquer projeto de escala, para escolher o degrau.',
+    'Ao planejar capacidade para um crescimento previsto.',
+    'Ao revisar propostas de troca de banco ou de arquitetura por desempenho.',
+  ]}
+  avoid={[
+    'Pular direto para o particionamento por uma escala imaginada.',
+    'Escalar uma camada sem confirmar que ela é o gargalo.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma aplicação sem estado?', a: 'Uma aplicação cujas instâncias não guardam nada entre requisições, como sessão ou arquivos, de modo que qualquer instância atende qualquer cliente e é possível adicionar ou remover instâncias livremente.' },
+    { q: 'Por que réplicas de leitura não resolvem um gargalo de escrita?', a: 'Porque toda escrita precisa ser aplicada em todas as réplicas; elas dividem as leituras, mas cada uma recebe a carga inteira de escrita.' },
+    { q: 'Escalar verticalmente ou particionar?', a: 'Vertical primeiro, porque não muda o código nem o modelo de dados. Particionar quando a escrita medida passar do que a maior máquina disponível aguenta.' },
+    { q: 'O que acontece se o autoscaling dobrar as instâncias da aplicação quando o gargalo é o banco?', a: 'O banco recebe o dobro de conexões e de consultas simultâneas sobre a mesma CPU, a latência piora e o sistema pode cair. A solução está no banco, não na aplicação.' },
+  ]}
+/>
+
+<Related slugs={['performance/scalability', 'data/sharding', 'data/replication', 'decisions/caching-strategy']} />
+
+## Para aprofundar
+
+- PostgreSQL, [Using EXPLAIN](https://www.postgresql.org/docs/current/using-explain.html), para descobrir por que uma consulta é lenta.
+- Brendan Gregg, [*The USE Method*](https://www.brendangregg.com/usemethod.html), um roteiro para achar o recurso saturado.
