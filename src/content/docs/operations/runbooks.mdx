@@ -1,0 +1,143 @@
+---
+title: Runbooks
+description: Como escrever runbooks que funcionam às 3 da manhã, ligá-los aos alertas e evoluir de passos manuais para remediação automática.
+level: fundamental
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **runbook** é o roteiro de resposta para uma situação conhecida: o que um alerta significa, como confirmar o diagnóstico, como mitigar e quando escalar. Ele tira o conhecimento da cabeça de poucas pessoas e permite que qualquer um do rodízio aja com segurança no meio da madrugada. Bons runbooks são **ligados direto ao alerta**, trazem **comandos e consultas prontos** e são **revisados depois de cada uso**. Com o tempo, os passos repetitivos viram scripts e, depois, **remediação automática**.
+</TLDR>
+
+## O problema
+
+São 3h12 e a pessoa de plantão, há dois meses no time, recebe "Fila de pagamentos pendentes acima do limite". Ela não sabe se é grave, qual painel abrir nem se pode reprocessar a fila sem cobrar o cliente duas vezes. O único documento é uma página de wiki de 2023 que manda "reiniciar o worker no servidor pag-02", que não existe mais.
+
+Ela liga para o engenheiro que escreveu o sistema. Ele resolve em 4 minutos, com um comando que nunca anotou. O incidente durou 47 minutos; 43 deles foram gastos procurando o que fazer.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Alerta dispara, link no alerta, Runbook, Diagnóstico consultas prontas, Mitigação passos seguros, Resolvido?, Encerrar e registrar, Escalar, sim, não.
+    AL(["Alerta dispara"]) -->|"link no alerta"| RB["Runbook"]
+    RB --> DG["Diagnóstico<br/>consultas prontas"]
+    DG --> MT["Mitigação<br/>passos seguros"]
+    MT --> OK{"Resolvido?"}
+    OK -->|"sim"| FIM(["Encerrar e registrar"])
+    OK -->|"não"| ESC(["Escalar"])
+```
+
+1. **O alerta traz o link**: a notificação já aponta para o runbook certo. Ninguém procura na wiki no meio da noite.
+2. **Diagnóstico**: consultas e painéis prontos confirmam o que está acontecendo e separam os casos mais comuns.
+3. **Mitigação**: passos seguros, na ordem, com o comando exato e o resultado esperado de cada um.
+4. **Saída clara**: se os passos não resolverem em um tempo definido, o runbook diz para quem escalar e com que [severidade](../incident-management/) abrir o incidente (SEV2 = impacto parcial em usuários).
+5. **Registro**: o que foi feito vai para o ticket do incidente, e o runbook é corrigido se algo estava errado.
+
+## O que um bom runbook contém
+
+```text
+# Fila de pagamentos pendentes acima do limite
+Dono: time de pagamentos · Revisado em: 2026-11-20
+
+## O que significa
+Pagamentos aprovados pelo cliente não estão sendo confirmados ao processador.
+Impacto: pedidos ficam "aguardando pagamento"; o cliente não é cobrado em dobro.
+
+## Diagnóstico
+1. Painel "Pagamentos / Fila": a fila cresce ou está estável?
+2. Status do processador de cartão: status.processador.exemplo
+3. Erros do worker na última hora:
+   logs service=pagamentos-worker level=error | count by erro
+
+## Mitigação
+- Processador fora do ar → nada a fazer aqui; acompanhe e avise o atendimento.
+- Worker com erro de conexão → reinicie o deployment:
+    kubectl rollout restart deployment/pagamentos-worker -n pagamentos
+  Esperado: fila começa a cair em até 5 min.
+- Reprocessar manualmente → seguro: cada pagamento é reenviado com a mesma
+  chave de idempotência. Atenção: o processador só guarda a chave por um tempo
+  (ex.: 24 h); para pagamentos mais antigos, confira antes de reenviar.
+
+## Escalar
+Sem queda da fila em 20 min → secundário de pagamentos, depois incidente SEV2.
+```
+
+- **O que significa e o impacto**: a pessoa decide a urgência antes de abrir qualquer terminal.
+- **Comandos completos**, copiáveis, com o resultado esperado. "Reinicie o worker" sem o comando obriga a adivinhar.
+- **Por que é seguro**: no exemplo, a **chave de idempotência** (identificador único enviado em cada cobrança, que faz o processador ignorar repetições) é o que garante que reenviar não cobra duas vezes.
+- **Avisos de segurança** onde importa: o que é seguro repetir, o que exige confirmação, o que nunca fazer.
+- **Dono e data de revisão**, para saber se dá para confiar no texto.
+
+## De manual a automático
+
+Executar à mão o mesmo runbook várias vezes é **toil** (trabalho operacional braçal): é manual, repetitivo, poderia ser automatizado, não deixa melhoria duradoura e cresce junto com o sistema. Um failover raro, que pede julgamento, não é toil. Runbooks bem usados mostram onde automatizar primeiro.
+
+| Nível | Como funciona | Quando parar aqui |
+|---|---|---|
+| **Documento** | Passos em texto, executados à mão | Situação rara ou que exige muito julgamento |
+| **Documento com scripts** | Cada passo é um script testado | Ação frequente, mas que pede confirmação humana |
+| **Botão** | A ferramenta de incidentes executa o passo com um clique e registra quem fez | Ação segura, executada várias vezes por mês |
+| **Remediação automática** | O sistema detecta e corrige sozinho, e avisa depois | Ação segura de repetir, frequente e com limite de execuções, como reiniciar uma instância travada |
+
+Suba um nível da tabela por vez, e só quando o passo for previsível. Uma remediação automática que reinicia o serviço a cada 2 minutos pode esconder um problema que pede uma correção de verdade: registre cada execução e alerte se ela se repetir demais.
+
+<Pitfall title="Runbook desatualizado">
+O runbook manda reiniciar um servidor que não existe mais, ou usa um comando de uma versão antiga da ferramenta. A pessoa perde tempo, perde a confiança no documento e passa a ligar para o especialista. Atualize o runbook toda vez que ele for usado, coloque a data de revisão no topo e teste os mais críticos em exercícios periódicos.
+</Pitfall>
+
+<Pitfall title="Runbook no lugar da correção">
+O mesmo runbook é executado toda semana há um ano, sempre com o mesmo passo. Ele virou um curativo permanente para um bug que ninguém corrigiu, e custa horas de plantão. Conte as execuções: se um runbook roda com frequência, a ação certa é corrigir a causa ou automatizar o passo.
+</Pitfall>
+
+<Pitfall title="Comando perigoso para copiar e colar">
+Um passo traz um comando destrutivo (apagar dados, forçar failover) sem aviso, e alguém o executa no ambiente errado ou na hora errada. Marque esses passos com um aviso claro, exija confirmar o ambiente antes e, se possível, transforme-os em scripts que validam as condições antes de agir.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Qualquer pessoa do rodízio age com segurança, sem depender de um especialista.',
+    'Reduz o tempo de mitigação: o diagnóstico e os comandos já estão prontos.',
+    'Mostra quais tarefas manuais se repetem e merecem automação.',
+  ]}
+  cons={[
+    'Envelhece rápido: sistemas mudam e o texto fica para trás sem um dono.',
+    'Não cobre falhas novas, que ainda exigem julgamento e investigação.',
+    'Pode virar muleta para problemas que deveriam ser corrigidos na causa.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Para todo alerta que acorda alguém: sem runbook, o alerta não está pronto.',
+    'Para operações delicadas e raras, como failover de banco ou restauração de backup.',
+    'Para integrar gente nova ao plantão, como material de estudo prático.',
+  ]}
+  avoid={[
+    'Executar à mão um passo que se repete várias vezes por semana: automatize.',
+    'Tentar prever todas as falhas possíveis: escreva para os casos conhecidos e deixe o resto para a investigação.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é toil?', a: 'Trabalho operacional manual e repetitivo, que poderia ser automatizado, não deixa melhoria duradoura e cresce junto com o sistema, como executar o mesmo runbook toda semana.' },
+    { q: 'Por que o link do runbook deve estar no próprio alerta?', a: 'Porque, no meio da noite e sob pressão, procurar o documento certo numa wiki custa minutos e pode levar ao documento errado.' },
+    { q: 'Script com confirmação ou remediação automática?', a: 'Script com confirmação quando a ação pede julgamento ou pode causar dano; remediação automática só quando a ação é segura de repetir, frequente e tem limite de execuções, e sempre com registro de cada execução.' },
+    { q: 'O que acontece se um runbook é executado toda semana com o mesmo passo?', a: 'Ele virou um curativo permanente: o time gasta horas de plantão num problema que deveria ser corrigido na causa ou automatizado.' },
+  ]}
+/>
+
+<Related slugs={['operations/on-call-alerting', 'operations/incident-management', 'operations/postmortems', 'operations/chaos-engineering']} />
+
+## Para aprofundar
+
+- Google, *Site Reliability Engineering*, capítulo [*Eliminating Toil*](https://sre.google/sre-book/eliminating-toil/).
+- Google, *Site Reliability Engineering*, capítulo [*Being On-Call*](https://sre.google/sre-book/being-on-call/).
+- PagerDuty, [*Incident Response Documentation*](https://response.pagerduty.com/).

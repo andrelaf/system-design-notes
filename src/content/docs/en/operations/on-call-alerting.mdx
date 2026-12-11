@@ -1,0 +1,121 @@
+---
+title: On-call and alerting
+description: How to build a sustainable on-call rotation, decide what wakes someone up and keep alerts useful, without fatigue or heroes.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**On-call** is the rotation of people who respond when the system fails outside working hours. It only lasts with two things: a **fair rotation**, with a primary, a secondary and automatic **escalation** when nobody answers; and **alerts worth waking someone for**, tied to symptoms users feel, each with a clear action. Measuring on-call load and cutting useless alerts is ongoing work, not a one-off setup.
+</TLDR>
+
+## The problem
+
+The payments service has 230 alert rules, created over three years by different people. On-call gets an average of 25 notifications a night: disk at 80%, a replica slow for 2 minutes, a job that ran late and recovered on its own. Within a week, the on-call engineer sleeps badly, mutes the phone and misses the one alert that mattered: the card processor down for 50 minutes.
+
+Meanwhile, only two engineers "know how to handle" the system, so they get called on every hard night, even when they're off rotation. One of them quits. The knowledge leaves too.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Alert rule, Routing groups, dedupes and suppresses, Page?, Primary, Ticket queue, Secondary, Manager or major incident, yes, no, no answer in 10 min, no answer in 10 min.
+    AL["Alert rule"] --> RT["Routing<br/>groups, dedupes<br/>and suppresses"]
+    RT --> DEC{"Page?"}
+    DEC -->|"yes"| PRI(["Primary"])
+    DEC -->|"no"| TK[["Ticket queue"]]
+    PRI -. "no answer<br/>in 10 min" .-> SEC(["Secondary"])
+    SEC -. "no answer<br/>in 10 min" .-> GES(["Manager or<br/>major incident"])
+```
+
+1. **The rule fires**: ideally a **burn-rate** rule (how fast errors are eating the failure allowance set by the [SLO](../slo-error-budgets/)), which measures impact on users.
+2. **Routing groups**: 40 identical alerts from 40 instances become one notification, and alerts from a service already in an incident are suppressed.
+3. **Page or ticket**: only what needs immediate human action becomes a **page** (a notification that keeps ringing until someone acknowledges it). The rest goes to a queue handled during working hours.
+4. **The primary acknowledges**: within minutes, the on-call engineer confirms they're looking.
+5. **Escalation**: if the primary doesn't acknowledge within ~10 min, the system calls the secondary, then the manager. Nobody has to remember to phone anybody.
+
+## What wakes someone up
+
+Every alert must answer "yes" to three questions: are users affected now, or about to be? Is there an action the person can take right now? Does that action have to happen before morning? If any answer is "no", the alert is not a page.
+
+| Destination | When to use | Example |
+|---|---|---|
+| **Page** | User impact now, urgent action | Checkout eating its error budget 14.4× faster than normal (2% in 1 h) |
+| **Ticket** | Real problem that can wait hours | TLS certificate expires in 10 days |
+| **Dashboard** | Useful context for investigating, no action of its own | Replica 3 CPU at 85% |
+| **Delete** | Nobody acts when it fires | "Job 1 min late" that always recovers |
+
+Prefer **symptoms** to **causes**. "Checkout errors burning through the SLO's error budget" is a symptom: it covers dozens of causes, including the ones nobody foresaw. "Kafka consumer lag at 10,000 messages" is a cause: it may affect nobody, and when it does, the symptom alert fires too.
+
+## Designing the rotation
+
+- **Size**: with 8 people and two per week (primary and secondary), each person is on the rotation one week in four, about 25% of their time. With 3, on-call becomes a second job.
+- **Primary and secondary**: the secondary is the safety net and the extra hands in big incidents. A one-person rotation has nowhere to escalate.
+- **Follow-the-sun**: teams in different time zones each cover their own working hours, and nobody gets woken up. It needs at least two teams able to run the service.
+- **Handoff**: 15 minutes at the end of the shift to pass on open incidents, odd alerts and risky changes from the week.
+- **Compensation**: time off or pay for on-call and for night-time pages. Without it, people avoid the rotation and the same few are always left.
+
+## Measuring on-call health
+
+Every week, at handoff, review how many pages there were, how many came out of hours and how many led to an action. Each incident takes about 6 hours on average to investigate, fix and write up in a [postmortem](../postmortems/). That's why the usual ceiling is **at most 2 incidents per 12-hour shift**: beyond that, the follow-up work gets cut short. Every alert that fired without an action gets a decision: tune it, downgrade it to a ticket or delete it.
+
+<Pitfall title="Alert fatigue">
+With dozens of notifications a night, most of them with no action, people start ignoring them, muting the phone or acknowledging without looking. The important alert arrives and gets lost in the noise. Cut ruthlessly: every page without an action this week is a bug to fix in the rule itself.
+</Pitfall>
+
+<Pitfall title="The on-call hero">
+One person fixes everything, gets called off rotation and never writes down what they did. The team becomes dependent on them, they burn out, and when they leave the knowledge leaves too. Require [runbooks](../runbooks/) (step-by-step response guides), have whoever is on rotation do the fixing (with the hero only helping) and track who gets called off rotation.
+</Pitfall>
+
+<Pitfall title="An alert with no owner">
+The rule was created by a team that no longer exists and fires into a channel nobody reads, or wakes a team that can't act on that system. Every rule needs an owning team, recorded alongside it, responsible for tuning or deleting it.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Real problems are seen and handled within minutes, at any hour.',
+    'Automatic escalation guarantees a response even when the primary doesn\'t answer.',
+    'People who run the system feel the cost of its failures and start investing in reliability.',
+  ]}
+  cons={[
+    'Real human cost: broken sleep, stress and risk of burnout.',
+    'Needs teams big enough for a fair rotation, which not every company has.',
+    'Keeping alerts useful is ongoing work that competes with feature development.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Services users depend on outside working hours, such as payments and logistics.',
+    'Teams that build and run their own service ("you build it, you run it").',
+    'Systems with a defined SLO, where you can alert on user impact.',
+  ]}
+  avoid={[
+    '24-hour on-call for internal tools used only during working hours.',
+    'Rotations of two or three people: shrink the scope rather than burn out the team.',
+    'Waking someone for problems that fix themselves or can only be acted on during the day.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is escalation in on-call?', a: 'Automatically passing a page to the next level (secondary, then manager) when whoever was called doesn\'t acknowledge within a set time, such as 10 minutes.' },
+    { q: 'Why alert on symptoms rather than causes?', a: 'Because a symptom, such as checkout errors burning through the SLO\'s error budget, covers every cause, including unforeseen ones, and only fires when users are affected; a cause may affect nobody.' },
+    { q: 'Page or ticket for a certificate that expires in 10 days?', a: 'Ticket: the problem is real, but there are days to act and nothing is gained by waking someone up.' },
+    { q: 'What happens when on-call gets 25 alerts a night, almost none actionable?', a: 'Fatigue: people start ignoring or muting alerts, and the one that really matters gets lost in the noise.' },
+  ]}
+/>
+
+<Related slugs={['operations/incident-management', 'operations/slo-error-budgets', 'reliability/observability', 'operations/postmortems']} />
+
+## Further reading
+
+- Google, *Site Reliability Engineering*, chapter [*Being On-Call*](https://sre.google/sre-book/being-on-call/).
+- Google, *The Site Reliability Workbook*, chapter [*On-Call*](https://sre.google/workbook/on-call/).
+- PagerDuty, [*Incident Response Documentation*](https://response.pagerduty.com/), an open guide to on-call and incident response.

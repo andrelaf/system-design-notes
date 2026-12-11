@@ -1,0 +1,121 @@
+---
+title: Plantão e alertas
+description: Como montar um rodízio de plantão sustentável, decidir o que acorda alguém e manter os alertas úteis, sem fadiga nem heróis.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O **plantão** (*on-call*) é o rodízio de pessoas que respondem quando o sistema falha fora do horário. Ele só se sustenta com duas coisas: um **rodízio justo**, com primário, secundário e **escalonamento** automático quando ninguém responde; e **alertas que merecem acordar alguém**, ligados a sintomas que o usuário sente, cada um com uma ação clara. Medir a carga do plantão e cortar alertas inúteis é trabalho contínuo, não uma configuração feita uma vez.
+</TLDR>
+
+## O problema
+
+O serviço de pagamentos tem 230 regras de alerta, criadas ao longo de três anos por pessoas diferentes. O plantão recebe em média 25 notificações por noite: disco a 80%, uma réplica lenta por 2 minutos, um job que atrasou e se recuperou sozinho. Em uma semana, a pessoa de plantão dorme mal, silencia o celular e perde o único alerta que importava: o processador de cartão fora do ar por 50 minutos.
+
+Ao mesmo tempo, só dois engenheiros "sabem mexer" no sistema, e por isso são chamados em toda madrugada difícil, mesmo fora da escala. Um deles pede demissão. O conhecimento sai junto.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Regra de alerta, Roteamento agrupa, deduplica e suprime, Acionar?, Primário, Fila de tickets, Secundário, Gestor ou incidente maior, sim, não, sem resposta em 10 min, sem resposta em 10 min.
+    AL["Regra de alerta"] --> RT["Roteamento<br/>agrupa, deduplica<br/>e suprime"]
+    RT --> DEC{"Acionar?"}
+    DEC -->|"sim"| PRI(["Primário"])
+    DEC -->|"não"| TK[["Fila de tickets"]]
+    PRI -. "sem resposta<br/>em 10 min" .-> SEC(["Secundário"])
+    SEC -. "sem resposta<br/>em 10 min" .-> GES(["Gestor ou<br/>incidente maior"])
+```
+
+1. **A regra dispara**: idealmente uma regra de **burn rate** (a velocidade com que os erros consomem a margem de falhas permitida pelo [SLO](../slo-error-budgets/)), que mede o impacto no usuário.
+2. **O roteamento agrupa**: 40 alertas iguais de 40 instâncias viram uma notificação só, e alertas de um serviço que já está em incidente são suprimidos.
+3. **Acionamento ou ticket**: só o que exige ação humana imediata vira **acionamento** (*page*: notificação que toca no celular até alguém confirmar que viu). O resto vai para uma fila tratada em horário comercial.
+4. **Primário confirma** (*ack*): em poucos minutos, a pessoa de plantão marca o alerta como visto, e o sistema para de tocar.
+5. **Escalonamento**: se o primário não confirma em ~10 min, o sistema chama o secundário, e depois o gestor. Ninguém precisa lembrar de ligar para ninguém.
+
+## O que acorda alguém
+
+Todo alerta precisa responder "sim" a três perguntas: o usuário está sendo afetado ou vai ser em breve? Existe uma ação que a pessoa pode tomar agora? Essa ação não pode esperar até de manhã? Se alguma resposta for "não", o alerta não deve acionar ninguém.
+
+| Destino | Quando usar | Exemplo |
+|---|---|---|
+| **Acionar** | Impacto no usuário agora, ação urgente | Checkout consumindo o orçamento de erros 14,4 vezes mais rápido que o normal (2% em 1 h) |
+| **Ticket** | Problema real que pode esperar horas | Certificado TLS vence em 10 dias |
+| **Painel** | Contexto útil para investigar, sem ação própria | CPU da réplica 3 em 85% |
+| **Apagar** | Ninguém age quando dispara | "Job atrasou 1 min" que sempre se recupera |
+
+Prefira **sintomas** a **causas**. "Erros no checkout consumindo o orçamento de erros do SLO" é sintoma: cobre dezenas de causas, inclusive as que ninguém previu. "Consumidor do Kafka com 10 mil mensagens de atraso" é causa: pode não afetar ninguém, e, quando afeta, o alerta de sintoma também dispara.
+
+## Desenhando o rodízio
+
+- **Tamanho**: com 8 pessoas e duas por semana (primário e secundário), cada uma entra na escala uma semana a cada quatro, cerca de 25% do tempo. Com 3, o plantão vira um emprego paralelo.
+- **Primário e secundário**: o secundário é a rede de segurança e o reforço em incidentes grandes. Um rodízio com uma pessoa só não tem para onde escalar.
+- **Follow-the-sun** (cobertura por fusos horários): times em fusos diferentes cobrem cada um o seu horário comercial, e ninguém é acordado. Exige pelo menos dois times capazes de operar o serviço.
+- **Passagem de turno**: 15 minutos no fim do turno para repassar incidentes abertos, alertas estranhos e mudanças arriscadas da semana.
+- **Compensação**: folga ou pagamento por plantão e por acionamento noturno. Sem isso, as pessoas fogem da escala e sobram sempre as mesmas.
+
+## Medindo a saúde do plantão
+
+Revise toda semana, na passagem de turno, quantos acionamentos houve, quantas fora do horário e quantas tiveram ação. Cada incidente consome, em média, umas 6 horas entre investigar, corrigir e escrever o [postmortem](../postmortems/) (a análise do que aconteceu). Por isso a referência comum é **no máximo 2 incidentes por turno de 12 horas**: acima disso, o trabalho de acompanhamento fica pela metade. Todo alerta que disparou sem ação recebe uma decisão: ajustar, rebaixar para ticket ou apagar.
+
+<Pitfall title="Fadiga de alertas">
+Com dezenas de notificações por noite, a maioria sem ação, as pessoas passam a ignorá-las, silenciar o celular ou confirmar sem olhar. O alerta importante chega e se perde no ruído. Corte sem pena: cada acionamento sem ação na semana é um bug a corrigir na própria regra.
+</Pitfall>
+
+<Pitfall title="O herói do plantão">
+Uma pessoa resolve tudo, é chamada fora da escala e nunca escreve o que fez. O time fica dependente dela, que se esgota, e quando ela sai o conhecimento vai junto. Obrigue o registro em [runbooks](../runbooks/) (roteiros de resposta passo a passo), faça quem está na escala resolver (com o herói só ajudando) e acompanhe quem é chamado fora do rodízio.
+</Pitfall>
+
+<Pitfall title="Alerta sem dono">
+A regra foi criada por um time que não existe mais e dispara para um canal que ninguém lê, ou acorda um time que não pode agir sobre aquele sistema. Toda regra precisa de um time dono, registrado junto dela, que responde por ajustá-la ou apagá-la.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Problemas reais são vistos e tratados em minutos, a qualquer hora.',
+    'Escalonamento automático garante resposta mesmo quando o primário não atende.',
+    'Quem opera o sistema sente o custo das suas falhas e passa a investir em confiabilidade.',
+  ]}
+  cons={[
+    'Custo humano real: sono interrompido, estresse e risco de esgotamento.',
+    'Exige times grandes o bastante para um rodízio justo, o que nem toda empresa tem.',
+    'Manter os alertas úteis é trabalho contínuo que compete com o desenvolvimento de funcionalidades.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Serviços cujos usuários dependem deles fora do horário comercial, como pagamentos e logística.',
+    'Times que constroem e operam o próprio serviço ("você construiu, você opera").',
+    'Sistemas com SLO definido, em que dá para alertar por impacto no usuário.',
+  ]}
+  avoid={[
+    'Plantão de 24 horas para ferramentas internas usadas só em horário comercial.',
+    'Rodízio com duas ou três pessoas: melhor reduzir o escopo do que queimar o time.',
+    'Acordar alguém para problemas que se resolvem sozinhos ou que só têm ação de dia.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é escalonamento no plantão?', a: 'O repasse automático de um acionamento para o próximo nível (secundário, depois gestor) quando quem foi chamado não confirma dentro de um prazo, como 10 minutos.' },
+    { q: 'Por que alertar por sintomas e não por causas?', a: 'Porque um sintoma, como erros no checkout consumindo o orçamento de erros do SLO, cobre todas as causas, inclusive as imprevistas, e só dispara quando o usuário é afetado; uma causa pode não afetar ninguém.' },
+    { q: 'Acionamento ou ticket para um certificado que vence em 10 dias?', a: 'Ticket: o problema é real, mas há dias para agir e nada se ganha acordando alguém.' },
+    { q: 'O que acontece quando o plantão recebe 25 alertas por noite, quase todos sem ação?', a: 'Fadiga: as pessoas passam a ignorar ou silenciar os alertas, e o alerta realmente importante se perde no ruído.' },
+  ]}
+/>
+
+<Related slugs={['operations/incident-management', 'operations/slo-error-budgets', 'reliability/observability', 'operations/postmortems']} />
+
+## Para aprofundar
+
+- Google, *Site Reliability Engineering*, capítulo [*Being On-Call*](https://sre.google/sre-book/being-on-call/).
+- Google, *The Site Reliability Workbook*, capítulo [*On-Call*](https://sre.google/workbook/on-call/).
+- PagerDuty, [*Incident Response Documentation*](https://response.pagerduty.com/), guia aberto sobre plantão e resposta a incidentes.

@@ -1,0 +1,143 @@
+---
+title: Runbooks
+description: How to write runbooks that work at 3 am, link them to alerts and evolve from manual steps to automatic remediation.
+level: fundamental
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **runbook** is the response script for a known situation: what an alert means, how to confirm the diagnosis, how to mitigate and when to escalate. It takes knowledge out of a few people's heads and lets anyone on the rotation act safely in the middle of the night. Good runbooks are **linked straight from the alert**, carry **ready-made commands and queries** and are **revised after every use**. Over time, repetitive steps become scripts and then **automatic remediation**.
+</TLDR>
+
+## The problem
+
+It's 3:12 am and the on-call engineer, two months on the team, gets "Pending payments queue above threshold". They don't know whether it's serious, which dashboard to open or whether reprocessing the queue might charge customers twice. The only document is a 2023 wiki page that says to "restart the worker on server pay-02", which no longer exists.
+
+They call the engineer who wrote the system, who fixes it in 4 minutes with a command that was never written down. The incident lasted 47 minutes; 43 of them went into figuring out what to do.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Alert fires, link in the alert, Runbook, Diagnosis ready-made queries, Mitigation safe steps, Resolved?, Close and record, Escalate, yes, no.
+    AL(["Alert fires"]) -->|"link in the alert"| RB["Runbook"]
+    RB --> DG["Diagnosis<br/>ready-made queries"]
+    DG --> MT["Mitigation<br/>safe steps"]
+    MT --> OK{"Resolved?"}
+    OK -->|"yes"| FIM(["Close and record"])
+    OK -->|"no"| ESC(["Escalate"])
+```
+
+1. **The alert carries the link**: the notification already points to the right runbook. Nobody searches the wiki in the middle of the night.
+2. **Diagnosis**: ready-made queries and dashboards confirm what's happening and separate the most common cases.
+3. **Mitigation**: safe steps, in order, with the exact command and the expected result of each.
+4. **A clear way out**: if the steps don't work within a set time, the runbook says whom to escalate to and at what [severity](../incident-management/) to open the incident (SEV2 = partial user impact).
+5. **Record**: what was done goes into the incident ticket, and the runbook is fixed if something was wrong.
+
+## What a good runbook contains
+
+```text
+# Pending payments queue above threshold
+Owner: payments team · Reviewed: 2026-11-20
+
+## What it means
+Payments approved by the customer aren't being confirmed with the processor.
+Impact: orders stay "awaiting payment"; customers are not charged twice.
+
+## Diagnosis
+1. "Payments / Queue" dashboard: is the queue growing or stable?
+2. Card processor status: status.processor.example
+3. Worker errors over the last hour:
+   logs service=payments-worker level=error | count by error
+
+## Mitigation
+- Processor down → nothing to do here; keep watching and tell customer support.
+- Worker with connection errors → restart the deployment:
+    kubectl rollout restart deployment/payments-worker -n payments
+  Expected: queue starts shrinking within 5 min.
+- Manual reprocessing → safe: each payment is resent with the same
+  idempotency key. Careful: the processor only keeps the key for a while
+  (e.g. 24 h); for older payments, check before resending.
+
+## Escalate
+Queue not shrinking after 20 min → payments secondary, then a SEV2 incident.
+```
+
+- **What it means and the impact**: the person decides how urgent it is before opening any terminal.
+- **Complete commands**, copyable, with the expected result. "Restart the worker" without the command forces a guess.
+- **Why it is safe**: in the example, the **idempotency key** (a unique ID sent with each charge that makes the processor ignore repeats) is what guarantees that resending won't charge twice.
+- **Safety notes** where they matter: what is safe to repeat, what needs confirmation, what never to do.
+- **Owner and review date**, so you know whether to trust the text.
+
+## From manual to automatic
+
+Running the same runbook by hand again and again is **toil**: manual, repetitive, automatable work that leaves no lasting improvement and grows with the system. A rare failover that needs judgment is not toil. Well-used runbooks show where to automate first.
+
+| Level | How it works | When to stop here |
+|---|---|---|
+| **Document** | Steps in text, run by hand | Rare situations or ones that need a lot of judgment |
+| **Document with scripts** | Each step is a tested script | Frequent actions that still need human confirmation |
+| **Button** | The incident tool runs the step in one click and logs who did it | Safe actions run several times a month |
+| **Automatic remediation** | The system detects and fixes the problem, then reports | Actions that are safe to repeat, frequent and capped, such as restarting a hung instance |
+
+Move up one level of the table at a time, and only when the step is predictable. An automatic remediation that restarts the service every 2 minutes can hide a problem that needs a real fix: log every run and alert if it repeats too often.
+
+<Pitfall title="Stale runbook">
+The runbook says to restart a server that no longer exists, or uses a command from an old version of the tool. The person loses time, stops trusting the document and starts calling the expert. Update the runbook every time it's used, put the review date at the top and test the most critical ones in regular drills.
+</Pitfall>
+
+<Pitfall title="A runbook instead of a fix">
+The same runbook has been run every week for a year, always with the same step. It has become a permanent bandage for a bug nobody fixed, and it costs hours of on-call time. Count the runs: if a runbook runs often, the right move is to fix the cause or automate the step.
+</Pitfall>
+
+<Pitfall title="A dangerous command to copy and paste">
+A step contains a destructive command (deleting data, forcing a failover) without a warning, and someone runs it in the wrong environment or at the wrong moment. Flag these steps clearly, require confirming the environment first and, where possible, turn them into scripts that check the preconditions before acting.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Anyone on the rotation can act safely, without depending on an expert.',
+    'Cuts time to mitigation: the diagnosis and commands are ready.',
+    'Shows which manual tasks repeat and deserve automation.',
+  ]}
+  cons={[
+    'Ages quickly: systems change and the text falls behind without an owner.',
+    'Doesn\'t cover new failures, which still need judgment and investigation.',
+    'Can become a crutch for problems that should be fixed at the root.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'For every alert that wakes someone: without a runbook, the alert isn\'t ready.',
+    'For delicate, rare operations such as a database failover or a backup restore.',
+    'For onboarding new people to on-call, as hands-on study material.',
+  ]}
+  avoid={[
+    'A step you run by hand several times a week: automate it.',
+    'Trying to foresee every possible failure: write for the known cases and leave the rest to investigation.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is toil?', a: 'Manual, repetitive, automatable operational work that leaves no lasting improvement and grows with the system, such as running the same runbook every week.' },
+    { q: 'Why should the runbook link live in the alert itself?', a: 'Because in the middle of the night and under pressure, searching a wiki for the right document costs minutes and can lead to the wrong one.' },
+    { q: 'Script with confirmation or automatic remediation?', a: 'A script with confirmation when the action needs judgment or can cause damage; automatic remediation only when the action is safe to repeat, frequent and capped, and always with every run logged.' },
+    { q: 'What happens if a runbook is run every week with the same step?', a: 'It has become a permanent bandage: the team spends hours of on-call on a problem that should be fixed at the root or automated.' },
+  ]}
+/>
+
+<Related slugs={['operations/on-call-alerting', 'operations/incident-management', 'operations/postmortems', 'operations/chaos-engineering']} />
+
+## Further reading
+
+- Google, *Site Reliability Engineering*, chapter [*Eliminating Toil*](https://sre.google/sre-book/eliminating-toil/).
+- Google, *Site Reliability Engineering*, chapter [*Being On-Call*](https://sre.google/sre-book/being-on-call/).
+- PagerDuty, [*Incident Response Documentation*](https://response.pagerduty.com/).
