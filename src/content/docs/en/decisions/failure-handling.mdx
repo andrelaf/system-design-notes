@@ -1,0 +1,115 @@
+---
+title: Which protection for which failure
+description: A guide to choosing timeouts, retries, circuit breakers, bulkheads, hedged requests or load shedding based on how a dependency fails.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Each resilience pattern handles **one kind of failure**, and applying them all by reflex can make things worse. A **timeout** is mandatory on every call. **Retry** only for transient failures on idempotent operations. A **circuit breaker** for a dependency that is down for a while. A **bulkhead** to stop one slow dependency from eating the resources of the others. **Hedged requests** for tail latency. **Load shedding** for when the problem is that you yourself are overloaded.
+</TLDR>
+
+## The problem
+
+A delivery app's orders service calls restaurants, coupons and maps. After an incident, the team adds 5 retries to every call. In the next incident, the maps service slows down: each call takes 10 s and is attempted 6 times (the original plus 5 retries), so the orders service now sends 6 times the traffic to a dependency that was already struggling. Threads run out and orders stop, even though maps only showed the estimated delivery time.
+
+Retry was the answer to a transient error. For a slow dependency, the right answers were a short timeout, a circuit breaker and a separate pool.
+
+## The questions that decide
+
+1. **How does the dependency fail?** Fast and sporadic errors, down for minutes, always slow, or slow only sometimes?
+2. **Can the operation be repeated without a duplicate effect?** Reads can; charges only with an idempotency key.
+3. **Is the dependency essential to the response?** If not, you can answer without it, in a degraded mode.
+4. **Is the problem outside or inside?** If the service itself is over capacity, protecting outgoing calls is not enough.
+
+## Decision tree
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Decision tree
+    accDescr: Elements: How does the dependency fail?, transient error, Retry with backoff, if idempotent, down for minutes, Circuit breaker and degraded mode, slow and holds resources, Bulkhead and short timeout, slow only sometimes, Hedged requests, overload in you, Load shedding.
+    Q1{"How does the<br/>dependency fail?"} -->|"transient error"| RT["Retry with backoff,<br/>if idempotent"]
+    Q1 -->|"down for minutes"| CB["Circuit breaker and<br/>degraded mode"]
+    Q1 -->|"slow and holds resources"| BH["Bulkhead and<br/>short timeout"]
+    Q1 -->|"slow only sometimes"| HD["Hedged requests"]
+    Q1 -->|"overload in you"| LS["Load shedding"]
+```
+
+The timeout is not in the tree because it is not optional: it applies on every branch. Without it, none of the other patterns ever triggers, because the call never ends.
+
+## Comparison
+
+| Pattern | Handles | Cost | Watch out |
+|---|---|---|---|
+| **Timeout** | A call that never answers | Almost nothing | Too short causes false errors; tune it from the dependency's p99 |
+| **Retry with backoff and jitter** | Transient errors (network, failover) | More traffic on the dependency | Only on idempotent operations, with a retry budget |
+| **Circuit breaker** | A dependency down for a while | Degraded answers while open | Needs a plan for what to answer without the dependency |
+| **Bulkhead** | One slow dependency exhausting threads and connections | Smaller pools per dependency | Size each pool from the expected throughput |
+| **Hedged requests** | Rare slowness in the tail (p99) | ~5% more calls if the copy goes out after the p95 | Only for idempotent reads |
+| **Load shedding** | The service itself over capacity | Some requests refused on purpose | Refuse the least important traffic first |
+
+**Backoff** means waiting longer between each attempt (100 ms, 200 ms, 400 ms). A **circuit breaker** stops calling the dependency for a while after a run of failures. A **bulkhead** gives each dependency its own pool of threads or connections. A **hedged request** sends a second copy of the request to another replica when the first is slow, and keeps whichever answer arrives first. **Load shedding** means refusing some requests on purpose to serve the rest well. **p99** is the latency below which 99% of responses fall.
+
+**Jitter** is a random variation in the wait between attempts, so thousands of clients do not retry at the same instant. A **retry budget** caps retries at a fraction of traffic, say 10%, so an incident does not multiply the load.
+
+## Example: the protected orders service
+
+- **Restaurants** (essential): 800 ms timeout, one jittered retry on connection errors, its own pool of 50 connections.
+- **Coupons** (optional): 300 ms timeout and a circuit breaker; while open, the order goes through without the automatic discount and the coupon is applied later.
+- **Maps** (optional and sometimes slow): 500 ms timeout, a separate pool and a hedged request after 150 ms; if it fails, the screen shows "estimated time unavailable".
+- **Inbound**: if the internal queue goes past 200 requests, it returns 503 to order history queries before refusing new orders.
+
+<Pitfall title="Retries at every layer">
+If the app, the gateway and the service each make up to 3 attempts, one failure at the bottom becomes 27 calls. Retry at one layer only, preferably the one closest to the failure, and propagate an overall deadline so lower layers give up once the caller has.
+</Pitfall>
+
+<Pitfall title="A circuit breaker with no degraded answer">
+Opening the circuit and returning an error to the user only trades a slow error for a fast one. The breaker's value lies in answering something useful without the dependency: a cached value, a safe default or the feature switched off.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Each pattern is applied where it helps, without needless side effects.',
+    'Failures in optional dependencies no longer take down the main flow.',
+    'Behavior during incidents becomes predictable and testable.',
+  ]}
+  cons={[
+    'You need to know each dependency\'s latency and failure profile.',
+    'Degraded modes are extra features to design and test.',
+    'Badly tuned limits cause false errors or protect nothing.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'A timeout on every network call, no exceptions.',
+    'Retries with a budget for transient errors on idempotent operations.',
+    'Circuit breakers and bulkheads on optional or unstable dependencies.',
+    'Load shedding when load can exceed capacity.',
+  ]}
+  avoid={[
+    'Retrying non-idempotent operations without an idempotency key.',
+    'Applying every pattern by default without knowing which failure each one handles.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a retry budget?', a: 'A cap on the share of requests that may be retried, say 10% of traffic, so an incident does not multiply the load on the dependency.' },
+    { q: 'Why is a timeout mandatory before any other pattern?', a: 'Because without it the call may never end, and retries, circuit breakers and bulkheads have no error to react to; the threads just stay stuck.' },
+    { q: 'Retry or circuit breaker?', a: 'Retry for transient failures that clear in seconds. A circuit breaker for a dependency that is down for a while, where repeating only adds load to it.' },
+    { q: 'What happens if a slow optional dependency shares a connection pool with an essential one?', a: 'The slow calls take every connection and the essential ones start waiting, bringing down the main flow. A separate pool (bulkhead) limits the damage to the optional feature.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'reliability/bulkhead', 'reliability/hedged-requests', 'reliability/backpressure']} />
+
+## Further reading
+
+- Google SRE Book, [*Handling Overload*](https://sre.google/sre-book/handling-overload/), on retry budgets and shedding load.
+- AWS Builders' Library, [*Timeouts, retries, and backoff with jitter*](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/).

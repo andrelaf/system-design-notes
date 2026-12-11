@@ -1,0 +1,115 @@
+---
+title: Qual proteção para qual falha
+description: Um guia para escolher timeout, retry, circuit breaker, bulkhead, hedged requests ou load shedding a partir do tipo de falha que a dependência apresenta.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Cada padrão de resiliência trata **um tipo de falha**, e aplicá-los todos por reflexo pode piorar as coisas. **Timeout** é obrigatório em toda chamada. **Retry** só para falhas passageiras em operações idempotentes. **Circuit breaker** para uma dependência que está fora por um tempo. **Bulkhead** para impedir que uma dependência lenta consuma os recursos das outras. **Hedged requests** para lentidão de cauda. **Load shedding** para quando o problema é você mesmo estar sobrecarregado.
+</TLDR>
+
+## O problema
+
+O serviço de pedidos de um app de delivery chama restaurantes, cupons e mapas. Depois de um incidente, o time adiciona 5 retentativas em todas as chamadas. No incidente seguinte, o serviço de mapas fica lento: cada chamada leva 10 s e é tentada 6 vezes (a original e mais 5), e o serviço de pedidos passa a enviar 6 vezes o tráfego a uma dependência que já não dava conta. As threads se esgotam e os pedidos param, embora mapas só servisse para mostrar o tempo estimado.
+
+Retry era a resposta para um erro passageiro. Para uma dependência lenta, as respostas certas eram timeout curto, circuit breaker e um pool separado.
+
+## As perguntas que decidem
+
+1. **Como a dependência falha?** Erro rápido e esporádico, fora do ar por minutos, lenta sempre, ou lenta só às vezes?
+2. **A operação pode ser repetida sem efeito duplicado?** Ler sim; cobrar só com chave de idempotência.
+3. **A dependência é essencial para a resposta?** Se não é, dá para responder sem ela, num modo degradado.
+4. **O problema está fora ou dentro?** Se o próprio serviço está acima da capacidade, proteger as chamadas de saída não basta.
+
+## Árvore de decisão
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Árvore de decisão
+    accDescr: Elementos: Como a dependência falha?, erro passageiro, Retry com backoff, se idempotente, fora por minutos, Circuit breaker e modo degradado, lenta e prende recursos, Bulkhead e timeout curto, lenta só às vezes, Hedged requests, sobrecarga em você, Load shedding.
+    Q1{"Como a dependência<br/>falha?"} -->|"erro passageiro"| RT["Retry com backoff,<br/>se idempotente"]
+    Q1 -->|"fora por minutos"| CB["Circuit breaker e<br/>modo degradado"]
+    Q1 -->|"lenta e prende recursos"| BH["Bulkhead e<br/>timeout curto"]
+    Q1 -->|"lenta só às vezes"| HD["Hedged requests"]
+    Q1 -->|"sobrecarga em você"| LS["Load shedding"]
+```
+
+O timeout não aparece na árvore porque não é opcional: ele vale em todos os ramos. Sem ele, nenhum dos outros padrões chega a ser acionado, porque a chamada nunca termina.
+
+## Comparação
+
+| Padrão | Trata | Custo | Cuidado |
+|---|---|---|---|
+| **Timeout** | Chamada que nunca responde | Quase nenhum | Curto demais gera erros falsos; ajuste pelo p99 da dependência |
+| **Retry com backoff e jitter** | Erro passageiro (rede, failover) | Mais tráfego na dependência | Só em operações idempotentes, com orçamento de retentativas |
+| **Circuit breaker** | Dependência fora por um tempo | Respostas degradadas enquanto aberto | Precisa de um plano para o que responder sem a dependência |
+| **Bulkhead** | Uma dependência lenta esgotando threads e conexões | Pools menores por dependência | Dimensionar cada pool pela vazão esperada |
+| **Hedged requests** | Lentidão rara na cauda (p99) | ~5% a mais de chamadas, se a cópia sai após o p95 | Só para leituras idempotentes |
+| **Load shedding** | O próprio serviço acima da capacidade | Algumas requisições recusadas de propósito | Recusar primeiro o tráfego menos importante |
+
+**Backoff** é esperar cada vez mais entre tentativas (100 ms, 200 ms, 400 ms). **Circuit breaker** para de chamar a dependência por um tempo depois de muitas falhas seguidas. **Bulkhead** dá a cada dependência seu próprio pool de threads ou conexões. **Hedged request** envia uma segunda cópia da requisição a outra réplica quando a primeira demora, e fica com a resposta que chegar antes. **Load shedding** é recusar parte das requisições de propósito para atender bem o resto. **p99** é a latência abaixo da qual ficam 99% das respostas.
+
+**Jitter** é uma variação aleatória na espera entre tentativas, para que milhares de clientes não repitam no mesmo instante. **Orçamento de retentativas** limita as repetições a uma fração do tráfego, por exemplo 10%, para que um incidente não multiplique a carga.
+
+## Exemplo: o serviço de pedidos protegido
+
+- **Restaurantes** (essencial): timeout de 800 ms, um retry com jitter para erros de conexão, pool próprio de 50 conexões.
+- **Cupons** (opcional): timeout de 300 ms e circuit breaker; se aberto, o pedido segue sem desconto automático e o cupom é aplicado depois.
+- **Mapas** (opcional e lento às vezes): timeout de 500 ms, pool separado e hedged request após 150 ms; se falhar, a tela mostra "tempo estimado indisponível".
+- **Entrada**: se a fila interna passar de 200 requisições, recusa com 503 as consultas de histórico antes de recusar novos pedidos.
+
+<Pitfall title="Retry em todas as camadas">
+Se o app, o gateway e o serviço fazem até 3 tentativas cada, uma falha no fundo vira 27 chamadas. Repita em uma camada só, de preferência a mais próxima da falha, e propague um prazo total para que as camadas de baixo desistam quando quem chamou já desistiu.
+</Pitfall>
+
+<Pitfall title="Circuit breaker sem resposta degradada">
+Abrir o circuito e devolver erro ao usuário só troca um erro lento por um erro rápido. O valor do breaker está em responder algo útil sem a dependência: um valor em cache, um padrão seguro ou a funcionalidade desligada.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cada padrão é aplicado onde resolve, sem efeitos colaterais desnecessários.',
+    'Falhas em dependências opcionais deixam de derrubar o fluxo principal.',
+    'O comportamento em incidentes fica previsível e testável.',
+  ]}
+  cons={[
+    'Exige conhecer o perfil de latência e de falha de cada dependência.',
+    'Modos degradados são funcionalidades a mais para projetar e testar.',
+    'Limites mal ajustados geram erros falsos ou não protegem nada.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Timeout em toda chamada de rede, sem exceção.',
+    'Retry com orçamento para erros passageiros em operações idempotentes.',
+    'Circuit breaker e bulkhead em dependências opcionais ou instáveis.',
+    'Load shedding quando a carga pode passar da capacidade.',
+  ]}
+  avoid={[
+    'Retry em operações não idempotentes sem chave de idempotência.',
+    'Aplicar todos os padrões por padrão, sem saber que falha cada um trata.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um orçamento de retentativas?', a: 'Um limite para a fração de requisições que podem ser repetidas, por exemplo 10% do tráfego, para que um incidente não multiplique a carga sobre a dependência.' },
+    { q: 'Por que o timeout é obrigatório antes de qualquer outro padrão?', a: 'Porque sem ele a chamada pode nunca terminar, e retry, circuit breaker e bulkhead não têm um erro para reagir; as threads simplesmente ficam presas.' },
+    { q: 'Retry ou circuit breaker?', a: 'Retry para falhas passageiras, que somem em segundos. Circuit breaker para uma dependência fora por um tempo, em que repetir só aumenta a carga sobre ela.' },
+    { q: 'O que acontece se uma dependência opcional e lenta dividir o pool de conexões com a essencial?', a: 'As chamadas lentas ocupam todas as conexões e as essenciais passam a esperar, derrubando o fluxo principal. Um pool separado (bulkhead) limita o estrago à funcionalidade opcional.' },
+  ]}
+/>
+
+<Related slugs={['reliability/resilience-patterns', 'reliability/bulkhead', 'reliability/hedged-requests', 'reliability/backpressure']} />
+
+## Para aprofundar
+
+- Google SRE Book, [*Handling Overload*](https://sre.google/sre-book/handling-overload/), sobre orçamento de retentativas e recusa de carga.
+- AWS Builders' Library, [*Timeouts, retries, and backoff with jitter*](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/).

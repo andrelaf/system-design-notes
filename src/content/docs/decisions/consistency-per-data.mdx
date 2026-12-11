@@ -1,0 +1,106 @@
+---
+title: Que consistência cada dado precisa
+description: Um guia para escolher, dado a dado, entre consistência forte, ler as próprias escritas e consistência eventual, pelo custo de mostrar um valor velho.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Consistência não se escolhe para o sistema inteiro, e sim **dado a dado**. A pergunta é: **o que dá errado se alguém ler um valor velho?** Se o erro custa dinheiro ou quebra uma regra (saldo, estoque, unicidade), use **consistência forte** no caminho da escrita. Se só confunde o próprio autor, basta **ler as próprias escritas**. Se ninguém nota alguns segundos de atraso, a **consistência eventual** é mais barata e mais rápida.
+</TLDR>
+
+## O problema
+
+Um banco digital copia seu banco principal, o **líder** (o único nó que aceita escritas), para três réplicas de leitura e manda todas as leituras para elas. Três sintomas aparecem na mesma semana. Um cliente com R$ 100 faz dois Pix de R$ 80 quase ao mesmo tempo, pelo app e pelo site; cada um confere o saldo numa réplica que ainda mostra R$ 100, e os dois são aprovados. Outro troca a foto do perfil e a foto antiga continua lá. E o contador de curtidas de um post mostra 1.203 num celular e 1.198 no outro.
+
+Os três vêm do mesmo atraso de replicação, mas têm gravidades muito diferentes. O primeiro pode gerar prejuízo, o segundo irrita, o terceiro ninguém percebe. Tratar os três do mesmo jeito, ou todos fortes ou todos eventuais, erra em algum deles.
+
+## As perguntas que decidem
+
+1. **Uma leitura velha pode violar uma regra de negócio?** Vender o último item duas vezes, aprovar um saque sem saldo, criar dois usuários com o mesmo e-mail.
+2. **Quem lê é quem acabou de escrever?** Se o problema é só o autor não ver a própria mudança, existe solução mais barata que a consistência forte.
+3. **Quanto atraso é aceitável?** Segundos para um feed, minutos para um relatório, zero para um saldo antes de debitar.
+4. **A leitura decide uma escrita?** Ler para mostrar tolera mais atraso que ler para decidir.
+
+## Árvore de decisão
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Árvore de decisão
+    accDescr: Elementos: Valor velho quebra uma regra?, sim, Forte no caminho da decisão, não, Quem lê é o autor?, sim, Ler as próprias escritas, não, Atraso de segundos incomoda?, sim, Leitura monotônica ou réplica com limite de atraso, não, Eventual.
+    Q1{"Valor velho quebra<br/>uma regra?"} -->|"sim"| F["Forte no caminho<br/>da decisão"]
+    Q1 -->|"não"| Q2{"Quem lê<br/>é o autor?"}
+    Q2 -->|"sim"| RY["Ler as próprias<br/>escritas"]
+    Q2 -->|"não"| Q3{"Atraso de segundos<br/>incomoda?"}
+    Q3 -->|"sim"| MO["Leitura monotônica ou<br/>réplica com limite de atraso"]
+    Q3 -->|"não"| EV["Eventual"]
+```
+
+"Forte no caminho da decisão" quer dizer que a leitura que **decide** uma escrita vai ao líder ou roda dentro da transação; a mesma informação pode ser eventual em telas que só exibem. **Leitura monotônica** garante que o usuário nunca vê o tempo andar para trás, por exemplo uma mensagem que aparece e some ao atualizar a página.
+
+## Na prática
+
+| Dado | Custo de um valor velho | Escolha | Como implementar |
+|---|---|---|---|
+| **Saldo antes de debitar** | Prejuízo financeiro | Forte | Débito condicional na transação: `UPDATE ... SET saldo = saldo - 50 WHERE saldo >= 50` |
+| **Estoque na reserva** | Vender o que não existe | Forte | Decremento atômico no líder; a vitrine pode ler da réplica |
+| **Perfil do próprio usuário** | O autor acha que a mudança falhou | Ler as próprias escritas | Ler do líder por alguns segundos após a escrita, ou comparar a versão |
+| **Mensagens de uma conversa** | Mensagem que aparece e some ao atualizar | Monotônica e por conversa | Fixar o usuário numa réplica, ou ler a partir de um número de sequência |
+| **Contador de curtidas** | Diferença de alguns números | Eventual | Contadores por partição somados de tempos em tempos |
+| **Relatório de vendas** | Nenhum, se o atraso for conhecido | Eventual | Data warehouse alimentado por CDC (captura das mudanças do banco), com o horário da última carga na tela |
+
+Repare na coluna "Como implementar": a consistência forte do saldo não exige ler tudo do líder, só que a **escrita** confira a regra de forma atômica.
+
+<Pitfall title="Conferir na réplica e gravar no líder">
+O serviço lê o estoque numa réplica (diz 1), decide vender e grava o pedido no líder. Duas requisições fazem isso ao mesmo tempo e o último item é vendido duas vezes. A conferência e a escrita precisam acontecer juntas: no líder, numa transação ou numa escrita condicional.
+</Pitfall>
+
+<Pitfall title="Forte em tudo por precaução">
+Mandar todas as leituras ao líder elimina as réplicas, concentra a carga num nó e aumenta a latência para dados que tolerariam atraso. Reserve a consistência forte para o pequeno conjunto de leituras que decidem escritas.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cada dado paga só o custo de consistência que realmente precisa.',
+    'Réplicas e caches continuam úteis para a maioria das leituras.',
+    'As regras de negócio críticas ficam protegidas no ponto em que podem ser violadas.',
+  ]}
+  cons={[
+    'O time precisa classificar os dados e lembrar dessa classificação em cada tela nova.',
+    'Ler as próprias escritas exige lógica extra de roteamento ou de versão.',
+    'Diferenças entre telas podem confundir quem não conhece o desenho.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Consistência forte na leitura que decide uma escrita sujeita a regra de negócio.',
+    'Ler as próprias escritas em dados de perfil, configurações e conteúdo do autor.',
+    'Consistência eventual em contadores, feeds, buscas e relatórios.',
+  ]}
+  avoid={[
+    'Escolher um nível único para o sistema inteiro.',
+    'Confiar numa réplica para checar uma regra antes de gravar.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é a garantia de ler as próprias escritas?', a: 'Depois de gravar, o próprio autor sempre vê a mudança nas leituras seguintes, mesmo que outros usuários ainda vejam o valor antigo por alguns instantes.' },
+    { q: 'Por que a consistência deve ser decidida por dado, e não pelo sistema inteiro?', a: 'Porque o custo de um valor velho varia muito: no saldo gera prejuízo, num contador de curtidas ninguém nota. Um nível único é caro demais para uns ou fraco demais para outros.' },
+    { q: 'Ler do líder ou escrita condicional para proteger o saldo?', a: 'A escrita condicional, que confere e debita de forma atômica, protege a regra mesmo com leituras concorrentes. Ler do líder antes de gravar ainda deixa uma janela entre a leitura e a escrita.' },
+    { q: 'O que acontece se um usuário editar o perfil e a próxima leitura cair numa réplica 3 s atrasada?', a: 'Ele vê o perfil antigo e acha que a edição falhou, podendo repeti-la. Rotear as leituras do autor para o líder por alguns segundos, ou exigir uma versão mínima, resolve.' },
+  ]}
+/>
+
+<Related slugs={['data/consistency-models', 'data/replication', 'data/isolation-levels', 'data/cap-pacelc']} />
+
+## Para aprofundar
+
+- Douglas Terry et al., *Session Guarantees for Weakly Consistent Replicated Data* (PDIS, 1994), origem de "ler as próprias escritas" e da leitura monotônica.
+- Jepsen, [*Consistency Models*](https://jepsen.io/consistency), mapa dos modelos de consistência e suas relações.

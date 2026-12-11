@@ -1,0 +1,106 @@
+---
+title: What consistency each piece of data needs
+description: A guide to choosing, data by data, between strong consistency, read-your-writes and eventual consistency, based on the cost of showing a stale value.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Consistency is not chosen for the whole system but **data by data**. The question is: **what goes wrong if someone reads a stale value?** If the mistake costs money or breaks a rule (balance, stock, uniqueness), use **strong consistency** on the write path. If it only confuses the author, **read-your-writes** is enough. If nobody notices a few seconds of delay, **eventual consistency** is cheaper and faster.
+</TLDR>
+
+## The problem
+
+A digital bank copies its primary database, the **leader** (the only node that accepts writes), to three read replicas and sends every read to them. Three symptoms show up in the same week. A customer with $100 sends two $80 instant transfers almost at once, from the app and the website; each one checks the balance on a replica that still shows $100, and both are approved. Another changes their profile picture and the old one stays. And a post's like counter shows 1,203 on one phone and 1,198 on another.
+
+All three come from the same replication lag, but their severity differs widely. The first can cause a loss, the second annoys, the third nobody notices. Treating all three the same way, all strong or all eventual, gets one of them wrong.
+
+## The questions that decide
+
+1. **Can a stale read break a business rule?** Selling the last item twice, approving a withdrawal without funds, creating two users with the same email.
+2. **Is the reader the one who just wrote?** If the issue is only the author not seeing their own change, there is a cheaper fix than strong consistency.
+3. **How much delay is acceptable?** Seconds for a feed, minutes for a report, zero for a balance before a debit.
+4. **Does the read decide a write?** Reading to display tolerates more delay than reading to decide.
+
+## Decision tree
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Decision tree
+    accDescr: Elements: Stale value breaks a rule?, yes, Strong on the decision path, no, Is the reader the author?, yes, Read-your-writes, no, Do seconds of delay hurt?, yes, Monotonic reads or replica with lag limit, no, Eventual.
+    Q1{"Stale value<br/>breaks a rule?"} -->|"yes"| F["Strong on the<br/>decision path"]
+    Q1 -->|"no"| Q2{"Is the reader<br/>the author?"}
+    Q2 -->|"yes"| RY["Read-your-writes"]
+    Q2 -->|"no"| Q3{"Do seconds of<br/>delay hurt?"}
+    Q3 -->|"yes"| MO["Monotonic reads or<br/>replica with lag limit"]
+    Q3 -->|"no"| EV["Eventual"]
+```
+
+"Strong on the decision path" means the read that **decides** a write goes to the leader or runs inside the transaction; the same information can be eventual on screens that only display it. **Monotonic reads** guarantee the user never sees time go backward, such as a message that appears and then vanishes on refresh.
+
+## In practice
+
+| Data | Cost of a stale value | Choice | How to implement |
+|---|---|---|---|
+| **Balance before a debit** | Financial loss | Strong | Conditional debit in the transaction: `UPDATE ... SET balance = balance - 50 WHERE balance >= 50` |
+| **Stock at reservation** | Selling what does not exist | Strong | Atomic decrement on the leader; the storefront can read from a replica |
+| **The user's own profile** | The author thinks the change failed | Read-your-writes | Read from the leader for a few seconds after the write, or compare versions |
+| **Messages in a conversation** | A message that appears, then vanishes on refresh | Monotonic, per conversation | Pin the user to a replica, or read from a sequence number |
+| **Like counter** | A few numbers off | Eventual | Per-partition counters summed periodically |
+| **Sales report** | None, if the delay is known | Eventual | Data warehouse fed by CDC (change data capture), with the last load time on screen |
+
+Note the "How to implement" column: strong consistency for the balance does not require reading everything from the leader, only that the **write** check the rule atomically.
+
+<Pitfall title="Checking on a replica and writing to the leader">
+The service reads stock from a replica (it says 1), decides to sell and writes the order to the leader. Two requests do this at the same time and the last item sells twice. The check and the write must happen together: on the leader, in a transaction or as a conditional write.
+</Pitfall>
+
+<Pitfall title="Strong everywhere, just in case">
+Sending every read to the leader wastes the replicas, concentrates load on one node and adds latency for data that would tolerate delay. Keep strong consistency for the small set of reads that decide writes.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Each piece of data pays only the consistency cost it actually needs.',
+    'Replicas and caches stay useful for most reads.',
+    'Critical business rules are protected exactly where they can be broken.',
+  ]}
+  cons={[
+    'The team has to classify data and remember that classification on every new screen.',
+    'Read-your-writes needs extra routing or versioning logic.',
+    'Differences between screens can confuse people who do not know the design.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Strong consistency on the read that decides a write subject to a business rule.',
+    'Read-your-writes for profiles, settings and the author\'s own content.',
+    'Eventual consistency for counters, feeds, search and reports.',
+  ]}
+  avoid={[
+    'Picking a single level for the whole system.',
+    'Trusting a replica to check a rule before writing.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the read-your-writes guarantee?', a: 'After writing, the author always sees the change on subsequent reads, even if other users still see the old value for a moment.' },
+    { q: 'Why should consistency be decided per piece of data rather than for the whole system?', a: 'Because the cost of a stale value varies widely: on a balance it causes a loss, on a like counter nobody notices. A single level is too expensive for some data or too weak for other data.' },
+    { q: 'Read from the leader or a conditional write to protect the balance?', a: 'The conditional write, which checks and debits atomically, protects the rule even under concurrent reads. Reading from the leader before writing still leaves a window between the read and the write.' },
+    { q: 'What happens if a user edits their profile and the next read hits a replica 3 s behind?', a: 'They see the old profile and think the edit failed, and may repeat it. Routing the author\'s reads to the leader for a few seconds, or requiring a minimum version, fixes it.' },
+  ]}
+/>
+
+<Related slugs={['data/consistency-models', 'data/replication', 'data/isolation-levels', 'data/cap-pacelc']} />
+
+## Further reading
+
+- Douglas Terry et al., *Session Guarantees for Weakly Consistent Replicated Data* (PDIS, 1994), the origin of read-your-writes and monotonic reads.
+- Jepsen, [*Consistency Models*](https://jepsen.io/consistency), a map of consistency models and how they relate.

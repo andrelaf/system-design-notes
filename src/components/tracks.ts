@@ -19,6 +19,8 @@ export const TRACKS: { dir: string; pt: [string, string]; en: [string, string] }
 	{ dir: 'craft', pt: ['Engenharia e cultura', 'Qualidade, decisões e o ofício de construir sistemas.'], en: ['Engineering craft', 'Quality, decisions and the craft of building systems.'] },
 	{ dir: 'ai', pt: ['IA e LLMs', 'Padrões de prompt, RAG, agentes e LLMs em produção.'], en: ['AI & LLMs', 'Prompt patterns, RAG, agents and LLMs in production.'] },
 	{ dir: 'open-specs', pt: ['Especificações abertas', 'Padrões da indústria para eventos, APIs, telemetria, esquemas e erros.'], en: ['Open specifications', 'Industry standards for events, APIs, telemetry, schemas and errors.'] },
+	{ dir: 'decisions', pt: ['Guias de decisão', 'Árvores de decisão que cruzam as trilhas: comunicação, consistência, cache, transações e falhas.'], en: ['Decision guides', 'Decision trees that cut across tracks: communication, consistency, caching, transactions and failures.'] },
+	{ dir: 'exercises', pt: ['Exercícios', 'Problemas com resposta comentada para praticar contas, dados, mensageria, confiabilidade e arquitetura.'], en: ['Exercises', 'Problems with worked answers to practice math, data, messaging, reliability and architecture.'] },
 	{ dir: 'case-studies', pt: ['Estudos de caso', 'Problemas completos de design, dos requisitos à arquitetura e aos gargalos.'], en: ['Case studies', 'Complete design problems, from requirements to architecture and bottlenecks.'] },
 	{ dir: 'toolbox', pt: ['Ferramentas', 'Estimativas, calculadoras, cheat sheets e glossário.'], en: ['Toolbox', 'Estimates, calculators, cheat sheets and glossary.'] },
 ];

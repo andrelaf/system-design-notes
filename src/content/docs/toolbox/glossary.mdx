@@ -137,5 +137,8 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Índice invertido', def: 'Estrutura que leva cada termo à lista de documentos (e posições) em que ele aparece; base dos buscadores.', see: 'case-studies/web-crawler-search' },
     { term: 'Fronteira de URLs', def: 'Fila de URLs ainda não visitadas por um crawler, organizada por prioridade e com uma fila por site para cortesia.', see: 'case-studies/web-crawler-search' },
     { term: 'Índice geográfico', def: 'Divisão do mapa em células (geohash ou H3) que guarda quem está em cada uma, para achar rapidamente o que está perto.', see: 'case-studies/ride-hailing' },
+    { term: 'Ler as próprias escritas', def: 'Garantia de que quem gravou um dado sempre vê a própria mudança nas leituras seguintes, mesmo que outros ainda vejam o valor antigo.', see: 'decisions/consistency-per-data' },
+    { term: 'Stale-while-revalidate', def: 'Estratégia de cache que serve a cópia velha na hora e busca a nova em segundo plano, para ninguém esperar pela origem.', see: 'decisions/caching-strategy' },
+    { term: 'Orçamento de retentativas', def: 'Limite para a fração do tráfego que pode ser repetida, para que um incidente não multiplique a carga sobre a dependência.', see: 'decisions/failure-handling' },
   ]}
 />

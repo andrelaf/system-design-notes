@@ -1,0 +1,111 @@
+---
+title: Chamada, fila ou stream
+description: Um guia para escolher entre chamada síncrona, fila de mensagens e stream de eventos a partir do que quem chama precisa saber e quando.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+A pergunta que decide é: **quem chama precisa da resposta para continuar?** Se precisa, use uma **chamada síncrona** (HTTP ou gRPC) com timeout. Se só precisa que o trabalho aconteça, use uma **fila**, que entrega cada mensagem a um consumidor. Se vários sistemas precisam reagir ao mesmo fato, ou reler o histórico, use um **stream de eventos**. Muitos fluxos combinam os três.
+</TLDR>
+
+## O problema
+
+No checkout de uma loja, o serviço de pedidos chama em sequência o de pagamentos, o de estoque, o de e-mail e o de pontos de fidelidade, todos por HTTP. Num dia de promoção, o provedor de e-mail fica lento: cada chamada leva 6 s, as threads do serviço de pedidos se esgotam e o checkout inteiro para. O e-mail de confirmação nunca precisou estar no caminho da compra.
+
+O erro não foi usar HTTP, foi usá-lo para tudo. Cada dependência tem uma pergunta própria: o cliente precisa esperar por ela, ou basta saber que vai acontecer?
+
+## As perguntas que decidem
+
+1. **Quem chama precisa do resultado agora?** Pagamento autorizado, preço calculado e estoque reservado sim; e-mail, pontos e relatórios não.
+2. **Quantos sistemas reagem ao mesmo fato?** Um consumidor pede uma fila; vários consumidores independentes pedem um stream.
+3. **Alguém precisa reler o passado?** Reprocessar, alimentar um sistema novo ou auditar pedem um log retido, como Kafka.
+4. **O destino aguenta o pico?** Se não, uma fila absorve a rajada e o consumidor processa no seu ritmo.
+
+## Árvore de decisão
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Árvore de decisão
+    accDescr: Elementos: Precisa da resposta para continuar?, sim, Chamada síncrona com timeout, não, Quantos reagem ao fato?, um, Precisa reler o histórico?, não, Fila, sim, Stream de eventos, vários.
+    Q1{"Precisa da resposta<br/>para continuar?"} -->|"sim"| S["Chamada síncrona<br/>com timeout"]
+    Q1 -->|"não"| Q2{"Quantos reagem<br/>ao fato?"}
+    Q2 -->|"um"| Q3{"Precisa reler<br/>o histórico?"}
+    Q3 -->|"não"| F[["Fila"]]
+    Q3 -->|"sim"| ST[["Stream de eventos"]]
+    Q2 -->|"vários"| ST
+```
+
+A árvore começa pela necessidade de quem chama, não pela tecnologia. Um único fluxo costuma passar por vários ramos: no checkout, a autorização do pagamento é síncrona, e o evento "pedido confirmado" vai para um stream lido pelo e-mail, pelos pontos e pelo analytics.
+
+## Comparação
+
+| Opção | Acoplamento no tempo | Consumidores | Histórico | Quando falha o destino |
+|---|---|---|---|---|
+| **Chamada síncrona** | Os dois precisam estar no ar | Um | Nenhum | Quem chama recebe erro ou espera o timeout |
+| **Fila** | Só o broker precisa estar no ar | Um por mensagem (vários workers dividem a carga) | Apagada após o processamento | A mensagem espera ou vai para a DLQ |
+| **Stream de eventos** | Só o broker precisa estar no ar | Vários grupos independentes | Retido por dias ou para sempre | Cada grupo retoma do seu offset |
+
+**Broker** é o servidor que recebe e guarda as mensagens até o consumidor buscá-las, como RabbitMQ ou Kafka. **DLQ** (dead letter queue) é a fila para onde vão mensagens que falharam várias vezes, para análise. **Offset** é a posição de leitura de cada grupo no log; como cada grupo guarda o seu, um consumidor lento não atrasa os outros.
+
+## Exemplo: o checkout redesenhado
+
+- **Síncrono**: reservar estoque e autorizar o pagamento, com timeout de 2 s e [circuit breaker](../../reliability/resilience-patterns/).
+- **Stream**: o evento `PedidoConfirmado` é publicado com [outbox](../../distributed-patterns/saga/) (o evento gravado na mesma transação do pedido) e lido pelo e-mail, pelos pontos e pelo analytics, cada um no seu ritmo.
+- **Fila**: a geração da nota fiscal, um trabalho pesado com um único consumidor, entra numa fila com retentativas.
+
+O checkout agora depende de duas chamadas síncronas em vez de quatro. Se o e-mail cair, as mensagens se acumulam e saem quando ele voltar.
+
+<Pitfall title="Assíncrono onde o usuário espera a resposta">
+Trocar a reserva de estoque por uma fila deixa o cliente sem saber se a compra foi aceita, e o front passa a fazer polling (perguntar de novo a cada segundo). Se o resultado decide o que a tela mostra, a chamada é síncrona; o que vem depois dela pode ser assíncrono.
+</Pitfall>
+
+<Pitfall title="Fila sem consumidor idempotente">
+Filas e streams entregam **pelo menos uma vez**: depois de uma falha, a mesma mensagem chega de novo. Sem um [consumidor idempotente](../../distributed-patterns/idempotent-consumer/), o cliente recebe dois e-mails ou ganha pontos em dobro.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Separar o que é síncrono tira dependências lentas do caminho do usuário.',
+    'Filas absorvem picos e isolam falhas do destino.',
+    'Streams deixam sistemas novos reagirem a fatos antigos sem mudar o produtor.',
+  ]}
+  cons={[
+    'Fluxos assíncronos são mais difíceis de depurar e exigem rastreamento entre mensagens.',
+    'O sistema passa a conviver com consistência eventual entre os serviços.',
+    'O broker vira infraestrutura crítica que precisa ser operada.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Chamada síncrona quando a resposta decide o próximo passo do usuário.',
+    'Fila para trabalho pesado ou lento com um único responsável.',
+    'Stream quando vários sistemas reagem ao mesmo fato ou o histórico tem valor.',
+  ]}
+  avoid={[
+    'Encadear chamadas síncronas para efeitos colaterais que podem esperar.',
+    'Usar um stream como fila de tarefas com prioridade e reenvio individual.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é acoplamento no tempo?', a: 'A exigência de que quem chama e quem responde estejam no ar ao mesmo tempo. Chamadas síncronas têm; filas e streams removem, porque o broker guarda a mensagem.' },
+    { q: 'Por que tirar o envio de e-mail do caminho síncrono do checkout?', a: 'Porque o cliente não precisa esperar por ele, e uma lentidão do provedor de e-mail deixaria de travar a compra.' },
+    { q: 'Fila ou stream de eventos?', a: 'Fila quando cada mensagem tem um único responsável e some depois de processada. Stream quando vários consumidores independentes leem o mesmo fato ou precisam reler o histórico.' },
+    { q: 'O que acontece se o serviço de pontos ficar 2 horas fora num desenho com stream?', a: 'Os eventos ficam retidos no log; quando ele volta, retoma do seu offset e processa o atraso, sem afetar o checkout nem os outros consumidores.' },
+  ]}
+/>
+
+<Related slugs={['communication/sync-apis', 'communication/messaging', 'communication/event-streaming', 'distributed-patterns/idempotent-consumer']} />
+
+## Para aprofundar
+
+- Gregor Hohpe e Bobby Woolf, [*Enterprise Integration Patterns*](https://www.enterpriseintegrationpatterns.com/), catálogo de padrões de mensageria.
+- Apache Kafka, [documentação](https://kafka.apache.org/documentation/), sobre logs retidos e grupos de consumidores.

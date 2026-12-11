@@ -1,0 +1,112 @@
+---
+title: Onde e como cachear
+description: Um guia para decidir se vale cachear, em que camada guardar a cópia e como mantê-la atualizada, do navegador ao banco.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Cache vale a pena quando o mesmo dado é **lido muitas vezes** e **muda pouco**, e quando servir uma cópia um pouco velha é aceitável. Decida em três passos: **se** vale cachear (taxa de leitura, custo de gerar, tolerância a atraso), **onde** guardar (navegador, CDN, memória do processo, cache distribuído) e **como** manter atualizado (expiração, invalidação no evento ou escrita junto com o banco). Quanto mais perto do usuário, mais rápido e mais difícil de invalidar.
+</TLDR>
+
+## O problema
+
+A página de produto de um e-commerce faz 14 consultas ao banco e leva 900 ms. O time põe um Redis na frente de tudo com expiração de 1 hora. A página cai para 40 ms, mas na manhã seguinte uma mudança de preço demora uma hora para aparecer, e clientes compram pelo preço antigo. Enquanto isso, o carrinho, que muda a cada clique, também foi para o cache e mostra itens que o cliente já removeu.
+
+O cache certo dependia de cada dado. A descrição do produto aguenta horas de atraso; o preço precisa ser invalidado na hora; o carrinho nem deveria estar ali.
+
+## As perguntas que decidem
+
+1. **Quantas leituras por escrita?** Um produto lido 10 mil vezes por alteração é um ótimo candidato; um carrinho lido duas vezes por alteração, não.
+2. **Quanto custa gerar o dado?** Uma consulta de 2 ms num índice talvez não precise de cache; uma agregação de 800 ms, sim.
+3. **Quanto tempo de atraso é aceitável?** Define o TTL (tempo de vida da cópia) ou exige invalidação explícita.
+4. **O dado é igual para todos ou por usuário?** Dado público vai bem numa CDN; dado pessoal fica no servidor ou no navegador do próprio usuário.
+
+## Árvore de decisão
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Árvore de decisão
+    accDescr: Elementos: Lido muito mais que escrito?, não, Sem cache: otimize a consulta, sim, Atraso aceitável?, zero, Sem cache: leia da fonte, segundos, Invalidação no evento de mudança, minutos ou mais, Igual para todos?, sim, CDN com TTL, não, Cache-aside com TTL.
+    Q1{"Lido muito mais<br/>que escrito?"} -->|"não"| N["Sem cache:<br/>otimize a consulta"]
+    Q1 -->|"sim"| Q3{"Atraso<br/>aceitável?"}
+    Q3 -->|"zero"| FT["Sem cache:<br/>leia da fonte"]
+    Q3 -->|"segundos"| INV["Invalidação no<br/>evento de mudança"]
+    Q3 -->|"minutos ou mais"| Q2{"Igual para<br/>todos?"}
+    Q2 -->|"sim"| CDN["CDN com TTL"]
+    Q2 -->|"não"| CA["Cache-aside<br/>com TTL"]
+```
+
+**Cache-aside** é o padrão mais comum: a aplicação procura a chave no cache e, se não achar, lê do banco e guarda a cópia. A árvore escolhe a primeira camada; sistemas reais empilham várias. Uma página de produto pode ter o HTML na CDN por 60 s, os dados do produto num Redis com invalidação por evento e o preço lido sempre da fonte no momento da compra.
+
+## Onde guardar
+
+| Camada | Latência típica | Bom para | Cuidado |
+|---|---|---|---|
+| **Navegador** | 0 ms | Arquivos estáticos, respostas por usuário | Só se apaga com versão na URL ou expiração |
+| **CDN** | ~10 a 30 ms | Conteúdo público: imagens, páginas, APIs abertas | Invalidar leva segundos e custa por requisição |
+| **Memória do processo** | Microssegundos | Configuração, tabelas pequenas e estáveis | Cada instância tem sua cópia, e elas divergem |
+| **Cache distribuído** (Redis, Memcached) | ~0,5 a 1 ms na mesma zona | Objetos montados, sessões, contadores | Mais um sistema para operar; pode cair |
+| **Cache do banco e réplicas** | Milissegundos | Consultas repetidas | Não resolve consultas caras por natureza |
+
+## Como manter atualizado
+
+- **TTL**: a cópia expira sozinha após um tempo. Simples, mas o dado fica velho até o fim do prazo.
+- **Invalidação no evento**: quem altera o dado publica um evento, e o cache apaga a chave. Atraso de segundos, mas exige que toda escrita passe pelo evento.
+- **Write-through**: a aplicação grava no banco e no cache na mesma operação. Leitura quase sempre fresca e escrita mais lenta; uma falha entre as duas gravações deixa o cache divergente.
+- **Stale-while-revalidate**: serve a cópia velha e busca a nova em segundo plano. O usuário nunca espera, e o dado se atualiza na visita seguinte.
+
+<Pitfall title="Cachear o que decide uma compra">
+Ler o preço ou o estoque do cache no momento de fechar o pedido vende pelo valor errado. A vitrine pode mostrar a cópia; a operação que cobra ou reserva lê da fonte da verdade.
+</Pitfall>
+
+<Pitfall title="Muitas chaves expirando ao mesmo tempo">
+Se um lote de chaves é carregado junto e tem o mesmo TTL, todas expiram no mesmo segundo e milhares de requisições vão ao banco de uma vez (thundering herd). Adicione uma variação aleatória ao TTL e deixe só uma requisição recalcular cada chave.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Corta latência e carga no banco nas leituras repetidas.',
+    'Absorve picos de tráfego em conteúdo popular.',
+    'Camadas perto do usuário reduzem o tráfego até a origem.',
+  ]}
+  cons={[
+    'Toda cópia pode ficar velha, e o sistema precisa tolerar isso.',
+    'Invalidação correta é difícil e cresce com o número de camadas.',
+    'Um cache que cai pode derrubar o banco, que estava dimensionado contando com ele.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Dados lidos muitas vezes por escrita e caros de gerar.',
+    'Conteúdo público e estável na CDN.',
+    'Objetos montados a partir de várias consultas num cache distribuído.',
+  ]}
+  avoid={[
+    'Dados que mudam a cada interação, como um carrinho.',
+    'Leituras que decidem uma cobrança ou uma reserva.',
+    'Esconder uma consulta sem índice que poderia simplesmente ser corrigida.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é stale-while-revalidate?', a: 'Uma estratégia em que o cache serve a cópia velha imediatamente e busca a versão nova em segundo plano, para que nenhum usuário espere pela origem.' },
+    { q: 'Por que um cache distribuído pode derrubar o banco quando cai?', a: 'Porque o banco foi dimensionado para a fração de leituras que o cache não atendia; sem ele, todas as leituras chegam de uma vez e superam a capacidade.' },
+    { q: 'TTL ou invalidação no evento?', a: 'TTL quando minutos de atraso são aceitáveis e a simplicidade importa. Invalidação no evento quando a mudança precisa aparecer em segundos, como um preço.' },
+    { q: 'O que acontece se a página de produto ficar 1 hora na CDN e o preço mudar?', a: 'Clientes veem o preço antigo por até 1 hora. Por isso o preço deve vir de uma chamada à parte com cache curto, ou a CDN deve ser invalidada quando ele mudar.' },
+  ]}
+/>
+
+<Related slugs={['data/caching', 'architecture/cdn-edge', 'decisions/consistency-per-data', 'performance/scalability']} />
+
+## Para aprofundar
+
+- IETF, [RFC 9111: HTTP Caching](https://www.rfc-editor.org/rfc/rfc9111), sobre `Cache-Control`, validação e expiração.
+- IETF, [RFC 5861: HTTP Cache-Control Extensions for Stale Content](https://www.rfc-editor.org/rfc/rfc5861), origem do `stale-while-revalidate`.

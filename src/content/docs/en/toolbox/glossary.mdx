@@ -137,5 +137,8 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Inverted index', def: 'A structure that maps each term to the list of documents (and positions) where it appears; the basis of search engines.', see: 'case-studies/web-crawler-search' },
     { term: 'URL frontier', def: 'The queue of URLs a crawler has not visited yet, ordered by priority and with one queue per site for politeness.', see: 'case-studies/web-crawler-search' },
     { term: 'Geospatial index', def: 'A division of the map into cells (geohash or H3) that records who is in each one, to find what is nearby quickly.', see: 'case-studies/ride-hailing' },
+    { term: 'Read-your-writes', def: 'A guarantee that whoever wrote a piece of data always sees their own change on later reads, even if others still see the old value.', see: 'decisions/consistency-per-data' },
+    { term: 'Stale-while-revalidate', def: 'A caching strategy that serves the stale copy right away and fetches the new one in the background, so nobody waits on the origin.', see: 'decisions/caching-strategy' },
+    { term: 'Retry budget', def: 'A cap on the share of traffic that may be retried, so an incident does not multiply the load on the dependency.', see: 'decisions/failure-handling' },
   ]}
 />

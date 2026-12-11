@@ -1,0 +1,110 @@
+---
+title: Consistency across services
+description: A guide to choosing between a local transaction, an outbox, a saga and two-phase commit when one operation must change data in more than one place.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+When one operation changes data in more than one place, the first question is whether **that data can live in the same database**: if it can, a **local transaction** solves it and nothing below is needed. If a database and a broker must agree, use an **outbox**. If several services take part in a business process, use a **saga** with compensations. **Two-phase commit** (2PC) only fits when every participant supports it and blocking is acceptable, which is rare between services.
+</TLDR>
+
+## The problem
+
+A concert platform sells tickets with an assigned seat, a stadium parking spot and an event kit (T-shirt and cup), each in a service with its own database. The tickets service calls all three in sequence. One day, the seat and the parking spot are reserved, the kit sells out, and the customer ends up with two paid reservations for a ticket that was never issued. Another day, the ticket is saved, but the process crashes before publishing the `TicketSold` event, and the email with the QR code never goes out.
+
+These are two different problems. The first is coordinating business steps across separate services; the second is writing to the database and notifying the broker without losing either. Each has its own solution.
+
+## The questions that decide
+
+1. **Can the data live in the same database?** Service boundaries are often drawn too early, and merging them solves everything with one transaction.
+2. **Is it one database plus a broker, or several services?** Writing and publishing calls for an outbox; several services call for a saga.
+3. **Does each step have an undo?** Releasing a seat does; sending an email does not. Steps with no compensation go last.
+4. **Do the participants support 2PC and tolerate blocking?** XA-capable databases and queues run by the same team might; third-party APIs never do.
+
+## Decision tree
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Decision tree
+    accDescr: Elements: Fits in one database?, yes, Local transaction, no, Database plus broker?, yes, Outbox, no, All support 2PC and accept blocking?, yes, Two-phase commit, no, Saga with compensations.
+    Q1{"Fits in one<br/>database?"} -->|"yes"| TL["Local transaction"]
+    Q1 -->|"no"| Q2{"Database<br/>plus broker?"}
+    Q2 -->|"yes"| OB["Outbox"]
+    Q2 -->|"no"| Q3{"All support 2PC<br/>and accept blocking?"}
+    Q3 -->|"yes"| PC["Two-phase commit"]
+    Q3 -->|"no"| SG["Saga with<br/>compensations"]
+```
+
+The options combine: each step of a saga usually uses an outbox to save its state and publish the next command without losing either.
+
+## Comparison
+
+| Option | Guarantee | Cost | Good for |
+|---|---|---|---|
+| **Local transaction** | All or nothing, immediately | Nothing beyond the database | Data in the same aggregate or service |
+| **Outbox** | The event goes out, at least once, if and only if the write committed | A table and a publisher | Writing and notifying without losing either |
+| **Saga** | Each step commits locally; failures are undone by compensation | Designing compensations and intermediate states | Business processes across services |
+| **2PC** | All or nothing across participants | Blocking while the coordinator decides | Databases or queues that support XA, within one operational domain |
+
+An **outbox** is a table in the same database where the event is written in the same transaction as the data; a separate process reads it and publishes to the broker. A **compensation** is the business action that undoes an already committed step, such as releasing the parking spot. **XA** is the standard databases and brokers implement to take part in 2PC.
+
+## Example: the concert ticket
+
+With an orchestrated saga, the tickets service stores the `reserving` state and sends commands in order: seat, parking and, last, kit. If the kit fails, it sends `ReleaseParking` and `ReleaseSeat` and marks the ticket as `failed`. Each command goes out through the outbox, and each service handles the command idempotently, because it may receive it twice.
+
+For a few seconds, the seat is reserved and the ticket is not yet confirmed. The screen shows "processing", and that is part of the design, not a defect.
+
+<Pitfall title="Writing and publishing in two steps">
+`save(ticket)` followed by `publish(event)` loses the event if the process crashes between the two, and reversing the order publishes something that never happened. Write the event to the outbox in the same transaction and publish from there.
+</Pitfall>
+
+<Pitfall title="An irreversible step in the middle of the saga">
+If the email with the QR code goes out right after the seat is reserved and the kit fails, there is no way to undo it. Put steps without compensation, such as notifying or charging for good, after every step that can fail.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Each service keeps its own database and deploy autonomy.',
+    'Partial failures have a defined recovery path.',
+    'The outbox removes lost events without relying on distributed transactions.',
+  ]}
+  cons={[
+    'Intermediate states are visible and need handling in the interface.',
+    'Compensations are extra business logic, with bugs of their own.',
+    'Debugging a saga requires tracing across services.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'A local transaction whenever the data can live together.',
+    'An outbox on every write that must produce a reliable event.',
+    'A saga for business processes that span services.',
+  ]}
+  avoid={[
+    '2PC between microservices or with external APIs.',
+    'A saga for data that could live in the same database.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a compensation in a saga?', a: 'A business action that undoes the effect of an already committed step, such as cancelling a booking or refunding a charge, run when a later step fails.' },
+    { q: 'Why does 2PC rarely fit between microservices?', a: 'Because every participant must support the protocol and stay blocked while the coordinator decides; a coordinator failure locks resources and couples everyone\'s availability.' },
+    { q: 'Outbox or saga?', a: 'An outbox makes writing and publishing atomic within one service. A saga coordinates a process across several services. They combine: each saga step usually uses an outbox.' },
+    { q: 'What happens if the tickets service crashes after reserving the seat and before requesting parking?', a: 'When it restarts, it reads the saved saga state and continues from the pending step, or compensates the completed steps if the deadline passed. That is why saga state is persisted at every step.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/saga', 'data-advanced/two-phase-commit', 'distributed-patterns/idempotent-consumer', 'data-advanced/cdc']} />
+
+## Further reading
+
+- Hector Garcia-Molina and Kenneth Salem, *Sagas* (SIGMOD, 1987), the paper that proposed the pattern.
+- Chris Richardson, [*Pattern: Transactional outbox*](https://microservices.io/patterns/data/transactional-outbox.html).

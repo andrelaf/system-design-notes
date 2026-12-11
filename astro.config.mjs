@@ -31,6 +31,8 @@ const TRACKS = [
 	{ dir: 'craft', pt: 'Engenharia e cultura', en: 'Engineering craft' },
 	{ dir: 'ai', pt: 'IA e LLMs', en: 'AI & LLMs' },
 	{ dir: 'open-specs', pt: 'Especificações abertas', en: 'Open specifications' },
+	{ dir: 'decisions', pt: 'Guias de decisão', en: 'Decision guides' },
+	{ dir: 'exercises', pt: 'Exercícios', en: 'Exercises' },
 	{ dir: 'case-studies', pt: 'Estudos de caso', en: 'Case studies' },
 	{ dir: 'toolbox', pt: 'Ferramentas', en: 'Toolbox' },
 ];

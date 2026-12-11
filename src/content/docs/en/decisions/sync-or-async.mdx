@@ -1,0 +1,111 @@
+---
+title: Call, queue or stream
+description: A guide to choosing between a synchronous call, a message queue and an event stream based on what the caller needs to know, and when.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The deciding question is: **does the caller need the answer to continue?** If it does, use a **synchronous call** (HTTP or gRPC) with a timeout. If it only needs the work to happen, use a **queue**, which delivers each message to one consumer. If several systems must react to the same fact, or replay history, use an **event stream**. Many flows combine all three.
+</TLDR>
+
+## The problem
+
+At a shop's checkout, the orders service calls payments, inventory, email and loyalty points in sequence, all over HTTP. On a sale day, the email provider slows down: each call takes 6 s, the orders service runs out of threads and the whole checkout stops. The confirmation email never needed to be on the purchase path.
+
+The mistake was not using HTTP, it was using it for everything. Each dependency raises its own question: does the customer have to wait for it, or is it enough to know it will happen?
+
+## The questions that decide
+
+1. **Does the caller need the result now?** An authorized payment, a computed price and reserved stock do; email, points and reports do not.
+2. **How many systems react to the same fact?** One consumer calls for a queue; several independent consumers call for a stream.
+3. **Does anyone need to replay the past?** Reprocessing, feeding a new system or auditing calls for a retained log, such as Kafka.
+4. **Can the destination handle the peak?** If not, a queue absorbs the burst and the consumer works at its own pace.
+
+## Decision tree
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Decision tree
+    accDescr: Elements: Needs the answer to continue?, yes, Synchronous call with timeout, no, How many react to the fact?, one, Needs to replay history?, no, Queue, yes, Event stream, several.
+    Q1{"Needs the answer<br/>to continue?"} -->|"yes"| S["Synchronous call<br/>with timeout"]
+    Q1 -->|"no"| Q2{"How many react<br/>to the fact?"}
+    Q2 -->|"one"| Q3{"Needs to replay<br/>history?"}
+    Q3 -->|"no"| F[["Queue"]]
+    Q3 -->|"yes"| ST[["Event stream"]]
+    Q2 -->|"several"| ST
+```
+
+The tree starts from what the caller needs, not from technology. A single flow usually goes down several branches: at checkout, payment authorization is synchronous, and the "order confirmed" event goes to a stream read by email, points and analytics.
+
+## Comparison
+
+| Option | Temporal coupling | Consumers | History | When the destination fails |
+|---|---|---|---|---|
+| **Synchronous call** | Both must be up | One | None | The caller gets an error or waits for the timeout |
+| **Queue** | Only the broker must be up | One per message (several workers share the load) | Deleted after processing | The message waits or goes to the DLQ |
+| **Event stream** | Only the broker must be up | Several independent groups | Retained for days or forever | Each group resumes from its offset |
+
+A **broker** is the server that receives and stores messages until a consumer picks them up, such as RabbitMQ or Kafka. A **DLQ** (dead letter queue) holds messages that failed several times, for analysis. An **offset** is each group's read position in the log; since every group keeps its own, a slow consumer does not hold back the others.
+
+## Example: the redesigned checkout
+
+- **Synchronous**: reserve stock and authorize payment, with a 2 s timeout and a [circuit breaker](../../reliability/resilience-patterns/).
+- **Stream**: the `OrderConfirmed` event is published through an [outbox](../../distributed-patterns/saga/) (the event written in the same transaction as the order) and read by email, points and analytics, each at its own pace.
+- **Queue**: invoice generation, a heavy job with a single consumer, goes into a queue with retries.
+
+Checkout now depends on two synchronous calls instead of four. If email goes down, messages pile up and go out when it comes back.
+
+<Pitfall title="Asynchronous where the user waits for the answer">
+Moving stock reservation to a queue leaves the customer not knowing whether the purchase went through, and the front end starts polling (asking again every second). If the result decides what the screen shows, the call is synchronous; what comes after it can be asynchronous.
+</Pitfall>
+
+<Pitfall title="Queue without an idempotent consumer">
+Queues and streams deliver **at least once**: after a failure, the same message arrives again. Without an [idempotent consumer](../../distributed-patterns/idempotent-consumer/), the customer gets two emails or double points.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Separating what is synchronous takes slow dependencies off the user path.',
+    'Queues absorb peaks and isolate destination failures.',
+    'Streams let new systems react to old facts without changing the producer.',
+  ]}
+  cons={[
+    'Asynchronous flows are harder to debug and need tracing across messages.',
+    'The system has to live with eventual consistency between services.',
+    'The broker becomes critical infrastructure that has to be operated.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'A synchronous call when the answer decides the user\'s next step.',
+    'A queue for heavy or slow work with a single owner.',
+    'A stream when several systems react to the same fact or history has value.',
+  ]}
+  avoid={[
+    'Chaining synchronous calls for side effects that can wait.',
+    'Using a stream as a task queue with priorities and per-message redelivery.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is temporal coupling?', a: 'The requirement that caller and callee be up at the same time. Synchronous calls have it; queues and streams remove it, because the broker stores the message.' },
+    { q: 'Why take email sending off the synchronous checkout path?', a: 'Because the customer does not need to wait for it, and a slow email provider would no longer block the purchase.' },
+    { q: 'Queue or event stream?', a: 'A queue when each message has a single owner and disappears after processing. A stream when several independent consumers read the same fact or need to replay history.' },
+    { q: 'What happens if the points service is down for 2 hours in a stream-based design?', a: 'Events stay retained in the log; when it comes back, it resumes from its offset and works through the backlog, without affecting checkout or other consumers.' },
+  ]}
+/>
+
+<Related slugs={['communication/sync-apis', 'communication/messaging', 'communication/event-streaming', 'distributed-patterns/idempotent-consumer']} />
+
+## Further reading
+
+- Gregor Hohpe and Bobby Woolf, [*Enterprise Integration Patterns*](https://www.enterpriseintegrationpatterns.com/), a catalog of messaging patterns.
+- Apache Kafka, [documentation](https://kafka.apache.org/documentation/), on retained logs and consumer groups.

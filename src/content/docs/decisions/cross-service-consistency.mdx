@@ -1,0 +1,110 @@
+---
+title: Consistência entre serviços
+description: Um guia para escolher entre transação local, outbox, saga e two-phase commit quando uma operação precisa mudar dados em mais de um lugar.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quando uma operação muda dados em mais de um lugar, a primeira pergunta é se **esses dados podem morar no mesmo banco**: se podem, uma **transação local** resolve e nada abaixo é necessário. Se um banco e um broker precisam concordar, use **outbox**. Se vários serviços participam de um processo de negócio, use uma **saga** com compensações. **Two-phase commit** (2PC) só cabe quando todos os participantes o suportam e o bloqueio é aceitável, o que é raro entre serviços.
+</TLDR>
+
+## O problema
+
+Uma plataforma de shows vende ingressos com assento marcado, vaga no estacionamento do estádio e kit do evento (camiseta e copo), cada um num serviço com seu banco. O serviço de ingressos chama os três em sequência. Num dia, o assento e a vaga são reservados, o kit esgota, e o cliente fica com duas reservas pagas de um ingresso que não foi emitido. Noutro dia, o ingresso é gravado, mas o processo cai antes de publicar o evento `IngressoVendido`, e o e-mail com o QR code nunca sai.
+
+São dois problemas diferentes. O primeiro é coordenar passos de negócio em serviços distintos; o segundo é gravar no banco e avisar o broker sem perder nenhum dos dois. Cada um tem uma solução própria.
+
+## As perguntas que decidem
+
+1. **Os dados podem ficar no mesmo banco?** Muitas vezes a fronteira entre serviços foi traçada cedo demais, e juntar resolve tudo com uma transação.
+2. **É um banco mais um broker, ou vários serviços?** Gravar e publicar pede outbox; vários serviços pedem saga.
+3. **Cada passo tem um desfazer?** Liberar um assento sim; enviar um e-mail não. Passos sem compensação vão para o fim.
+4. **Os participantes suportam 2PC e aguentam bloqueio?** Bancos e filas com suporte a XA, operados pelo mesmo time, talvez; APIs de terceiros nunca.
+
+## Árvore de decisão
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Árvore de decisão
+    accDescr: Elementos: Cabe num banco só?, sim, Transação local, não, Banco mais broker?, sim, Outbox, não, Todos suportam 2PC e aceitam bloqueio?, sim, Two-phase commit, não, Saga com compensações.
+    Q1{"Cabe num<br/>banco só?"} -->|"sim"| TL["Transação local"]
+    Q1 -->|"não"| Q2{"Banco<br/>mais broker?"}
+    Q2 -->|"sim"| OB["Outbox"]
+    Q2 -->|"não"| Q3{"Todos suportam 2PC<br/>e aceitam bloqueio?"}
+    Q3 -->|"sim"| PC["Two-phase commit"]
+    Q3 -->|"não"| SG["Saga com<br/>compensações"]
+```
+
+As opções se combinam: cada passo de uma saga costuma usar outbox para gravar o estado e publicar o próximo comando sem perder nenhum dos dois.
+
+## Comparação
+
+| Opção | Garantia | Custo | Bom para |
+|---|---|---|---|
+| **Transação local** | Tudo ou nada, imediato | Nenhum além do banco | Dados do mesmo agregado ou serviço |
+| **Outbox** | O evento sai, pelo menos uma vez, se e só se a escrita foi confirmada | Uma tabela e um publicador | Gravar e notificar sem perder nenhum |
+| **Saga** | Cada passo confirma localmente; falhas são desfeitas por compensação | Projetar compensações e estados intermediários | Processos de negócio entre serviços |
+| **2PC** | Tudo ou nada entre participantes | Bloqueio enquanto o coordenador decide | Bancos ou filas que suportam XA, num mesmo domínio de operação |
+
+**Outbox** é uma tabela no mesmo banco onde o evento é gravado na mesma transação dos dados; um processo à parte a lê e publica no broker. **Compensação** é a ação de negócio que desfaz um passo já confirmado, como liberar a vaga no estacionamento. **XA** é o padrão que bancos e brokers implementam para participar de um 2PC.
+
+## Exemplo: o ingresso do show
+
+Com uma saga orquestrada, o serviço de ingressos guarda o estado `reservando` e envia os comandos em ordem: assento, vaga e, por último, kit. Se o kit falhar, ele envia `LiberarVaga` e `LiberarAssento` e marca o ingresso como `falhou`. Cada comando sai por outbox, e cada serviço trata o comando de forma idempotente, porque pode recebê-lo duas vezes.
+
+Durante alguns segundos, o assento está reservado e o ingresso ainda não está confirmado. A tela mostra "processando", e isso é parte do desenho, não um defeito.
+
+<Pitfall title="Gravar e publicar em dois passos">
+`salvar(ingresso)` seguido de `publicar(evento)` perde o evento se o processo cair entre os dois, e inverter a ordem publica um fato que não aconteceu. Grave o evento na outbox dentro da mesma transação e publique a partir dela.
+</Pitfall>
+
+<Pitfall title="Passo irreversível no meio da saga">
+Se o e-mail com o QR code sai logo depois da reserva do assento e o kit falha, não há como desfazê-lo. Coloque passos sem compensação, como notificar ou cobrar de forma definitiva, depois de todos os passos que podem falhar.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cada serviço mantém seu banco e sua autonomia de deploy.',
+    'Falhas parciais têm um caminho definido de recuperação.',
+    'Outbox elimina a perda de eventos sem depender de transações distribuídas.',
+  ]}
+  cons={[
+    'Estados intermediários ficam visíveis e precisam de tratamento na interface.',
+    'Compensações são lógica de negócio a mais, com seus próprios erros.',
+    'Depurar uma saga exige rastreamento entre serviços.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Transação local sempre que os dados puderem morar juntos.',
+    'Outbox em toda escrita que precisa gerar um evento confiável.',
+    'Saga para processos de negócio que atravessam serviços.',
+  ]}
+  avoid={[
+    '2PC entre microsserviços ou com APIs externas.',
+    'Saga para dados que poderiam estar no mesmo banco.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma compensação numa saga?', a: 'Uma ação de negócio que desfaz o efeito de um passo já confirmado, como cancelar uma reserva ou estornar uma cobrança, executada quando um passo seguinte falha.' },
+    { q: 'Por que 2PC raramente serve entre microsserviços?', a: 'Porque exige que todos os participantes suportem o protocolo e fiquem bloqueados enquanto o coordenador decide; uma falha do coordenador trava os recursos e acopla a disponibilidade de todos.' },
+    { q: 'Outbox ou saga?', a: 'Outbox resolve gravar e publicar de forma atômica em um serviço. Saga coordena um processo entre vários serviços. Elas se combinam: cada passo da saga costuma usar outbox.' },
+    { q: 'O que acontece se o serviço de ingressos cair depois de reservar o assento e antes de pedir a vaga?', a: 'Ao voltar, ele lê o estado salvo da saga e continua do passo pendente, ou compensa os passos feitos se o prazo estourou. Por isso o estado da saga é persistido a cada passo.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/saga', 'data-advanced/two-phase-commit', 'distributed-patterns/idempotent-consumer', 'data-advanced/cdc']} />
+
+## Para aprofundar
+
+- Hector Garcia-Molina e Kenneth Salem, *Sagas* (SIGMOD, 1987), o artigo que propôs o padrão.
+- Chris Richardson, [*Pattern: Transactional outbox*](https://microservices.io/patterns/data/transactional-outbox.html).

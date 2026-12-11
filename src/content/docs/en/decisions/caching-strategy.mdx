@@ -1,0 +1,112 @@
+---
+title: Where and how to cache
+description: A guide to deciding whether caching pays off, which layer should hold the copy and how to keep it fresh, from the browser to the database.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Caching pays off when the same data is **read many times** and **changes rarely**, and when serving a slightly stale copy is acceptable. Decide in three steps: **whether** to cache (read rate, cost to build, tolerance for delay), **where** to keep it (browser, CDN, process memory, distributed cache) and **how** to keep it fresh (expiry, invalidation on change events or writing alongside the database). The closer to the user, the faster it is and the harder to invalidate.
+</TLDR>
+
+## The problem
+
+An online store's product page runs 14 database queries and takes 900 ms. The team puts Redis in front of everything with a 1-hour expiry. The page drops to 40 ms, but the next morning a price change takes an hour to show up, and customers buy at the old price. Meanwhile, the cart, which changes on every click, also went into the cache and shows items the customer already removed.
+
+The right cache depended on each piece of data. The product description can be hours stale; the price must be invalidated right away; the cart should never have been there.
+
+## The questions that decide
+
+1. **How many reads per write?** A product read 10,000 times per change is a great candidate; a cart read twice per change is not.
+2. **How expensive is the data to build?** A 2 ms indexed lookup may not need a cache; an 800 ms aggregation does.
+3. **How much delay is acceptable?** It sets the TTL (the copy's time to live) or demands explicit invalidation.
+4. **Is the data the same for everyone or per user?** Public data fits a CDN; personal data stays on the server or in that user's own browser.
+
+## Decision tree
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Decision tree
+    accDescr: Elements: Read far more than written?, no, No cache: optimize the query, yes, Acceptable delay?, zero, No cache: read the source, seconds, Invalidate on change event, minutes or more, Same for everyone?, yes, CDN with TTL, no, Cache-aside with TTL.
+    Q1{"Read far more<br/>than written?"} -->|"no"| N["No cache:<br/>optimize the query"]
+    Q1 -->|"yes"| Q3{"Acceptable<br/>delay?"}
+    Q3 -->|"zero"| FT["No cache:<br/>read the source"]
+    Q3 -->|"seconds"| INV["Invalidate on<br/>change event"]
+    Q3 -->|"minutes or more"| Q2{"Same for<br/>everyone?"}
+    Q2 -->|"yes"| CDN["CDN with TTL"]
+    Q2 -->|"no"| CA["Cache-aside<br/>with TTL"]
+```
+
+**Cache-aside** is the most common pattern: the application looks up the key in the cache and, on a miss, reads from the database and stores the copy. The tree picks the first layer; real systems stack several. A product page can keep its HTML on the CDN for 60 s, the product data in Redis with event-based invalidation and always read the price from the source at purchase time.
+
+## Where to keep it
+
+| Layer | Typical latency | Good for | Watch out |
+|---|---|---|---|
+| **Browser** | 0 ms | Static files, per-user responses | Only cleared by a versioned URL or expiry |
+| **CDN** | ~10 to 30 ms | Public content: images, pages, open APIs | Invalidation takes seconds and is billed per request |
+| **Process memory** | Microseconds | Configuration, small stable tables | Each instance has its own copy, and they drift |
+| **Distributed cache** (Redis, Memcached) | ~0.5 to 1 ms in the same zone | Assembled objects, sessions, counters | One more system to run; it can go down |
+| **Database cache and replicas** | Milliseconds | Repeated queries | Does not fix queries that are expensive by nature |
+
+## How to keep it fresh
+
+- **TTL**: the copy expires on its own after a while. Simple, but the data stays stale until the deadline.
+- **Invalidation on events**: whoever changes the data publishes an event, and the cache deletes the key. Seconds of delay, but every write must go through the event.
+- **Write-through**: the application writes to the database and the cache in the same operation. Reads are almost always fresh and writes are slower; a failure between the two writes leaves the cache out of sync.
+- **Stale-while-revalidate**: serve the stale copy and fetch the new one in the background. The user never waits, and the data refreshes on the next visit.
+
+<Pitfall title="Caching what decides a purchase">
+Reading price or stock from the cache when closing an order sells at the wrong value. The storefront can show the copy; the operation that charges or reserves reads from the source of truth.
+</Pitfall>
+
+<Pitfall title="Many keys expiring at once">
+If a batch of keys is loaded together with the same TTL, they all expire in the same second and thousands of requests hit the database at once (a thundering herd). Add random jitter to the TTL and let only one request rebuild each key.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cuts latency and database load on repeated reads.',
+    'Absorbs traffic peaks on popular content.',
+    'Layers close to the user reduce traffic back to the origin.',
+  ]}
+  cons={[
+    'Every copy can go stale, and the system must tolerate that.',
+    'Correct invalidation is hard and grows with the number of layers.',
+    'A cache that goes down can take the database with it, since the database was sized assuming the cache.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Data read many times per write and expensive to build.',
+    'Public, stable content on the CDN.',
+    'Objects assembled from several queries in a distributed cache.',
+  ]}
+  avoid={[
+    'Data that changes on every interaction, such as a cart.',
+    'Reads that decide a charge or a reservation.',
+    'Hiding an unindexed query that could simply be fixed.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is stale-while-revalidate?', a: 'A strategy where the cache serves the stale copy immediately and fetches the new version in the background, so no user waits on the origin.' },
+    { q: 'Why can a distributed cache take the database down when it fails?', a: 'Because the database was sized for the share of reads that got past the cache; without it, every read arrives at once and exceeds capacity.' },
+    { q: 'TTL or invalidation on events?', a: 'TTL when minutes of delay are acceptable and simplicity matters. Event-based invalidation when a change must show up within seconds, such as a price.' },
+    { q: 'What happens if the product page stays on the CDN for 1 hour and the price changes?', a: 'Customers see the old price for up to an hour. That is why the price should come from a separate call with a short cache, or the CDN should be invalidated when it changes.' },
+  ]}
+/>
+
+<Related slugs={['data/caching', 'architecture/cdn-edge', 'decisions/consistency-per-data', 'performance/scalability']} />
+
+## Further reading
+
+- IETF, [RFC 9111: HTTP Caching](https://www.rfc-editor.org/rfc/rfc9111), on `Cache-Control`, validation and expiry.
+- IETF, [RFC 5861: HTTP Cache-Control Extensions for Stale Content](https://www.rfc-editor.org/rfc/rfc5861), the origin of `stale-while-revalidate`.
