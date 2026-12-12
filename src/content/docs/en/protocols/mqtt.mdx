@@ -1,0 +1,110 @@
+---
+title: MQTT
+description: The lightweight publish/subscribe protocol for devices on unstable networks, with hierarchical topics, three QoS levels, retained messages and last will.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**MQTT** is a publish/subscribe protocol built for devices with little battery, little bandwidth and an unstable network. Each device keeps one connection to a **broker** and publishes on hierarchical **topics**, such as `fleet/truck-42/gps`; subscribers receive messages without knowing who published them. The protocol offers three **QoS** levels (delivery guarantees), **retained messages** for late subscribers and **last will**, a notice the broker publishes when a device vanishes. The fixed header is just 2 bytes; in a publication, the topic name costs the most.
+</TLDR>
+
+## The problem
+
+A trucking company has 20,000 trucks sending their position every 10 seconds over 4G, which drops in tunnels and on remote roads. With HTTP, each reading is a request with hundreds of bytes of headers, and the server has no way to send a command to the truck unless the truck asks.
+
+The control center also needs to know when a truck has **disappeared**, not just when it speaks. And a dashboard opened right now needs to see each truck's last known position without waiting 10 seconds for the next reading.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Truck 42, fleet/truck-42/gps, MQTT broker, Truck 77, fleet/truck-77/gps, fleet/+/gps, Control center dashboard, History, fleet/truck-42/command.
+    T1(["Truck 42"]) -->|"fleet/truck-42/gps"| B["MQTT broker"]
+    T2(["Truck 77"]) -->|"fleet/truck-77/gps"| B
+    B -->|"fleet/+/gps"| P["Control center dashboard"]
+    B -->|"fleet/+/gps"| H[("History")]
+    P -.->|"fleet/truck-42/command"| B
+    B -.->|"fleet/truck-42/command"| T1
+```
+
+1. The device opens a TCP connection (with TLS, on port 8883) or a WebSocket to the broker and keeps it open. If it has nothing to send within the agreed **keep alive** interval, it sends a `PINGREQ` to prove it is alive. If the broker hears nothing for 1.5 times that interval, it considers the connection dead, closes it and publishes the last will.
+2. It publishes on topics separated by `/`. Subscribers can use wildcards: `+` matches exactly one level (`fleet/+/gps`) and `#`, only at the end, matches any number of levels (`fleet/#`).
+3. The broker delivers each message to every subscriber whose filter matches the topic. Publishers and subscribers do not know each other.
+4. The same connection serves the return path: the truck subscribes to `fleet/truck-42/command` and receives orders without having to ask.
+
+## QoS: three levels of guarantee
+
+| QoS | Guarantee | Packet exchange | When to use it |
+|---|---|---|---|
+| **0** | At most once | `PUBLISH` | Frequent readings where losing one does not matter |
+| **1** | At least once | `PUBLISH`, `PUBACK` | The usual choice for events; the consumer tolerates duplicates |
+| **2** | Exactly once | `PUBLISH`, `PUBREC`, `PUBREL`, `PUBCOMP` | Rare: commands that are costly to repeat, when there is no idempotency |
+
+QoS applies **per hop**: from publisher to broker and from broker to each subscriber. The subscriber receives at the lower of the publication's QoS and the QoS granted to its subscription.
+
+## Features that solve everyday problems
+
+- **Retained message**: published with the `retain` flag, it is kept as the topic's latest message and delivered right away to anyone who subscribes later. If trucks publish their position with `retain`, the dashboard opened now sees each one's last position.
+- **Last will**: when connecting, the device registers a message such as `fleet/truck-42/status = offline`. If the connection drops without a normal `DISCONNECT`, the broker publishes it. With `retain`, it also shows up for dashboards opened later.
+- **Persistent session**: with a session expiry time (in MQTT 3.1.1, `cleanSession = false`), the broker keeps the subscriptions and the QoS 1 and 2 messages while the device is away, and delivers them when it returns.
+- **From MQTT 5**: shared subscriptions (`$share/group/fleet/+/gps`), which split messages across several instances of a consumer; message expiry; reason codes in responses; and user properties, similar to HTTP headers.
+
+<Pitfall title="QoS 2 treated as an end-to-end guarantee">
+QoS 2 guarantees exactly once on each protocol hop, not in processing. If the consumer writes to the database and crashes before acknowledging, the message comes back. Use QoS 1 with idempotent consumers, which is cheaper and covers the failure that matters.
+</Pitfall>
+
+<Pitfall title="Everyone reconnecting at once">
+When the broker restarts, 20,000 trucks try to reconnect in the same second, with TLS handshakes and session restores, and knock the broker over again. Make devices wait a growing, randomized delay before each new attempt (exponential backoff with jitter), and size the broker for mass reconnection, not just for normal traffic.
+</Pitfall>
+
+<Pitfall title="Subscribing to # in production">
+A service that subscribes to `#`, or to a broad filter such as `fleet/#`, without a shared subscription gets every message from every device and becomes a bottleneck at the first peak. Subscribe only to the topics you need and use shared subscriptions to split the load across replicas.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'A 2-byte fixed header plus the topic name, tens of bytes per message instead of hundreds in HTTP, and one long-lived connection save bandwidth and battery.',
+    'The same connection carries data from the device and commands to it, with no polling.',
+    'Retained messages, last will and persistent sessions solve problems every IoT project would otherwise reinvent.',
+  ]}
+  cons={[
+    'The broker holds thousands of stateful connections and needs a cluster to avoid being a single point of failure.',
+    'It keeps no history for replay like a log does; anyone who needs replay stores messages elsewhere.',
+    'The topic hierarchy and per-topic permissions need careful design from day one.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'IoT devices, vehicles and sensors with limited battery or an unstable network.',
+    'Commands from the server to thousands of connected devices.',
+    'High-volume telemetry where each message is small.',
+  ]}
+  avoid={[
+    'Communication between backend services that need rich routing or replay, better served by AMQP or Kafka.',
+    'Large file transfers, which clog the connection and the broker.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a retained message in MQTT?', a: 'The last message published with the retain flag on a topic. The broker keeps it and delivers it immediately to anyone who subscribes to the topic later.' },
+    { q: 'Why does MQTT have a last will?', a: 'Because a device that loses its network cannot announce that it left. The broker publishes the message registered at connection time when the connection drops without a normal DISCONNECT.' },
+    { q: 'QoS 1 or QoS 2 for telemetry events?', a: 'QoS 1 with an idempotent consumer: it costs 2 packets per message instead of 4, and QoS 2 does not protect against processing failures anyway.' },
+    { q: 'What happens if a subscriber asks for QoS 0 on a topic published at QoS 2?', a: 'It receives at QoS 0, the lower of the two. QoS applies per hop, and the hop from the broker to that subscriber has no acknowledgement.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'communication/real-time-push', 'distributed-patterns/idempotent-consumer', 'reliability/backpressure']} />
+
+## Further reading
+
+- OASIS, [*MQTT Version 5.0*](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html): the full specification.
+- [*mqtt.org*](https://mqtt.org/): protocol overview and list of implementations.

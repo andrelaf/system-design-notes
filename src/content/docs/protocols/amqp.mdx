@@ -1,0 +1,121 @@
+---
+title: AMQP
+description: O protocolo de filas corporativas, com exchanges e bindings no AMQP 0-9-1 do RabbitMQ e o AMQP 1.0 padronizado pela OASIS, e como os dois diferem.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O **AMQP** é um protocolo binário para mensageria com garantias de entrega. Na versão **0-9-1**, a que o RabbitMQ popularizou, o produtor publica numa **exchange** com uma chave de roteamento, e **bindings** decidem em quais **filas** a mensagem entra; o produtor não conhece as filas. Consumidores confirmam cada mensagem (**ack**) e limitam quantas recebem sem confirmar (**prefetch**). O **AMQP 1.0**, padrão da OASIS (consórcio de padrões abertos) e da ISO, usa o mesmo nome mas é outro protocolo: define a transferência de mensagens entre dois pontos, sem impor exchanges e filas.
+</TLDR>
+
+## O problema
+
+O serviço de pedidos publica eventos: `pedido.criado`, `pedido.pago`, `pedido.cancelado`. O estoque quer todos, o financeiro só os pagos e cancelados, e o time de antifraude quer os criados acima de um valor. Se o produtor enviar direto para cada fila, ele passa a conhecer cada consumidor, e todo consumidor novo exige mudar o produtor.
+
+Além do roteamento, nenhuma mensagem pode se perder quando um consumidor cai no meio do processamento, e um consumidor lento não pode receber mais do que consegue tratar.
+
+## Como funciona (AMQP 0-9-1)
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona (AMQP 0-9-1)
+    accDescr: Elementos: Serviço de pedidos, pedido.pago, Exchange topic pedidos, pedido.*, Fila estoque, pedido.pago pedido.cancelado, Fila financeiro, pedido.criado, Fila antifraude, Consumidor estoque, Consumidor financeiro, Consumidor antifraude.
+    P(["Serviço de pedidos"]) -->|"pedido.pago"| EX["Exchange topic<br/>pedidos"]
+    EX -->|"pedido.*"| Q1[["Fila estoque"]]
+    EX -->|"pedido.pago<br/>pedido.cancelado"| Q2[["Fila financeiro"]]
+    EX -->|"pedido.criado"| Q3[["Fila antifraude"]]
+    Q1 --> C1["Consumidor estoque"]
+    Q2 --> C2["Consumidor financeiro"]
+    Q3 --> C3["Consumidor antifraude"]
+```
+
+1. O produtor publica na exchange `pedidos` com a chave de roteamento `pedido.pago`.
+2. Cada **binding** liga a exchange a uma fila com um padrão. Numa exchange do tipo topic, `*` vale por exatamente uma palavra e `#` por zero ou mais.
+3. A mensagem é copiada para cada fila cujo binding casa: aqui, estoque e financeiro. O filtro por valor do antifraude não cabe num binding de topic, que só olha a chave: ou o produtor publica com uma chave como `pedido.criado.alto`, ou o antifraude descarta os pedidos pequenos ao consumir.
+4. O broker entrega a mensagem ao consumidor e a mantém até receber o **ack**. Se o consumidor cai antes, ela volta para a fila e vai para outro.
+5. Uma conexão TCP carrega vários **canais**, conexões lógicas leves que evitam abrir uma conexão TCP por thread. Canais não devem ser compartilhados entre threads, então cada uma usa o seu.
+
+## Tipos de exchange
+
+| Tipo | Como roteia | Exemplo |
+|---|---|---|
+| **Direct** | Chave de roteamento igual à do binding | Fila `emails` recebe só a chave `emails` |
+| **Fanout** | Para todas as filas ligadas, ignorando a chave | Invalidar caches em todas as instâncias |
+| **Topic** | Padrões com `*` e `#` sobre palavras separadas por ponto | `pedido.*` recebe todos os eventos de pedido |
+| **Headers** | Atributos nos cabeçalhos da mensagem, não na chave | Rotear por `pais = BR` e `prioridade = alta` |
+
+Existe ainda a exchange padrão, sem nome, que entrega na fila cujo nome é igual à chave de roteamento.
+
+## Garantias de entrega
+
+- **Durabilidade**: a fila precisa ser durável (ou uma quorum queue, replicada entre nós do RabbitMQ) e a mensagem, publicada como persistente. Sem isso, um reinício do broker apaga o que estava na fila.
+- **Ack manual**: o consumidor confirma depois de processar. Com auto-ack, a mensagem é dada como entregue ao sair do broker e se perde se o consumidor cair.
+- **Prefetch**: limita quantas mensagens sem ack cada consumidor segura, por exemplo 50. Sem limite, o primeiro consumidor a se conectar pode receber a fila inteira enquanto os outros ficam ociosos.
+- **Confirmação do publicador**: extensão do RabbitMQ em que o broker confirma ao produtor que gravou a mensagem. Sem ela, o produtor não sabe se a mensagem chegou.
+- **Dead letter**: mensagens rejeitadas, expiradas ou que excedem o tamanho da fila vão para a dead letter exchange configurada na fila, em vez de sumirem. Sem essa configuração, são descartadas.
+
+## AMQP 0-9-1 e AMQP 1.0
+
+O nome engana: o AMQP 1.0, aprovado pela OASIS em 2012 e pela ISO em 2014, não é uma evolução compatível do 0-9-1. Ele define como dois pontos trocam mensagens por **links** (canais de mão única entre um remetente e um destino) dentro de **sessões**, com controle de fluxo e confirmações, e deixa de fora o modelo de exchanges e bindings. Por isso cada broker organiza o roteamento do seu jeito.
+
+| | AMQP 0-9-1 | AMQP 1.0 |
+|---|---|---|
+| **Modelo** | Exchanges, bindings e filas no protocolo | Links entre dois pontos; o roteamento fica com o broker |
+| **Onde aparece** | RabbitMQ, a implementação mais usada, e LavinMQ | Azure Service Bus, ActiveMQ Artemis e RabbitMQ (nativo desde a 4.0, antes por plugin) |
+| **Padronização** | Especificação de 2008, a última da linha 0-x | OASIS e ISO/IEC 19464 |
+
+<Pitfall title="Auto-ack em processamento importante">
+Com auto-ack, o broker apaga a mensagem assim que a entrega. Se o consumidor cai no meio de uma baixa de estoque, a mensagem não volta e o estoque fica errado. Use ack manual depois do processamento e consumidores idempotentes para tolerar as reentregas.
+</Pitfall>
+
+<Pitfall title="Prefetch sem limite">
+Sem prefetch, o broker empurra milhares de mensagens para o primeiro consumidor que se conecta. Os outros ficam ociosos, e se esse consumidor cai, tudo volta à fila de uma vez. Comece com um valor pequeno, de 10 a 100, e ajuste pelo tempo de processamento.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Exchanges e bindings tiram do produtor o conhecimento sobre quem consome.',
+    'Ack, prefetch e dead letter dão controle fino sobre entrega e reprocessamento de cada mensagem.',
+    'O AMQP 1.0 é um padrão aberto suportado por vários brokers e serviços gerenciados.',
+  ]}
+  cons={[
+    'A mensagem sai da fila depois do ack; não há releitura do histórico como num log.',
+    'O 0-9-1 e o 1.0 são incompatíveis: a biblioteca cliente de um não fala o outro, embora brokers como o RabbitMQ 4 aceitem os dois.',
+    'Roteamento rico demais em bindings fica difícil de enxergar e de depurar.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Filas de trabalho entre serviços com confirmação por mensagem e reprocessamento.',
+    'Roteamento por tipo de evento para vários consumidores, sem acoplar o produtor.',
+    'Integração com brokers corporativos e serviços gerenciados que falam AMQP 1.0.',
+  ]}
+  avoid={[
+    'Releitura de eventos antigos ou vários consumidores lendo no próprio ritmo, que pedem um log como o Kafka.',
+    'Dispositivos com bateria e rede limitadas, mais bem servidos por MQTT.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um binding no AMQP 0-9-1?', a: 'A regra que liga uma exchange a uma fila com um padrão de chave de roteamento. Ela decide quais mensagens publicadas na exchange entram naquela fila.' },
+    { q: 'Por que limitar o prefetch?', a: 'Para que cada consumidor segure só as mensagens que consegue processar. Sem limite, um consumidor recebe a fila inteira, os outros ficam ociosos e uma queda devolve tudo de uma vez.' },
+    { q: 'Exchange fanout ou topic?', a: 'Fanout quando todas as filas ligadas devem receber toda mensagem, como invalidar caches. Topic quando cada fila quer só um subconjunto, escolhido por padrões na chave de roteamento.' },
+    { q: 'O que acontece se o consumidor cai antes de enviar o ack?', a: 'O broker percebe o canal fechado e devolve a mensagem à fila, e ela vai para outro consumidor. Por isso o processamento precisa ser idempotente. Se o consumidor trava sem cair, a mensagem fica presa até o tempo limite de ack do broker.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'communication/messaging-patterns', 'protocols/mqtt', 'distributed-patterns/idempotent-consumer']} />
+
+## Para aprofundar
+
+- RabbitMQ, [*AMQP 0-9-1 Model Explained*](https://www.rabbitmq.com/tutorials/amqp-concepts): exchanges, filas, bindings e confirmações.
+- OASIS, [*AMQP*](https://www.oasis-open.org/standard/amqp/): a página do padrão AMQP 1.0.
+- RabbitMQ, [*Native AMQP 1.0*](https://www.rabbitmq.com/blog/2024/08/05/native-amqp): o suporte nativo ao 1.0 no RabbitMQ 4.0 e as diferenças entre as versões.

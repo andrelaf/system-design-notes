@@ -1,0 +1,112 @@
+---
+title: HTTP/2 e gRPC por dentro
+description: Como o HTTP/2 multiplexa chamadas em frames numa conexão só, e como o gRPC usa isso para mensagens binárias, streaming e deadlines.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+No HTTP/1.1, cada conexão atende uma requisição por vez. O **HTTP/2** corta requisições e respostas em **frames** binários e intercala os de várias chamadas, os **streams**, numa única conexão TCP. Cabeçalhos repetidos viram índices com a compressão **HPACK**, e cada stream tem controle de fluxo próprio. O **gRPC** se apoia nisso: cada chamada é um stream. As mensagens Protobuf (formato binário gerado a partir de um esquema `.proto`) levam um prefixo de 5 bytes, o status vai nos trailers e o prazo da chamada viaja no cabeçalho `grpc-timeout`.
+</TLDR>
+
+## O problema
+
+O serviço de pedidos chama o serviço de estoque 5 mil vezes por segundo. Com HTTP/1.1, uma conexão só envia a próxima requisição depois de receber a resposta anterior. Uma consulta lenta de 300 ms trava as que vêm atrás, e o cliente abre dezenas de conexões para ganhar paralelismo, cada uma com seu handshake TCP e TLS e seus buffers.
+
+Além disso, toda requisição repete os mesmos cabeçalhos em texto: `content-type`, `authorization`, `user-agent`. Em chamadas pequenas entre serviços, os cabeçalhos podem pesar mais que o corpo.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Cliente, Stream 1 ConsultarEstoque, Stream 3 ReservarItem, Stream 5 ListarPedidos, Frames intercalados numa conexão TCP, Servidor remonta cada stream.
+    subgraph A["Cliente"]
+        S1["Stream 1<br/>ConsultarEstoque"]
+        S3["Stream 3<br/>ReservarItem"]
+        S5["Stream 5<br/>ListarPedidos"]
+    end
+    S1 --> F["Frames intercalados<br/>numa conexão TCP"]
+    S3 --> F
+    S5 --> F
+    F --> SV["Servidor<br/>remonta cada stream"]
+```
+
+1. Cada chamada abre um **stream** com um número próprio: ímpar quando o cliente abre (1, 3, 5) e par quando é o servidor, para que os dois lados nunca escolham o mesmo. O servidor anuncia quantos streams simultâneos aceita (`SETTINGS_MAX_CONCURRENT_STREAMS`, muitas vezes 100); acima disso, o cliente espera ou abre outra conexão.
+2. A chamada vira **frames**: um `HEADERS` com os cabeçalhos e um ou mais `DATA` com o corpo. Cada frame tem 9 bytes de cabeçalho com o tamanho, o tipo e o número do stream.
+3. Os frames de streams diferentes se intercalam na mesma conexão. Uma resposta lenta não bloqueia as outras, porque o servidor responde cada stream assim que puder. Isso acaba com o bloqueio no nível do HTTP, mas não no do TCP: se um pacote se perde, o TCP retém os bytes de todos os streams até a retransmissão.
+4. O **HPACK** mantém uma tabela de cabeçalhos já enviados nos dois lados. Na segunda chamada, `user-agent: loja-pedidos/2.3` vira um índice de 1 ou 2 bytes. Cabeçalhos sensíveis, como `authorization`, costumam ficar fora da tabela, para não vazarem por ataques que observam o tamanho comprimido.
+5. O **controle de fluxo** usa janelas: o receptor anuncia quantos bytes de corpo (frames `DATA`) aceita por stream e pela conexão (65.535 bytes no início) e amplia a janela com frames `WINDOW_UPDATE` conforme consome.
+
+## O gRPC por cima do HTTP/2
+
+O gRPC define como uma chamada de procedimento remoto vira um stream HTTP/2:
+
+- **Rota**: o caminho é `/pacote.Servico/Metodo`, por exemplo `/loja.Estoque/ReservarItem`, com `content-type: application/grpc`.
+- **Mensagens**: cada mensagem Protobuf leva um prefixo de 5 bytes, 1 byte que diz se está comprimida e 4 bytes com o tamanho. O tamanho diz onde uma mensagem termina e a próxima começa, então um stream carrega várias.
+- **Status**: o resultado (`grpc-status` e `grpc-message`) vai nos **trailers**, cabeçalhos enviados depois do corpo. Assim o servidor pode transmitir mil itens e só no fim dizer se deu certo.
+- **Deadline**: o cliente envia o prazo restante em `grpc-timeout` (por exemplo, `200m` para 200 ms). Quem recebe pode repassar o que sobrou para as chamadas que fizer.
+
+Como o stream fica aberto nos dois sentidos, o gRPC oferece quatro formas de chamada:
+
+| Tipo | Cliente envia | Servidor responde | Exemplo |
+|---|---|---|---|
+| **Unária** | 1 mensagem | 1 mensagem | Reservar um item |
+| **Streaming do servidor** | 1 mensagem | várias | Listar todos os pedidos do dia |
+| **Streaming do cliente** | várias | 1 mensagem | Enviar leituras de um inventário e receber o total |
+| **Bidirecional** | várias | várias | Chat ou sincronização contínua |
+
+<Pitfall title="Balanceador de camada 4 com conexões longas">
+O gRPC mantém poucas conexões abertas por muito tempo. Um balanceador de camada 4 (que distribui conexões TCP, sem ver as requisições) escolhe o servidor uma vez por conexão, e todas as chamadas daquele cliente caem na mesma réplica, mesmo depois de o serviço escalar. Use um balanceador de camada 7 que distribua streams, um service mesh (proxies ao lado de cada serviço que fazem o balanceamento) ou balanceamento no próprio cliente. Outra saída é limitar a idade das conexões no servidor (`MAX_CONNECTION_AGE` no gRPC), para que os clientes reconectem e se espalhem pelas réplicas novas.
+</Pitfall>
+
+<Pitfall title="Chamada sem deadline">
+Sem prazo, uma chamada para um serviço travado espera indefinidamente e prende threads, conexões e memória de quem chamou, até derrubá-lo também. Defina um deadline em toda chamada e repasse o tempo restante para as chamadas seguintes, para que a cadeia inteira desista junto.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Uma única conexão atende centenas de chamadas simultâneas, sem um handshake por requisição.',
+    'HPACK e Protobuf reduzem bastante os bytes por chamada em tráfego entre serviços.',
+    'Streaming, trailers e deadlines dão ao gRPC recursos que REST sobre HTTP/1.1 precisaria improvisar.',
+  ]}
+  cons={[
+    'Frames binários e Protobuf não se leem a olho; depurar exige ferramentas como grpcurl.',
+    'Todos os streams dividem a mesma conexão TCP: um pacote perdido atrasa todos, problema que o HTTP/3 resolve.',
+    'Navegadores não falam gRPC diretamente e precisam de gRPC-Web ou de um proxy.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Chamadas internas de alto volume entre serviços, com contrato tipado.',
+    'Fluxos contínuos nos dois sentidos, como sincronização ou telemetria.',
+    'Cadeias de chamadas em que o prazo precisa ser propagado de ponta a ponta.',
+  ]}
+  avoid={[
+    'APIs públicas consumidas por navegadores e parceiros que esperam JSON.',
+    'Ambientes cujos proxies e balanceadores não entendem HTTP/2 de ponta a ponta.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um stream no HTTP/2?', a: 'Uma sequência de frames com o mesmo número que representa uma chamada. Vários streams se intercalam na mesma conexão TCP.' },
+    { q: 'Por que o gRPC envia o status nos trailers e não nos cabeçalhos?', a: 'Porque o servidor só sabe o resultado no fim. Com trailers, ele pode transmitir a resposta inteira e informar o status depois, inclusive em chamadas com streaming.' },
+    { q: 'Várias conexões HTTP/1.1 ou uma conexão HTTP/2?', a: 'Uma conexão HTTP/2 multiplexa as chamadas sem que uma resposta lenta segure as outras e sem um handshake por chamada. Várias conexões HTTP/1.1 só imitam esse paralelismo, com mais custo de memória e de handshakes.' },
+    { q: 'O que acontece se o serviço de estoque escala de 2 para 10 réplicas atrás de um balanceador de camada 4?', a: 'Os clientes gRPC continuam presos às conexões já abertas com as 2 réplicas antigas. As novas ficam ociosas até as conexões serem refeitas, a não ser que o balanceamento seja feito por stream.' },
+  ]}
+/>
+
+<Related slugs={['communication/sync-apis', 'foundations/networking', 'architecture/load-balancing', 'open-specs/schema-evolution']} />
+
+## Para aprofundar
+
+- IETF, [*RFC 9113: HTTP/2*](https://www.rfc-editor.org/rfc/rfc9113.html).
+- IETF, [*RFC 7541: HPACK*](https://www.rfc-editor.org/rfc/rfc7541.html).
+- gRPC, [*gRPC over HTTP2*](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md): o formato das chamadas na rede.

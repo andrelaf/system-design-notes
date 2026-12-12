@@ -175,5 +175,13 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Timing wheel', def: 'A circular array of buckets, one per time interval, where a pointer advances on every tick and fires the jobs in the current bucket.', see: 'case-studies/job-scheduler' },
     { term: 'Trie', def: 'A prefix tree in which each node stands for a prefix and each path from the root spells a term; the basis of autocomplete.', see: 'case-studies/autocomplete' },
     { term: 'Debounce', def: 'Waiting for a pause in events, such as keystrokes, before acting, so many requests turn into one.', see: 'case-studies/autocomplete' },
+    { term: 'Stream (HTTP/2)', def: 'A sequence of frames sharing one number that represents a call; many streams interleave on a single connection.', see: 'protocols/http2-grpc' },
+    { term: 'HPACK', def: 'HTTP/2 header compression that replaces headers already sent with indexes into a shared table.', see: 'protocols/http2-grpc' },
+    { term: 'Head-of-line blocking', def: 'When a delayed item at the front of a queue holds up everything behind it, like a lost packet in TCP.', see: 'protocols/quic-http3' },
+    { term: 'Connection ID', def: 'An identifier of a QUIC connection that does not depend on IP and port and lets it survive a network switch.', see: 'protocols/quic-http3' },
+    { term: 'Retained message', def: 'In MQTT, the latest message on a topic that the broker keeps and delivers right away to later subscribers.', see: 'protocols/mqtt' },
+    { term: 'Last will', def: 'In MQTT, a message registered at connection time that the broker publishes if the device drops without a normal disconnect.', see: 'protocols/mqtt' },
+    { term: 'Exchange', def: 'In AMQP 0-9-1, the point where the producer publishes and that distributes each message to queues according to the bindings.', see: 'protocols/amqp' },
+    { term: 'Prefetch', def: 'The cap on unacknowledged messages a consumer may hold at the same time.', see: 'protocols/amqp' },
   ]}
 />

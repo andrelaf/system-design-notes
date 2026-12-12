@@ -1,0 +1,110 @@
+---
+title: MQTT
+description: O protocolo publish/subscribe leve para dispositivos em redes instáveis, com tópicos hierárquicos, três níveis de QoS, mensagens retidas e last will.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O **MQTT** é um protocolo publish/subscribe feito para dispositivos com pouca bateria, pouca banda e rede instável. Cada dispositivo mantém uma conexão com um **broker** e publica em **tópicos** hierárquicos, como `frota/caminhao-42/gps`; quem assina recebe sem saber quem publicou. O protocolo oferece três níveis de **QoS** (garantia de entrega), **mensagens retidas** para quem chega depois e **last will**, um aviso publicado pelo broker quando o dispositivo some. O cabeçalho fixo tem só 2 bytes; numa publicação, o maior custo é o nome do tópico.
+</TLDR>
+
+## O problema
+
+Uma transportadora tem 20 mil caminhões enviando posição a cada 10 segundos por 4G, que cai em túneis e estradas. Com HTTP, cada leitura é uma requisição com centenas de bytes de cabeçalho, e o servidor não tem como mandar um comando ao caminhão sem que ele pergunte.
+
+A central também precisa saber quando um caminhão **sumiu**, e não só quando ele fala. E um painel aberto agora precisa ver a última posição conhecida de cada caminhão, sem esperar 10 segundos pela próxima leitura.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Caminhão 42, frota/caminhao-42/gps, Broker MQTT, Caminhão 77, frota/caminhao-77/gps, frota/+/gps, Painel da central, Histórico, frota/caminhao-42/comando.
+    T1(["Caminhão 42"]) -->|"frota/caminhao-42/gps"| B["Broker MQTT"]
+    T2(["Caminhão 77"]) -->|"frota/caminhao-77/gps"| B
+    B -->|"frota/+/gps"| P["Painel da central"]
+    B -->|"frota/+/gps"| H[("Histórico")]
+    P -.->|"frota/caminhao-42/comando"| B
+    B -.->|"frota/caminhao-42/comando"| T1
+```
+
+1. O dispositivo abre uma conexão TCP (com TLS, na porta 8883) ou WebSocket com o broker e a mantém aberta. Se não tiver nada a enviar dentro do intervalo de **keep alive** combinado, manda um `PINGREQ` para provar que está vivo. Se o broker passa 1,5 vez esse intervalo sem receber nada, considera a conexão morta, fecha-a e publica o last will.
+2. Ele publica em tópicos separados por `/`. Quem assina pode usar curingas: `+` vale por exatamente um nível (`frota/+/gps`) e `#`, só no fim, vale por qualquer número de níveis (`frota/#`).
+3. O broker entrega cada mensagem a todos os assinantes cujo filtro casa com o tópico. Publicadores e assinantes não se conhecem.
+4. A mesma conexão serve para o caminho de volta: o caminhão assina `frota/caminhao-42/comando` e recebe ordens sem precisar perguntar.
+
+## QoS: três níveis de garantia
+
+| QoS | Garantia | Troca de pacotes | Quando usar |
+|---|---|---|---|
+| **0** | No máximo uma vez | `PUBLISH` | Leituras frequentes em que perder uma não importa |
+| **1** | Pelo menos uma vez | `PUBLISH`, `PUBACK` | A escolha usual para eventos; o consumidor tolera duplicatas |
+| **2** | Exatamente uma vez | `PUBLISH`, `PUBREC`, `PUBREL`, `PUBCOMP` | Raro: comandos caros de repetir, quando não há idempotência |
+
+O QoS vale **por trecho**: do publicador ao broker e do broker a cada assinante. O assinante recebe com o menor entre o QoS da publicação e o concedido à sua assinatura.
+
+## Recursos que resolvem o dia a dia
+
+- **Mensagem retida**: publicada com a flag `retain`, ela fica guardada como a última do tópico e é entregue na hora a quem assinar depois. Se os caminhões publicam a posição com `retain`, o painel aberto agora vê a última posição de cada um.
+- **Last will**: na conexão, o dispositivo registra uma mensagem como `frota/caminhao-42/status = offline`. Se a conexão cair sem um `DISCONNECT` normal, o broker a publica. Com `retain`, ela aparece também para painéis abertos depois.
+- **Sessão persistente**: com um tempo de expiração de sessão (no MQTT 3.1.1, `cleanSession = false`), o broker guarda as assinaturas e as mensagens de QoS 1 e 2 enquanto o dispositivo está fora, e as entrega na volta.
+- **Do MQTT 5**: assinaturas compartilhadas (`$share/grupo/frota/+/gps`), que dividem as mensagens entre várias instâncias de um consumidor; expiração de mensagens; códigos de motivo nas respostas; e propriedades de usuário, parecidas com cabeçalhos HTTP.
+
+<Pitfall title="QoS 2 tratado como garantia de ponta a ponta">
+QoS 2 garante exatamente uma vez em cada trecho do protocolo, não no processamento. Se o consumidor grava no banco e cai antes de confirmar, a mensagem volta. Use QoS 1 com consumidores idempotentes, que é mais barato e cobre a falha que importa.
+</Pitfall>
+
+<Pitfall title="Todos reconectando ao mesmo tempo">
+Quando o broker reinicia, 20 mil caminhões tentam reconectar no mesmo segundo, com handshake TLS e restauração de sessão, e derrubam o broker de novo. Faça os dispositivos esperarem um tempo crescente com variação aleatória antes de cada nova tentativa (backoff exponencial com jitter), e dimensione o broker para a reconexão em massa, não só para o tráfego normal.
+</Pitfall>
+
+<Pitfall title="Assinar # em produção">
+Um serviço que assina `#`, ou um filtro amplo como `frota/#`, sem assinatura compartilhada recebe todas as mensagens de todos os dispositivos e vira gargalo no primeiro pico. Assine apenas os tópicos de que precisa e use assinaturas compartilhadas para dividir a carga entre réplicas.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cabeçalho fixo de 2 bytes mais o nome do tópico, dezenas de bytes por mensagem em vez de centenas no HTTP, e uma conexão longa economizam banda e bateria.',
+    'A mesma conexão leva dados do dispositivo e comandos para ele, sem polling.',
+    'Mensagens retidas, last will e sessões persistentes resolvem problemas que todo projeto de IoT teria de reinventar.',
+  ]}
+  cons={[
+    'O broker concentra milhares de conexões com estado e precisa de cluster para não virar ponto único de falha.',
+    'Não guarda histórico para releitura como um log; quem precisa de replay grava em outro lugar.',
+    'A hierarquia de tópicos e as permissões por tópico exigem desenho cuidadoso desde o início.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Dispositivos IoT, veículos e sensores com bateria limitada ou rede instável.',
+    'Comandos do servidor para milhares de dispositivos conectados.',
+    'Telemetria de alto volume em que cada mensagem é pequena.',
+  ]}
+  avoid={[
+    'Comunicação entre serviços de backend que precisam de roteamento rico ou replay, mais bem servida por AMQP ou Kafka.',
+    'Transferência de arquivos grandes, que congestiona a conexão e o broker.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma mensagem retida no MQTT?', a: 'A última mensagem publicada com a flag retain num tópico. O broker a guarda e a entrega imediatamente a quem assinar o tópico depois.' },
+    { q: 'Por que o MQTT tem last will?', a: 'Porque um dispositivo que perde a rede não consegue avisar que saiu. O broker publica a mensagem registrada na conexão quando ela cai sem um DISCONNECT normal.' },
+    { q: 'QoS 1 ou QoS 2 para eventos de telemetria?', a: 'QoS 1 com consumidor idempotente: custa 2 pacotes por mensagem em vez de 4, e QoS 2 não protege contra falhas no processamento de qualquer forma.' },
+    { q: 'O que acontece se um assinante pede QoS 0 num tópico publicado com QoS 2?', a: 'Ele recebe com QoS 0, o menor dos dois. O QoS vale por trecho, e o trecho do broker até esse assinante não tem confirmação.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'communication/real-time-push', 'distributed-patterns/idempotent-consumer', 'reliability/backpressure']} />
+
+## Para aprofundar
+
+- OASIS, [*MQTT Version 5.0*](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html): a especificação completa.
+- [*mqtt.org*](https://mqtt.org/): visão geral do protocolo e lista de implementações.

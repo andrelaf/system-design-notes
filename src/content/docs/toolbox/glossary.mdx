@@ -175,5 +175,13 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Timing wheel', def: 'Vetor circular de baldes, um por intervalo de tempo, em que um ponteiro avança a cada tique e dispara as tarefas do balde atual.', see: 'case-studies/job-scheduler' },
     { term: 'Trie', def: 'Árvore de prefixos em que cada nó representa um prefixo e cada caminho da raiz forma um termo; base do autocompletar.', see: 'case-studies/autocomplete' },
     { term: 'Debounce', def: 'Esperar uma pausa nos eventos, como teclas digitadas, antes de agir, para trocar muitos pedidos por um só.', see: 'case-studies/autocomplete' },
+    { term: 'Stream (HTTP/2)', def: 'Sequência de frames com o mesmo número que representa uma chamada; vários streams se intercalam numa só conexão.', see: 'protocols/http2-grpc' },
+    { term: 'HPACK', def: 'Compressão de cabeçalhos do HTTP/2 que troca cabeçalhos já enviados por índices numa tabela compartilhada.', see: 'protocols/http2-grpc' },
+    { term: 'Head-of-line blocking', def: 'Quando um item atrasado na frente de uma fila segura todos os que vêm atrás, como um pacote perdido no TCP.', see: 'protocols/quic-http3' },
+    { term: 'Connection ID', def: 'Identificador de uma conexão QUIC que independe de IP e porta e permite trocar de rede sem perdê-la.', see: 'protocols/quic-http3' },
+    { term: 'Mensagem retida', def: 'No MQTT, a última mensagem de um tópico que o broker guarda e entrega na hora a quem assinar depois.', see: 'protocols/mqtt' },
+    { term: 'Last will', def: 'No MQTT, mensagem registrada na conexão que o broker publica se o dispositivo cair sem se desconectar normalmente.', see: 'protocols/mqtt' },
+    { term: 'Exchange', def: 'No AMQP 0-9-1, o ponto onde o produtor publica e que distribui cada mensagem às filas conforme os bindings.', see: 'protocols/amqp' },
+    { term: 'Prefetch', def: 'Limite de mensagens sem confirmação que um consumidor pode segurar ao mesmo tempo.', see: 'protocols/amqp' },
   ]}
 />

@@ -1,0 +1,112 @@
+---
+title: QUIC and HTTP/3
+description: How QUIC brings reliable transport and TLS 1.3 on top of UDP, removing blocking between streams and surviving a phone's network switch.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+HTTP/2 multiplexes calls, but everything rides on one TCP connection: a lost packet holds up every stream until it is retransmitted. **QUIC** is a transport protocol over UDP that brings **independent streams**, **TLS 1.3 built into** the handshake (1 RTT, or 0-RTT when resuming a session) and **connection IDs** that let a phone move from Wi-Fi to 4G without losing the connection. **HTTP/3** is HTTP mapped onto QUIC. It pays off most on mobile networks and lossy links.
+</TLDR>
+
+## The problem
+
+A food delivery app opens its home screen with 40 parallel calls on one HTTP/2 connection. On 4G with 2% packet loss, one lost packet from the banner's stream forces TCP to hold back the data that arrived after it, including the menu's, until the retransmission. That is TCP **head-of-line blocking**: it delivers bytes in order and does not know they belonged to different streams.
+
+Startup is slow too: one RTT (round trip) for the TCP handshake and another for TLS 1.3 before the client can send its request. And when the user leaves home Wi-Fi and the phone switches to 4G, the IP changes. A TCP connection is identified by the IP and port on both ends, so it dies and everything starts over.
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagram: How it works
+    accDescr: Participants: Client, Server. Steps: Client → Server: Initial with the TLS ClientHello, 1,200 bytes or more, Server → Client: Initial and Handshake with ServerHello, certificate and Finished, Client → Server: Handshake Finished and first HTTP/3 request, Server → Client: Response, When resuming a session, the client sends the request in its first packet (0-RTT).
+    participant C as Client
+    participant S as Server
+    C->>S: Initial with the TLS ClientHello, 1,200 bytes or more
+    S->>C: Initial and Handshake with ServerHello, certificate and Finished
+    C->>S: Handshake Finished and first HTTP/3 request
+    S->>C: Response
+    Note over C,S: When resuming a session, the client sends the request in its first packet (0-RTT)
+```
+
+1. **One handshake**: QUIC carries TLS 1.3 messages in its own packets, so transport and encryption are set up together in 1 RTT.
+2. **0-RTT**: a client that has talked to the server before keeps a resumption key and sends data in its first packet, without waiting for any round trip.
+3. **Independent streams**: each stream has its own ordering. A lost packet delays only the streams whose data it carried.
+4. **Connection IDs**: packets carry a connection identifier instead of relying on IP and port. When the client changes networks, the server recognizes the ID, checks that the new address really answers (path validation) and the connection carries on.
+5. **Almost everything encrypted**: besides the data, packet numbers and acknowledgements are encrypted, Firewalls and routers along the path cannot read these fields, so they cannot come to depend on them. That avoids **ossification**, the freezing that kept TCP from evolving for decades.
+
+## TCP + TLS + HTTP/2 versus QUIC + HTTP/3
+
+| Aspect | TCP + TLS 1.3 + HTTP/2 | QUIC + HTTP/3 |
+|---|---|---|
+| **Round trips before the request can be sent** | 2 RTT (TCP, then TLS) | 1 RTT, or 0-RTT when resuming |
+| **Lost packet** | Stalls every stream | Stalls only the affected stream |
+| **Network switch** | Connection drops | Carries on through the connection ID |
+| **Where it runs** | Operating system kernel | Usually a library in user space |
+| **Header compression** | HPACK | QPACK, adapted to out-of-order streams |
+
+The browser learns that a server speaks HTTP/3 through the `Alt-Svc` header on an HTTP/1.1 or HTTP/2 response or through an HTTPS DNS record. If UDP is blocked, it falls back to HTTP/2 over TCP.
+
+## Abuse protections
+
+Because UDP has no handshake, an attacker could spoof a victim's IP and make the server flood it with large responses, an **amplification attack**. Before it has validated the client's address, the server sends no more than **3 times** the bytes it received. The client's first packet must be at least **1,200 bytes**, which gives the server room to answer (up to ~3,600 bytes) without becoming an amplifier. If it needs more, the server sends a Retry packet with a token the client must echo back, proving it really is at that address.
+
+<Pitfall title="0-RTT on a state-changing request">
+Data sent in 0-RTT can be captured and replayed by an attacker, and the server cannot always tell the copy from the original, especially with several machines behind the same name. A `POST /payments` in 0-RTT can turn into two payments. Accept 0-RTT only for idempotent requests, such as a `GET` for the menu; for the rest, the server answers `425 Too Early` and the client retries after the handshake.
+</Pitfall>
+
+<Pitfall title="Load balancer routing by IP and port">
+A layer 4 load balancer that picks the server from a hash of IP and port sends the connection to a different machine when the phone switches networks, and migration fails. To benefit from it, the load balancer has to route by connection ID. To make that possible, each server picks connection IDs that encode which machine it is, so any load balancer instance knows where to send them.
+</Pitfall>
+
+<Pitfall title="Blocked UDP with no plan B">
+Corporate networks and some firewalls block or throttle UDP on port 443. A client that only speaks HTTP/3 ends up with no connection. Keep HTTP/2 over TCP as a fallback and measure how many users actually use each.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'A lost packet delays only the affected streams, which noticeably cuts tail latency on lossy networks.',
+    'The 1 RTT handshake, or 0-RTT when resuming, shortens the start of every connection.',
+    'Connection IDs keep the connection alive when the phone switches networks.',
+  ]}
+  cons={[
+    'Running in user space usually costs more CPU per byte than kernel TCP.',
+    'Load balancers, firewalls and observability tools need to understand QUIC, and UDP may be blocked.',
+    'Near-total encryption makes network diagnosis by packet capture harder.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Mobile apps and sites with many users on unstable or lossy networks.',
+    'Pages with many parallel resources, where blocking between streams hurts.',
+    'Clients that switch networks often and benefit from connection migration.',
+  ]}
+  avoid={[
+    'Internal datacenter traffic over a stable network, where TCP already works well and uses less CPU.',
+    'Environments whose load balancers and firewalls do not yet support QUIC end to end.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is head-of-line blocking in TCP?', a: 'When a packet is lost, TCP holds back every byte that arrived after it until the retransmission, because it delivers everything in order. In HTTP/2, that delays every stream on the connection.' },
+    { q: 'Why does QUIC run over UDP instead of as a new protocol on top of IP?', a: 'Because firewalls and routers already let UDP through, and a new protocol would be blocked across much of the internet. Over UDP, QUIC also evolves as a library, without waiting for kernel updates.' },
+    { q: 'HTTP/2 or HTTP/3 for a mobile app?', a: 'HTTP/3, with HTTP/2 as a fallback: on lossy networks and Wi-Fi to 4G switches, independent streams and connection migration make a difference. Between services in a stable datacenter, the gain is small.' },
+    { q: 'What happens if a payment is sent in 0-RTT?', a: 'An attacker can replay the same packet and the server would process the payment twice. That is why 0-RTT must be limited to idempotent requests.' },
+  ]}
+/>
+
+<Related slugs={['protocols/http2-grpc', 'foundations/networking', 'architecture/cdn-edge', 'architecture/load-balancing']} />
+
+## Further reading
+
+- IETF, [*RFC 9000: QUIC*](https://www.rfc-editor.org/rfc/rfc9000.html): the transport, streams, connection IDs and migration.
+- IETF, [*RFC 9001: Using TLS to Secure QUIC*](https://www.rfc-editor.org/rfc/rfc9001.html): the handshake and the replay risks of 0-RTT.
+- IETF, [*RFC 9114: HTTP/3*](https://www.rfc-editor.org/rfc/rfc9114.html).

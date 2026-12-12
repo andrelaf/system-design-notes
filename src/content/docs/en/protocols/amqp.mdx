@@ -1,0 +1,121 @@
+---
+title: AMQP
+description: The enterprise queuing protocol, with exchanges and bindings in RabbitMQ's AMQP 0-9-1 and the OASIS-standard AMQP 1.0, and how the two differ.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**AMQP** is a binary protocol for messaging with delivery guarantees. In version **0-9-1**, the one RabbitMQ made popular, the producer publishes to an **exchange** with a routing key, and **bindings** decide which **queues** the message enters; the producer does not know the queues. Consumers acknowledge each message (**ack**) and cap how many they hold unacknowledged (**prefetch**). **AMQP 1.0**, a standard from OASIS (an open standards consortium) and ISO, shares the name but is a different protocol: it defines message transfer between two endpoints, without imposing exchanges and queues.
+</TLDR>
+
+## The problem
+
+The order service publishes events: `order.created`, `order.paid`, `order.cancelled`. Inventory wants all of them, finance only paid and cancelled, and the fraud team wants created orders above a certain amount. If the producer sends straight to each queue, it ends up knowing every consumer, and every new consumer means changing the producer.
+
+Beyond routing, no message may be lost when a consumer crashes mid-processing, and a slow consumer must not receive more than it can handle.
+
+## How it works (AMQP 0-9-1)
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works (AMQP 0-9-1)
+    accDescr: Elements: Order service, order.paid, Topic exchange orders, order.*, Inventory queue, order.paid order.cancelled, Finance queue, order.created, Fraud queue, Inventory consumer, Finance consumer, Fraud consumer.
+    P(["Order service"]) -->|"order.paid"| EX["Topic exchange<br/>orders"]
+    EX -->|"order.*"| Q1[["Inventory queue"]]
+    EX -->|"order.paid<br/>order.cancelled"| Q2[["Finance queue"]]
+    EX -->|"order.created"| Q3[["Fraud queue"]]
+    Q1 --> C1["Inventory consumer"]
+    Q2 --> C2["Finance consumer"]
+    Q3 --> C3["Fraud consumer"]
+```
+
+1. The producer publishes to the `orders` exchange with the routing key `order.paid`.
+2. Each **binding** links the exchange to a queue with a pattern. On a topic exchange, `*` matches exactly one word and `#` matches zero or more.
+3. The message is copied to every queue whose binding matches: here, inventory and finance. The fraud team's amount filter does not fit in a topic binding, which only looks at the key: either the producer publishes with a key such as `order.created.high`, or the fraud consumer discards small orders itself.
+4. The broker delivers the message to a consumer and keeps it until it receives the **ack**. If the consumer crashes first, the message goes back to the queue and on to another consumer.
+5. One TCP connection carries several **channels**, lightweight logical connections that avoid opening a TCP connection per thread. Channels should not be shared between threads, so each thread uses its own.
+
+## Exchange types
+
+| Type | How it routes | Example |
+|---|---|---|
+| **Direct** | Routing key equal to the binding's | The `emails` queue gets only the `emails` key |
+| **Fanout** | To every bound queue, ignoring the key | Invalidate caches on every instance |
+| **Topic** | Patterns with `*` and `#` over dot-separated words | `order.*` gets every order event |
+| **Headers** | Attributes in the message headers, not the key | Route by `country = BR` and `priority = high` |
+
+There is also the default exchange, with no name, which delivers to the queue whose name equals the routing key.
+
+## Delivery guarantees
+
+- **Durability**: the queue must be durable (or a quorum queue, replicated across RabbitMQ nodes) and the message published as persistent. Otherwise a broker restart erases whatever was in the queue.
+- **Manual ack**: the consumer acknowledges after processing. With auto-ack, the message counts as delivered when it leaves the broker and is lost if the consumer crashes.
+- **Prefetch**: caps how many unacknowledged messages each consumer holds, for example 50. With no cap, the first consumer to connect may receive the whole queue while the others sit idle.
+- **Publisher confirms**: a RabbitMQ extension in which the broker confirms to the producer that it stored the message. Without it, the producer does not know whether the message arrived.
+- **Dead letter**: messages that are rejected, expire or overflow the queue's length go to the dead letter exchange configured on the queue instead of vanishing. Without that setting, they are dropped.
+
+## AMQP 0-9-1 and AMQP 1.0
+
+The name is misleading: AMQP 1.0, approved by OASIS in 2012 and by ISO in 2014, is not a compatible evolution of 0-9-1. It defines how two endpoints exchange messages over **links** (one-way channels between a sender and a destination) inside **sessions**, with flow control and acknowledgements, and leaves out the exchange and binding model. As a result, each broker organizes routing in its own way.
+
+| | AMQP 0-9-1 | AMQP 1.0 |
+|---|---|---|
+| **Model** | Exchanges, bindings and queues in the protocol | Links between two endpoints; routing is up to the broker |
+| **Where you find it** | RabbitMQ, the most used implementation, and LavinMQ | Azure Service Bus, ActiveMQ Artemis and RabbitMQ (native from 4.0, through a plugin before) |
+| **Standardization** | 2008 specification, the last of the 0-x line | OASIS and ISO/IEC 19464 |
+
+<Pitfall title="Auto-ack on important processing">
+With auto-ack, the broker deletes the message as soon as it delivers it. If the consumer crashes halfway through a stock deduction, the message does not come back and the stock is wrong. Use manual ack after processing and idempotent consumers to tolerate redeliveries.
+</Pitfall>
+
+<Pitfall title="Unlimited prefetch">
+Without prefetch, the broker pushes thousands of messages to the first consumer that connects. The others sit idle, and if that consumer crashes, everything returns to the queue at once. Start with a small value, 10 to 100, and tune it by processing time.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Exchanges and bindings take knowledge of who consumes away from the producer.',
+    'Ack, prefetch and dead letter give fine control over the delivery and reprocessing of each message.',
+    'AMQP 1.0 is an open standard supported by several brokers and managed services.',
+  ]}
+  cons={[
+    'A message leaves the queue after the ack; there is no rereading history as in a log.',
+    '0-9-1 and 1.0 are incompatible: a client library for one does not speak the other, although brokers such as RabbitMQ 4 accept both.',
+    'Routing that is too rich in bindings becomes hard to see and to debug.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Work queues between services with per-message acknowledgement and reprocessing.',
+    'Routing by event type to several consumers without coupling the producer.',
+    'Integration with enterprise brokers and managed services that speak AMQP 1.0.',
+  ]}
+  avoid={[
+    'Rereading old events or several consumers reading at their own pace, which call for a log such as Kafka.',
+    'Devices with limited battery and network, better served by MQTT.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a binding in AMQP 0-9-1?', a: 'The rule that links an exchange to a queue with a routing key pattern. It decides which messages published to the exchange enter that queue.' },
+    { q: 'Why cap prefetch?', a: 'So each consumer holds only the messages it can process. With no cap, one consumer receives the whole queue, the others sit idle and a crash returns everything at once.' },
+    { q: 'Fanout or topic exchange?', a: 'Fanout when every bound queue should get every message, such as invalidating caches. Topic when each queue wants only a subset, chosen by patterns on the routing key.' },
+    { q: 'What happens if the consumer crashes before sending the ack?', a: 'The broker notices the closed channel and returns the message to the queue, where it goes to another consumer. That is why processing must be idempotent. If the consumer hangs without crashing, the message stays stuck until the broker\'s acknowledgement timeout.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'communication/messaging-patterns', 'protocols/mqtt', 'distributed-patterns/idempotent-consumer']} />
+
+## Further reading
+
+- RabbitMQ, [*AMQP 0-9-1 Model Explained*](https://www.rabbitmq.com/tutorials/amqp-concepts): exchanges, queues, bindings and acknowledgements.
+- OASIS, [*AMQP*](https://www.oasis-open.org/standard/amqp/): the AMQP 1.0 standard page.
+- RabbitMQ, [*Native AMQP 1.0*](https://www.rabbitmq.com/blog/2024/08/05/native-amqp): native 1.0 support in RabbitMQ 4.0 and how the versions differ.
