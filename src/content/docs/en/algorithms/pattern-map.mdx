@@ -1,0 +1,154 @@
+---
+title: Pattern map for interviews
+description: How to go from a problem statement to the right pattern, a script for running the interview, and the table of signals, techniques and .NET collections in this track.
+level: intermediate
+sidebar:
+  order: 9
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Most interview questions are variations on **about 20 patterns**. The job is to recognize the pattern from the **signals in the problem**: "sorted" suggests binary search or two pointers, "contiguous stretch" suggests a sliding window, "k largest" suggests a heap, "dependencies" suggests topological sort. This note gathers the signals, techniques and .NET collections from the whole track, and proposes a **script** for the interview: understand, give examples, state the brute force, optimize, code and test.
+</TLDR>
+
+## The problem
+
+Studying by solving scattered questions teaches solutions, not patterns. In the interview, a new statement shows up, about deliveries instead of temperatures, and it feels like starting from scratch.
+
+But the statement nearly always carries clues: the input size, whether the data is sorted, whether the question is about contiguous stretches, pairs, paths or combinations. Practicing how to read those clues pays off more than memorizing answers.
+
+## How it works
+
+A decision tree for the first questions to ask:
+
+```mermaid
+flowchart TB
+    accTitle: Decision tree from problem statement to pattern
+    accDescr: Elements: Problem, Asks for every combination?, yes, Backtracking, no, Data is a graph, grid or tree?, BFS, DFS, topological or Dijkstra, Sorted input or monotonic answer?, Binary search or two pointers, Minimum, maximum or number of ways?, Dynamic programming or greedy, Hashing, window or heap.
+    A(["Problem"]) --> B{"Asks for every<br/>combination?"}
+    B -->|"yes"| C["Backtracking"]
+    B -->|"no"| D{"Data is a graph,<br/>grid or tree?"}
+    D -->|"yes"| E["BFS, DFS, topological<br/>or Dijkstra"]
+    D -->|"no"| F{"Sorted input or<br/>monotonic answer?"}
+    F -->|"yes"| G["Binary search or<br/>two pointers"]
+    F -->|"no"| H{"Minimum, maximum or<br/>number of ways?"}
+    H -->|"yes"| I["Dynamic programming<br/>or greedy"]
+    H -->|"no"| J["Hashing, window<br/>or heap"]
+```
+
+## Signals, techniques and collections
+
+| Signal in the problem | Technique | .NET collection | Cost | Note |
+|---|---|---|---|---|
+| "Seen before?", pairs, repeats | **Hashing** | `HashSet<T>`, `Dictionary<K,V>` | O(n) | [Arrays](../arrays-hashing/) |
+| Counting occurrences | **Frequency** | `CountBy`, `Dictionary` | O(n) | [Arrays](../arrays-hashing/) |
+| Sorted array, pairs or triplets | **Two pointers** | indexes | O(n) pairs; O(n²) triplets | [Arrays](../arrays-hashing/) |
+| Longest or shortest contiguous stretch | **Sliding window** | counting `Dictionary` | O(n) | [Arrays](../arrays-hashing/) |
+| Range sums, with negatives | **Prefix sums** | `Dictionary` of prefixes | O(n) | [Arrays](../arrays-hashing/) |
+| Matching, undo | **Stack** | `Stack<T>` | O(n) | [Lists](../linked-lists-stacks-queues/) |
+| Next greater or smaller | **Monotonic stack** | `Stack<T>` | O(n) | [Lists](../linked-lists-stacks-queues/) |
+| Cycle or middle of a list | **Fast and slow pointers** | pointers | O(n) | [Lists](../linked-lists-stacks-queues/) |
+| Recent access with eviction | **LRU** | `LinkedList` and `Dictionary` | O(1) | [Lists](../linked-lists-stacks-queues/) |
+| Hierarchy, recursion per subtree | **Tree DFS** | recursion, `Stack<T>` | O(n) | [Trees](../trees/) |
+| Order, ranges, minimum and maximum | **Balanced tree** | `SortedSet<T>` | O(log n) | [Trees](../trees/) |
+| k largest, smallest, most frequent | **Heap of size k** | `PriorityQueue<E,P>` | O(n log k) | [Heaps](../heaps/) |
+| Shortest unweighted path | **BFS** | `Queue<T>` | O(V + E) | [Graphs](../graphs/) |
+| Dependencies, execution order | **Topological sort** | `Queue<T>`, in-degree | O(V + E) | [Graphs](../graphs/) |
+| Cheapest path, non-negative weights | **Dijkstra** | `PriorityQueue<E,P>` | O((V + E) log V) | [Graphs](../graphs/) |
+| "Already connected?" | **Union-find** | `int[]` of parents | nearly O(1) | [Graphs](../graphs/) |
+| "Smallest x that satisfies" | **Binary search on the answer** | indexes | O(n log R) | [Binary search](../binary-search-sorting/) |
+| Overlapping intervals | **Sort and sweep** | `OrderBy` | O(n log n) | [Binary search](../binary-search-sorting/) |
+| Minimum, maximum, how many ways | **Dynamic programming** | array, `Dictionary` | states × transitions | [Dynamic programming](../dynamic-programming/) |
+| Every combination | **Backtracking** | `List<T>` with undo | proportional to answers | [Dynamic programming](../dynamic-programming/) |
+
+R is the size of the answer range, such as maximum minus minimum capacity.
+
+## A script for the interview
+
+1. **Understand**: restate the problem in your own words and ask what is missing: input size, negative values, duplicates, empty input.
+2. **Examples**: build a small example and an edge case, and solve them by hand. The pattern often shows up here.
+3. **Brute force**: state the obvious solution and its complexity, even if you will not implement it. It shows you have a correct starting point.
+4. **Optimize**: compare the complexity with the input size (see the [limits table](../complexity/)) and look for the bottleneck. Usually it is a repeated lookup that a data structure removes.
+5. **Code**: clear names, small functions and the built-in .NET collections. Talk while you write.
+6. **Test**: walk through the code with the example and the edge cases, line by line, before saying you are done.
+
+## Worked problems
+
+**1. Classify the pattern.** "Given a stock's price history, what is the largest profit from one buy and one later sell?"
+
+<details>
+<summary>Worked answer</summary>
+
+The signals are an array, a pair (buy and sell) and ordering in time. Brute force tries every pair, O(n²). The optimization keeps the lowest price seen so far, like a prefix: for each day, the profit is `price - lowestSoFar`. One pass, O(n) time and O(1) memory. It is a prefix minimum: the prefix sum idea, keeping the minimum instead of the sum.
+
+</details>
+
+**2. Classify the pattern.** "A site has pages connected by links. Starting from the home page, what is the minimum number of clicks to reach checkout?"
+
+<details>
+<summary>Worked answer</summary>
+
+Pages and links form a directed graph; "minimum clicks" without weights is **BFS** from the home page, with a `Queue` and a `HashSet` of visited pages. O(V + E). If each link had a different cost, such as load time, it would be Dijkstra.
+
+</details>
+
+**3. Classify the pattern.** "Given a list of 10⁵ meetings with start and end times, what is the minimum number of rooms needed?"
+
+<details>
+<summary>Worked answer</summary>
+
+Sort the meetings by start and keep a **min-heap** of the end times of the meetings in progress. For each meeting, if the earliest end is at or before this meeting's start, reuse that room (`DequeueEnqueue` swaps the top for the new end in O(log n)); otherwise, open another (`Enqueue`). The heap's largest size is the answer. O(n log n). Sorting plus a heap is a frequent combination in scheduling problems.
+
+</details>
+
+<Pitfall title="Coding before understanding">
+Starting to type in the first minute leads to solving the wrong problem or finding an edge case at the end, with no time to redo it. Two minutes of examples and questions save ten of rework, and the interviewer is assessing that care.
+</Pitfall>
+
+<Pitfall title="Memorizing solutions instead of patterns">
+Someone who memorized a question's solution freezes when it comes with a different scenario or an extra constraint. After solving a question, write one sentence about which signal led to the pattern. That is what carries over to the next one.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Reduces hundreds of questions to a small set of recognizable techniques.',
+    'The script gives the conversation structure and shows reasoning even when the optimal solution does not come.',
+    'Tying each pattern to a .NET collection shortens the path from idea to code.',
+  ]}
+  cons={[
+    'Some questions combine patterns or escape them, and the table only gives a starting point.',
+    'Signals can mislead: "sorted" does not always mean binary search.',
+    'Practicing by pattern alone does not replace practicing writing code under time pressure.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'While preparing, to organize study by technique rather than by question.',
+    'At the start of each question, to generate solution hypotheses from the statement.',
+    'When reviewing a solved question, to record the signal that led to the pattern.',
+  ]}
+  avoid={[
+    'As a substitute for understanding: confirm the pattern applies before coding.',
+    'In production problems, where measurement and real requirements weigh more than the classic pattern.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does the maximum input size say about the expected solution?', a: 'It points to the complexity that fits in time: up to ~20 allows exponential, up to ~5,000 allows O(n²), and around 10⁶ demands O(n log n) or better.' },
+    { q: 'Why start with brute force in an interview?', a: 'Because it establishes a correct solution, shows you understood the problem and gives a base for explaining where the bottleneck to optimize is.' },
+    { q: 'Sliding window or prefix sums for ranges with sum k?', a: 'A window if every value is positive, because growing the range always raises the sum. With negatives, prefix sums with a Dictionary.' },
+    { q: 'What should you do if no pattern seems to fit?', a: 'Go back to small examples, solve them by hand and notice what information you kept in your head. The structure that holds that information is usually the solution.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/complexity', 'algorithms/arrays-hashing', 'algorithms/graphs', 'algorithms/dynamic-programming']} />
+
+## Further reading
+
+- Microsoft, [*Collections and data structures*](https://learn.microsoft.com/dotnet/standard/collections/): when to use each .NET collection.
+- Microsoft, [*Selecting a collection class*](https://learn.microsoft.com/dotnet/standard/collections/selecting-a-collection-class): a guide to choosing by operation.

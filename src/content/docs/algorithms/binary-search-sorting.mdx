@@ -1,0 +1,208 @@
+---
+title: Busca binária e ordenação
+description: Busca binária em arrays e no espaço de respostas, o retorno de Array.BinarySearch, ordenação estável e instável no .NET e o padrão de intervalos.
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+A **busca binária** acha um valor num array ordenado em O(log n), descartando metade a cada passo. A versão que mais aparece em entrevista é o **limite inferior**: o primeiro índice cujo valor é maior ou igual ao alvo. Ela também funciona sobre o **espaço de respostas**: quando dá para testar "a capacidade x basta?", e quem passa com x também passa com x + 1, a menor resposta sai por busca binária. No .NET, `Array.BinarySearch` devolve o complemento da posição de inserção quando não acha, `Array.Sort` é instável e `OrderBy` é estável.
+</TLDR>
+
+## O problema
+
+Uma transportadora tem 10 pacotes, com pesos de 1 a 10 kg, que precisam sair em ordem em até 5 dias. Qual a menor capacidade de caminhão que dá conta? Testar 1 kg, 2 kg, 3 kg, ... funciona, mas com pesos reais e milhões de pacotes, o número de tentativas explode.
+
+A pergunta tem uma propriedade útil: se 15 kg bastam, 16 kg também bastam. Respostas com esse formato, "não, não, não, sim, sim, sim", são exatamente o que a busca binária procura.
+
+## Como funciona
+
+A cada passo, compare o meio do intervalo com o alvo e descarte a metade que não pode conter a resposta:
+
+```mermaid
+flowchart LR
+    accTitle: Laço da busca binária que corta o intervalo pela metade
+    accDescr: Elementos: Intervalo lo..hi, Valor do meio menor que o alvo?, sim, lo = mid + 1, não, hi = mid, lo menor que hi?, Resposta em lo.
+    A(["Intervalo lo..hi"]) --> B{"Valor do meio<br/>menor que o alvo?"}
+    B -->|"sim"| C["lo = mid + 1"]
+    B -->|"não"| D["hi = mid"]
+    C --> E{"lo menor<br/>que hi?"}
+    D --> E
+    E -->|"sim"| B
+    E -->|"não"| F(["Resposta em lo"])
+```
+
+Escrever com o intervalo **meio aberto** `[lo, hi)`, em que `lo` está incluído e `hi` não, evita a maioria dos erros de borda:
+
+```csharp
+// Primeiro índice com a[i] >= target; a.Length se não houver
+static int LowerBound(int[] a, int target)
+{
+    int lo = 0, hi = a.Length;
+    while (lo < hi)
+    {
+        int mid = lo + (hi - lo) / 2;    // evita estouro de lo + hi
+        if (a[mid] < target) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+}
+```
+
+Com o limite inferior, a primeira e a última ocorrência de um valor saem com duas chamadas:
+
+```csharp
+static int[] SearchRange(int[] a, int target)
+{
+    int first = LowerBound(a, target);
+    if (first == a.Length || a[first] != target) return [-1, -1];
+    return [first, LowerBound(a, target + 1) - 1];
+}
+```
+
+## O que o .NET já oferece
+
+`Array.BinarySearch` e `List<T>.BinarySearch` devolvem o índice quando acham. Quando não acham, devolvem um número **negativo**: o complemento bit a bit (`~`) da posição onde o valor deveria entrar.
+
+```csharp
+int[] prices = [10, 20, 30, 40];
+int i = Array.BinarySearch(prices, 25);   // -3
+int insertAt = ~i;                         // 2: o 25 entraria antes do 30
+```
+
+Com valores repetidos, `BinarySearch` devolve **algum** índice com o valor, não necessariamente o primeiro. Quando a primeira ocorrência importa, use o `LowerBound` acima.
+
+Para ordenar:
+
+| Método | Estável? | Custo | Observação |
+|---|---|---|---|
+| **`Array.Sort`, `List<T>.Sort`** | Não | O(n log n), no lugar | Introsort (quicksort que troca para heapsort em casos ruins); iguais podem trocar de ordem |
+| **`OrderBy`, `ThenBy` (LINQ)** | Sim | O(n log n), nova sequência | Preserva a ordem de chegada entre iguais |
+| **`Order()` (.NET 7+)** | Sim | O(n log n) | Ordena pelo próprio valor, sem seletor |
+
+**Estável** quer dizer que itens com a mesma chave mantêm a ordem relativa original. Isso importa ao ordenar pedidos por status depois de tê-los ordenado por data.
+
+## Problemas resolvidos
+
+**1. Menor capacidade do caminhão.** Pesos em ordem fixa, no máximo `days` viagens. Qual a menor capacidade?
+
+<details>
+<summary>Resposta comentada</summary>
+
+A resposta está entre o maior pacote (ninguém fica para trás) e a soma de todos (uma viagem só). Faça busca binária nesse intervalo, testando cada capacidade com uma simulação gulosa:
+
+```csharp
+static int ShipWithinDays(int[] weights, int days)
+{
+    int lo = weights.Max(), hi = weights.Sum();
+    while (lo < hi)
+    {
+        int mid = lo + (hi - lo) / 2;
+        if (DaysNeeded(weights, mid) <= days) hi = mid; else lo = mid + 1;
+    }
+    return lo;
+
+    static int DaysNeeded(int[] weights, int capacity)
+    {
+        int used = 1, load = 0;
+        foreach (int w in weights)
+        {
+            if (load + w > capacity) { used++; load = 0; }
+            load += w;
+        }
+        return used;
+    }
+}
+```
+
+Para pesos de 1 a 10 e 5 dias, a resposta é 15. O custo é O(n · log(soma)), em vez de testar cada capacidade possível.
+
+</details>
+
+**2. Juntar janelas de manutenção.** Dadas janelas `[início, fim]` em qualquer ordem, junte as que se sobrepõem.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Ordenando pelo início, uma janela só pode se sobrepor à última já juntada:
+
+```csharp
+static List<int[]> MergeIntervals(int[][] intervals)
+{
+    List<int[]> merged = [];
+    foreach (var cur in intervals.OrderBy(x => x[0]))
+    {
+        if (merged.Count > 0 && cur[0] <= merged[^1][1])
+            merged[^1][1] = Math.Max(merged[^1][1], cur[1]);   // estende a última
+        else
+            merged.Add([cur[0], cur[1]]);
+    }
+    return merged;
+}
+```
+
+O `Math.Max` cobre o caso de uma janela inteira dentro da anterior, como `[1, 10]` e `[2, 3]`. O(n log n) pela ordenação.
+
+</details>
+
+**3. Buscar num array ordenado e rotacionado.** `[40, 50, 10, 20, 30]` estava ordenado e foi girado. Ache o 20 em O(log n).
+
+<details>
+<summary>Resposta comentada</summary>
+
+A cada passo, pelo menos uma metade está ordenada. Compare `a[lo]` com `a[mid]`: se `a[lo] <= a[mid]`, a esquerda está ordenada, e dá para saber se o alvo cabe nela olhando as pontas; senão, a direita está ordenada. Descarte a metade em que o alvo não pode estar. Continua O(log n), porque cada passo ainda corta o intervalo pela metade. Isso supõe valores distintos; com repetidos, o pior caso volta a O(n).
+
+</details>
+
+<Pitfall title="Laço infinito com mid arredondado">
+Com `lo = mid` em vez de `lo = mid + 1`, um intervalo de dois itens pode nunca diminuir, porque o meio arredondado para baixo cai sempre em `lo`. Fixe um estilo, como o meio aberto `[lo, hi)` com `lo = mid + 1` e `hi = mid`, e use sempre o mesmo.
+</Pitfall>
+
+<Pitfall title="Contar com a estabilidade do Array.Sort">
+`Array.Sort` e `List<T>.Sort` podem trocar a ordem de itens iguais. Ordenar pedidos por status depois de ordenar por data pode embaralhar as datas dentro de cada status. Use `OrderBy(p => p.Status).ThenBy(p => p.Data)`, que é estável e deixa a intenção explícita.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Busca em O(log n): cerca de 20 passos para um milhão de itens.',
+    'A busca sobre o espaço de respostas resolve problemas de otimização com um teste simples.',
+    'O .NET já oferece BinarySearch, ordenação no lugar e ordenação estável via LINQ.',
+  ]}
+  cons={[
+    'Exige dados ordenados; ordenar antes custa O(n log n).',
+    'Erros de borda (intervalo aberto ou fechado, arredondamento do meio) são comuns.',
+    'BinarySearch não garante a primeira ocorrência quando há repetidos.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Buscas repetidas num array que muda pouco.',
+    'Perguntas do tipo "menor x que satisfaz", quando a resposta é monotônica.',
+    'Problemas de intervalos, agendas e sobreposição, depois de ordenar pelo início.',
+  ]}
+  avoid={[
+    'Dados que mudam muito, em que um SortedSet ou Dictionary é mais simples.',
+    'Busca por chave exata sem ordem, que um HashSet resolve em O(1).',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que devolve Array.BinarySearch quando não acha o valor?', a: 'Um número negativo, o complemento bit a bit da posição de inserção. Aplicando ~ ao resultado, obtém-se onde o valor deveria entrar.' },
+    { q: 'Por que a busca binária funciona sobre o espaço de respostas?', a: 'Porque o teste "x basta?" é monotônico: se x passa, todo valor maior passa. A sequência de respostas é não, ..., não, sim, ..., sim, e a busca acha a primeira resposta sim.' },
+    { q: 'Array.Sort ou OrderBy para ordenar pedidos por status mantendo a ordem por data?', a: 'OrderBy com ThenBy, que é estável. Array.Sort é instável e pode trocar a ordem de pedidos com o mesmo status.' },
+    { q: 'O que acontece se calcular mid como (lo + hi) / 2 com lo e hi perto de int.MaxValue, como numa busca binária sobre um intervalo grande de respostas?', a: 'A soma estoura e vira negativa, e o índice sai inválido. A forma lo + (hi - lo) / 2 evita o estouro.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/arrays-hashing', 'algorithms/trees', 'algorithms/dynamic-programming', 'algorithms/pattern-map']} />
+
+## Para aprofundar
+
+- Microsoft, [*Array.BinarySearch*](https://learn.microsoft.com/dotnet/api/system.array.binarysearch): o retorno com complemento bit a bit.
+- Microsoft, [*Array.Sort*](https://learn.microsoft.com/dotnet/api/system.array.sort): o algoritmo usado e a nota sobre ordenação instável.

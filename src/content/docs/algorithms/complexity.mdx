@@ -1,0 +1,167 @@
+---
+title: Complexidade e Big-O
+description: Como medir quanto tempo e memória um algoritmo gasta conforme a entrada cresce, o custo das coleções do .NET e como estimar se uma solução passa no limite.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+A **notação Big-O** descreve como o tempo ou a memória de um algoritmo crescem quando a entrada cresce, ignorando constantes. Um laço sobre `n` itens é **O(n)**; dois laços aninhados, **O(n²)**; cortar o problema pela metade a cada passo, **O(log n)**. Em entrevistas, a pergunta "dá para fazer melhor?" quase sempre se responde trocando uma busca linear por uma **estrutura de dados** certa, como um `HashSet`. Saber o custo de cada coleção do .NET é o primeiro passo da maioria das otimizações.
+</TLDR>
+
+## O problema
+
+Uma loja quer saber se algum cliente fez dois pedidos com o mesmo número de nota. Com 1.000 pedidos, comparar cada par leva meio milhão de comparações e roda num instante. Com 1 milhão de pedidos, são 500 bilhões de comparações: horas de processamento para a mesma pergunta.
+
+O código não mudou, só o tamanho da entrada. Big-O é a ferramenta para prever esse comportamento antes de rodar, e para comparar duas soluções sem medir no relógio.
+
+## Como funciona
+
+Conte quantas vezes a operação principal roda em função de `n`, e fique só com o termo que cresce mais rápido:
+
+```csharp
+// O(n²): compara cada par
+static bool HasDuplicateSlow(int[] nums)
+{
+    for (int i = 0; i < nums.Length; i++)
+        for (int j = i + 1; j < nums.Length; j++)
+            if (nums[i] == nums[j]) return true;
+    return false;
+}
+
+// O(n) de tempo e O(n) de memória: HashSet.Add devolve false se o item já existe
+static bool HasDuplicate(int[] nums)
+{
+    HashSet<int> seen = [];
+    foreach (int x in nums)
+        if (!seen.Add(x)) return true;
+    return false;
+}
+```
+
+A segunda versão troca memória por tempo, a troca mais comum em entrevistas. As classes de complexidade mais frequentes, da mais rápida para a mais lenta:
+
+| Complexidade | Nome | Exemplo | n = 1 milhão |
+|---|---|---|---|
+| **O(1)** | Constante | Ler `array[i]`, `dictionary[chave]` | 1 operação |
+| **O(log n)** | Logarítmica | Busca binária | ~20 operações |
+| **O(n)** | Linear | Percorrer a lista uma vez | 1 milhão |
+| **O(n log n)** | Linearítmica | Ordenar com `Array.Sort` | ~20 milhões |
+| **O(n²)** | Quadrática | Comparar todos os pares | 1 trilhão |
+| **O(2ⁿ)** | Exponencial | Testar todos os subconjuntos | inviável acima de n ≈ 30 (2³⁰ ≈ 10⁹, cerca de 10 s) |
+
+## O custo das coleções do .NET
+
+| Coleção | Acesso ou busca | Inserção | Remoção | Observação |
+|---|---|---|---|---|
+| **`List<T>`** | Índice O(1); `Contains` O(n) | `Add` O(1) amortizado; `Insert(0, x)` O(n) | `RemoveAt(fim)` O(1); do início O(n) | Array que dobra de tamanho quando enche |
+| **`Dictionary<K,V>` / `HashSet<T>`** | O(1) em média | O(1) em média | O(1) em média | Sem ordem; O(n) no pior caso com hash ruim |
+| **`SortedSet<T>` / `SortedDictionary<K,V>`** | O(log n) | O(log n) | O(log n) | Árvore balanceada; mantém ordem, tem `Min`, `Max` e intervalos |
+| **`SortedList<K,V>`** | O(log n) | O(n) | O(n) | Arrays ordenados; pouca memória, inserção cara |
+| **`LinkedList<T>`** | O(n) | O(1) com o nó em mãos | O(1) com o nó em mãos | Lista duplamente ligada |
+| **`Stack<T>` / `Queue<T>`** | Topo ou frente O(1) | O(1) amortizado | O(1) | Pilha (último a entrar sai primeiro) e fila (primeiro a entrar sai primeiro) |
+| **`PriorityQueue<E,P>`** | Menor O(1) | O(log n) | `Dequeue` O(log n); `Remove(x)` O(n) | Min-heap (o menor sempre no topo); sem atualizar prioridade |
+
+**Amortizado** quer dizer que uma operação às vezes é cara, mas a média ao longo de muitas é barata. O `List<T>.Add` copia tudo quando o array enche, só que como a capacidade dobra, essas cópias somam menos de 2n em n inserções: O(1) por inserção, em média.
+
+## Quanto cabe no limite de tempo
+
+Plataformas de treino e entrevistas costumam dar cerca de 1 segundo por teste. Uma regra prática: um computador comum executa algo como **10⁸ operações simples por segundo**. Com isso, o tamanho da entrada sugere a complexidade esperada:
+
+| Tamanho de n | Complexidade que costuma passar | Técnica típica |
+|---|---|---|
+| até ~10 | O(n!) | Permutações |
+| até ~20 | O(2ⁿ) | Subconjuntos, backtracking |
+| até ~500 | O(n³) | Três laços, programação dinâmica em intervalos |
+| até ~5.000 | O(n²) | Dois laços, programação dinâmica em tabela |
+| até ~10⁶ | O(n log n) | Ordenação, heap, busca binária |
+| acima disso | O(n) ou O(log n) | Hashing, dois ponteiros, matemática |
+
+## Problemas resolvidos
+
+**1. Qual a complexidade?**
+
+```csharp
+for (int i = 1; i < n; i *= 2)
+    for (int j = 0; j < n; j++)
+        total++;
+```
+
+<details>
+<summary>Resposta comentada</summary>
+
+O laço de fora dobra `i` a cada volta, então roda cerca de log₂ n vezes. O de dentro roda `n` vezes em cada uma. Total: **O(n log n)**. A pegadinha é ver dois laços e responder O(n²) sem olhar como cada um avança.
+
+</details>
+
+**2. Dá para fazer melhor?** Dado um array de até 10⁵ números, diga se existe algum valor repetido. A solução atual compara todos os pares.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Comparar todos os pares é O(n²): 10¹⁰ / 2 comparações, dezenas de segundos. Com um `HashSet<int>`, cada `Add` custa O(1) em média e devolve `false` na primeira repetição: **O(n) de tempo e O(n) de memória**, cerca de 10⁵ operações. Sem memória extra, ordenar e comparar vizinhos dá O(n log n) e O(1) de espaço adicional, se puder alterar o array.
+
+</details>
+
+**3. Escolha a coleção.** Um sistema de pedidos precisa, o tempo todo, inserir pedidos com prazo e retirar o de prazo mais próximo. Às vezes, também precisa listar todos os pedidos com prazo entre duas datas.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Só inserir e retirar o menor seria `PriorityQueue`: O(log n) cada. Mas listar um intervalo exige ordem completa, e a fila de prioridade só garante o menor. Um `SortedSet<(DateTime Prazo, int Id)>` faz as três coisas: inserir O(log n), `Min` e remoção O(log n), e `GetViewBetween` para o intervalo, com sentinelas como limites: `GetViewBetween((inicio, int.MinValue), (fim, int.MaxValue))`. O id desempata: sem ele, dois pedidos com o mesmo prazo seriam iguais para o `SortedSet`, que descartaria o segundo. Esse tipo de troca, uma estrutura um pouco mais cara que cobre todas as operações, é o que a pergunta quer ouvir.
+
+</details>
+
+<Pitfall title="Contains dentro de um laço">
+`list.Contains(x)` parece uma operação só, mas percorre a lista inteira. Dentro de um `foreach` sobre a mesma lista, o algoritmo vira O(n²) sem nenhum laço aninhado visível. Quando a busca se repete, converta a lista para `HashSet` uma vez, em O(n).
+</Pitfall>
+
+<Pitfall title="Esquecer o custo de memória">
+Recursão profunda gasta pilha, e cada `ToList()` ou `Substring` cria uma cópia. Uma recursão com n níveis usa O(n) de pilha mesmo sem alocar nada, e um `ToList()` dentro de um laço copia os dados a cada volta sem ninguém perceber. Ao responder a complexidade, diga tempo e espaço.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Permite comparar soluções antes de implementar e prever o comportamento com entradas grandes.',
+    'Conhecer o custo de cada coleção leva direto à otimização mais comum: trocar busca linear por hashing.',
+    'O tamanho da entrada no enunciado indica qual complexidade a solução precisa atingir.',
+  ]}
+  cons={[
+    'Ignora constantes: um O(n) com constante alta pode perder para um O(n log n) em entradas pequenas.',
+    'O caso médio do hashing esconde um pior caso O(n) com chaves maliciosas ou hash ruim.',
+    'Não captura efeitos do cache da CPU e de alocação, que dominam o tempo real em muitos casos.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Ao comparar duas soluções para o mesmo problema numa entrevista ou revisão de código.',
+    'Para decidir se uma solução força bruta basta, a partir do tamanho máximo da entrada.',
+    'Ao escolher a coleção certa para as operações que o código mais faz.',
+  ]}
+  avoid={[
+    'Como única medida de desempenho em produção: lá, meça com profiler e benchmark.',
+    'Para escolher entre duas soluções da mesma classe de complexidade, que só uma medição diferencia.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que significa O(1) amortizado no List<T>.Add?', a: 'Que algumas inserções são caras, quando o array enche e é copiado, mas como a capacidade dobra, o custo médio por inserção ao longo de muitas operações é constante.' },
+    { q: 'Por que um HashSet transforma O(n²) em O(n) em problemas de repetição?', a: 'Porque cada consulta e inserção custa O(1) em média, em vez de percorrer os itens já vistos. Paga-se com O(n) de memória extra.' },
+    { q: 'SortedSet ou PriorityQueue para retirar sempre o menor?', a: 'PriorityQueue se só precisa inserir e retirar o menor. SortedSet quando também precisa de máximo, busca por valor, remoção de um item qualquer ou intervalos, tudo em O(log n).' },
+    { q: 'O que acontece se o enunciado diz n até 10⁵ e sua solução é O(n²)?', a: 'São cerca de 10¹⁰ operações, ordem de 100 segundos com a regra de 10⁸ por segundo. A solução não passa; procure algo O(n log n) ou O(n).' },
+  ]}
+/>
+
+<Related slugs={['algorithms/arrays-hashing', 'algorithms/pattern-map', 'toolbox/latency-numbers', 'performance/scalability']} />
+
+## Para aprofundar
+
+- Microsoft, [*Collections and data structures*](https://learn.microsoft.com/dotnet/standard/collections/): as coleções do .NET e quando usar cada uma.
+- Microsoft, [*PriorityQueue&lt;TElement,TPriority&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.priorityqueue-2): a referência da API.

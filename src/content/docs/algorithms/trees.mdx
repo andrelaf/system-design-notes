@@ -1,0 +1,218 @@
+---
+title: Árvores e árvores de busca
+description: Percursos em profundidade e em largura, recursão sobre subárvores, validação de árvore de busca, ancestral comum e o SortedSet como árvore balanceada pronta no .NET.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma **árvore binária** tem nós com até dois filhos. Quase toda questão de árvore se resolve com uma de duas ideias: **recursão** (a resposta de um nó combina as respostas das subárvores) ou **busca em largura** com uma `Queue`, nível por nível. Numa **árvore binária de busca** (BST), tudo à esquerda é menor e tudo à direita é maior, o que dá busca em O(altura). No dia a dia em .NET, não se implementa BST: `SortedSet<T>` e `SortedDictionary<K,V>` já são árvores balanceadas, com O(log n) garantido.
+</TLDR>
+
+## O problema
+
+Um catálogo organiza categorias em árvore: Eletrônicos tem Celulares e Notebooks, Celulares tem Android e iPhone. Perguntas comuns: qual a profundidade máxima do menu? Quais categorias aparecem em cada nível? Qual a categoria mais específica que contém dois produtos?
+
+Cada pergunta pode ser respondida percorrendo a árvore, e a forma de percorrer decide se o código fica com 5 linhas ou com 50.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Árvore binária de busca com raiz 8
+    accDescr: Elementos: 8, 3, 10, 1, 6, 14.
+    N8["8"] --> N3["3"]
+    N8 --> N10["10"]
+    N3 --> N1["1"]
+    N3 --> N6["6"]
+    N10 --> N14["14"]
+```
+
+```csharp
+public sealed class TreeNode(int val, TreeNode? left = null, TreeNode? right = null)
+{
+    public int Val = val;
+    public TreeNode? Left = left;
+    public TreeNode? Right = right;
+}
+```
+
+A árvore acima é uma BST; o 14 é filho à direita do 10. Os percursos em profundidade diferem só no momento em que o nó é visitado:
+
+| Percurso | Ordem | Resultado na árvore acima | Uso típico |
+|---|---|---|---|
+| **Pré-ordem** | nó, esquerda, direita | 8, 3, 1, 6, 10, 14 | Copiar ou serializar a árvore |
+| **Em ordem** | esquerda, nó, direita | 1, 3, 6, 8, 10, 14 | Numa BST, sai ordenado |
+| **Pós-ordem** | esquerda, direita, nó | 1, 6, 3, 14, 10, 8 | Calcular algo que depende dos filhos, como altura |
+| **Em largura** | nível por nível | 8 / 3, 10 / 1, 6, 14 | Menor caminho, visão por níveis |
+
+## Recursão: a resposta vem das subárvores
+
+A profundidade de uma árvore é 1 mais a maior profundidade entre os filhos. Em código, é a definição literal:
+
+```csharp
+static int MaxDepth(TreeNode? root) =>
+    root is null ? 0 : 1 + Math.Max(MaxDepth(root.Left), MaxDepth(root.Right));
+```
+
+Para árvores muito profundas, como uma lista degenerada com 100 mil nós, a recursão pode estourar a pilha de chamadas. Qualquer percurso em profundidade pode trocar a recursão por uma `Stack<T>` explícita. O percurso em ordem, por exemplo:
+
+```csharp
+static IEnumerable<int> InOrder(TreeNode? root)
+{
+    Stack<TreeNode> stack = new();
+    var node = root;
+    while (node is not null || stack.Count > 0)
+    {
+        while (node is not null) { stack.Push(node); node = node.Left; }  // desce à esquerda
+        node = stack.Pop();
+        yield return node.Val;
+        node = node.Right;
+    }
+}
+```
+
+## Em largura: nível por nível
+
+A `Queue` processa os nós na ordem em que foram descobertos. Ler o `Count` no início de cada volta separa os níveis:
+
+```csharp
+static List<List<int>> LevelOrder(TreeNode? root)
+{
+    List<List<int>> levels = [];
+    if (root is null) return levels;
+    Queue<TreeNode> queue = new([root]);
+    while (queue.Count > 0)
+    {
+        List<int> level = [];
+        for (int n = queue.Count; n > 0; n--)   // só os nós deste nível
+        {
+            var node = queue.Dequeue();
+            level.Add(node.Val);
+            if (node.Left is not null) queue.Enqueue(node.Left);
+            if (node.Right is not null) queue.Enqueue(node.Right);
+        }
+        levels.Add(level);
+    }
+    return levels;
+}
+```
+
+## Árvores de busca na prática
+
+Numa BST, a busca desce por um lado só a cada passo: O(altura). Se a árvore estiver balanceada, a altura é O(log n); se os itens entrarem já ordenados numa BST simples, ela vira uma lista e tudo fica O(n). Por isso as implementações reais usam árvores que se rebalanceiam, como a rubro-negra, que recolore e gira alguns nós a cada inserção para manter a altura em O(log n).
+
+No .NET, use as prontas:
+
+```csharp
+SortedSet<int> prices = [30, 10, 50, 20];
+int cheapest = prices.Min;                          // 10
+var midRange = prices.GetViewBetween(15, 40);       // { 20, 30 }
+
+SortedDictionary<DateOnly, decimal> salesByDay = [];   // chaves sempre em ordem
+```
+
+## Problemas resolvidos
+
+**1. Validar uma árvore de busca.** Dada uma árvore binária, diga se ela é uma BST válida.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Comparar cada nó só com os filhos diretos falha: pegue uma raiz 5 com filhos 4 e 6, em que o 6 tem filhos 3 e 7. O 3 é menor que o 6, então passa na checagem local, mas está à direita do 5. Cada nó precisa caber num **intervalo** herdado dos ancestrais:
+
+```csharp
+static bool IsValidBst(TreeNode? node, long min = long.MinValue, long max = long.MaxValue) =>
+    node is null
+    || (node.Val > min && node.Val < max
+        && IsValidBst(node.Left, min, node.Val)
+        && IsValidBst(node.Right, node.Val, max));
+```
+
+Os limites são `long` para que um nó com `int.MaxValue` não colida com a sentinela. O(n) de tempo e O(altura) de pilha. Outra saída: o percurso em ordem precisa sair estritamente crescente.
+
+</details>
+
+**2. Ancestral comum mais baixo.** Dados dois nós de uma árvore binária qualquer, ache o ancestral comum mais profundo.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Supondo que os dois nós existem na árvore, uma recursão que devolve "o que encontrei nesta subárvore":
+
+```csharp
+static TreeNode? Lca(TreeNode? root, TreeNode p, TreeNode q)
+{
+    if (root is null || root == p || root == q) return root;
+    var left = Lca(root.Left, p, q);
+    var right = Lca(root.Right, p, q);
+    return left is not null && right is not null ? root : left ?? right;
+}
+```
+
+Se cada lado encontrou um dos nós, o atual é o ancestral. Se só um lado encontrou algo, a resposta está lá. O(n) de tempo. Numa BST dá para fazer em O(altura): desça para o lado em que os dois estão, e pare quando eles se separarem.
+
+</details>
+
+**3. Visão lateral.** Liste o último nó de cada nível, como alguém que olha a árvore pela direita.
+
+<details>
+<summary>Resposta comentada</summary>
+
+É o `LevelOrder` guardando só o último nó de cada volta: `levels.Select(l => l[^1])`. Sem montar todos os níveis, registre o nó quando `n == 1` no laço interno. O(n) de tempo e O(largura máxima) de memória na fila.
+
+</details>
+
+<Pitfall title="Validar BST olhando só os filhos">
+Checar `esquerda < nó < direita` em cada nó deixa passar árvores inválidas, porque um neto pode violar a regra de um avô. Carregue o intervalo permitido de cima para baixo ou confira que o percurso em ordem é crescente.
+</Pitfall>
+
+<Pitfall title="Recursão em árvore degenerada">
+Uma árvore montada com chaves já ordenadas vira uma linha com n níveis, e a recursão estoura a pilha com algumas dezenas de milhares de nós. Em entradas que você não controla, prefira a versão iterativa com `Stack<T>` ou `Queue<T>`.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Recursão sobre subárvores deixa a maioria das soluções curta e fácil de provar.',
+    'Árvores balanceadas garantem O(log n) com ordem total, o que hashing não oferece.',
+    'SortedSet e SortedDictionary entregam essa garantia prontos, com intervalos e mínimo e máximo.',
+  ]}
+  cons={[
+    'BSTs sem balanceamento degeneram para O(n) com entradas ordenadas.',
+    'Recursão profunda pode estourar a pilha de chamadas.',
+    'Árvores usam mais memória e cache pior que arrays ordenados para dados que mudam pouco.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Dados hierárquicos, como categorias, menus e organogramas.',
+    'Conjuntos que precisam de ordem, mínimo, máximo e intervalos com inserções frequentes: SortedSet.',
+    'Problemas de caminho ou nível em árvores: busca em largura com Queue.',
+  ]}
+  avoid={[
+    'Apenas busca por chave exata, em que Dictionary dá O(1).',
+    'Dados que quase não mudam, em que um array ordenado com busca binária é mais simples e rápido.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que garante uma árvore binária de busca?', a: 'Que todo valor na subárvore esquerda é menor que o nó e todo valor na direita é maior. Assim a busca desce por um só lado a cada passo.' },
+    { q: 'Por que o percurso em ordem de uma BST sai ordenado?', a: 'Porque visita toda a subárvore esquerda (os menores), depois o nó, depois a direita (os maiores), recursivamente em cada nível.' },
+    { q: 'Busca em profundidade ou em largura numa árvore?', a: 'Em largura para respostas por nível ou o caminho mais curto até um nó. Em profundidade, recursiva, quando a resposta de um nó depende das subárvores, como altura ou validação.' },
+    { q: 'O que acontece ao inserir 1, 2, 3, ..., n numa BST sem balanceamento?', a: 'Cada item vai para a direita do anterior e a árvore vira uma lista com altura n. Busca e inserção passam a custar O(n), e a recursão pode estourar a pilha.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/graphs', 'algorithms/heaps', 'algorithms/binary-search-sorting', 'databases/btree-lsm']} />
+
+## Para aprofundar
+
+- Microsoft, [*SortedSet&lt;T&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.sortedset-1): conjunto ordenado com `GetViewBetween`, `Min` e `Max`.
+- Microsoft, [*SortedDictionary&lt;TKey,TValue&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.sorteddictionary-2).

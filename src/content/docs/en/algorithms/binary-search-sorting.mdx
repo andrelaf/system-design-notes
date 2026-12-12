@@ -1,0 +1,208 @@
+---
+title: Binary search and sorting
+description: Binary search over arrays and over the answer space, what Array.BinarySearch returns, stable and unstable sorting in .NET, and the intervals pattern.
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Binary search** finds a value in a sorted array in O(log n) by discarding half at each step. The version that shows up most in interviews is the **lower bound**: the first index whose value is greater than or equal to the target. It also works over the **answer space**: when you can test "is capacity x enough?", and whatever passes with x also passes with x + 1, the smallest answer falls out of a binary search. In .NET, `Array.BinarySearch` returns the complement of the insertion point when it misses, `Array.Sort` is unstable and `OrderBy` is stable.
+</TLDR>
+
+## The problem
+
+A carrier has 10 packages, weighing 1 to 10 kg, that must ship in order within 5 days. What is the smallest truck capacity that handles it? Trying 1 kg, 2 kg, 3 kg, ... works, but with real weights and millions of packages, the number of attempts explodes.
+
+The question has a useful property: if 15 kg is enough, 16 kg is also enough. Answers shaped like "no, no, no, yes, yes, yes" are exactly what binary search looks for.
+
+## How it works
+
+At each step, compare the middle of the range with the target and drop the half that cannot hold the answer:
+
+```mermaid
+flowchart LR
+    accTitle: Binary search loop that halves the range
+    accDescr: Elements: Range lo..hi, Middle value below the target?, yes, lo = mid + 1, no, hi = mid, lo less than hi?, Answer at lo.
+    A(["Range lo..hi"]) --> B{"Middle value<br/>below the target?"}
+    B -->|"yes"| C["lo = mid + 1"]
+    B -->|"no"| D["hi = mid"]
+    C --> E{"lo less<br/>than hi?"}
+    D --> E
+    E -->|"yes"| B
+    E -->|"no"| F(["Answer at lo"])
+```
+
+Writing it with a **half-open** range `[lo, hi)`, where `lo` is included and `hi` is not, avoids most edge-case bugs:
+
+```csharp
+// First index with a[i] >= target; a.Length if none
+static int LowerBound(int[] a, int target)
+{
+    int lo = 0, hi = a.Length;
+    while (lo < hi)
+    {
+        int mid = lo + (hi - lo) / 2;    // avoids overflow of lo + hi
+        if (a[mid] < target) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+}
+```
+
+With the lower bound, the first and last occurrence of a value come from two calls:
+
+```csharp
+static int[] SearchRange(int[] a, int target)
+{
+    int first = LowerBound(a, target);
+    if (first == a.Length || a[first] != target) return [-1, -1];
+    return [first, LowerBound(a, target + 1) - 1];
+}
+```
+
+## What .NET already offers
+
+`Array.BinarySearch` and `List<T>.BinarySearch` return the index when they find the value. When they do not, they return a **negative** number: the bitwise complement (`~`) of the position where the value would go.
+
+```csharp
+int[] prices = [10, 20, 30, 40];
+int i = Array.BinarySearch(prices, 25);   // -3
+int insertAt = ~i;                         // 2: 25 would go before 30
+```
+
+With repeated values, `BinarySearch` returns **some** index holding the value, not necessarily the first one. When the first occurrence matters, use the `LowerBound` above.
+
+For sorting:
+
+| Method | Stable? | Cost | Note |
+|---|---|---|---|
+| **`Array.Sort`, `List<T>.Sort`** | No | O(n log n), in place | Introsort (quicksort that switches to heapsort on bad cases); equal items may swap order |
+| **`OrderBy`, `ThenBy` (LINQ)** | Yes | O(n log n), new sequence | Keeps arrival order among equal items |
+| **`Order()` (.NET 7+)** | Yes | O(n log n) | Sorts by the value itself, no selector |
+
+**Stable** means items with the same key keep their original relative order. It matters when sorting orders by status after sorting them by date.
+
+## Worked problems
+
+**1. Smallest truck capacity.** Weights in a fixed order, at most `days` trips. What is the smallest capacity?
+
+<details>
+<summary>Worked answer</summary>
+
+The answer lies between the heaviest package (nothing gets left behind) and the sum of all of them (a single trip). Binary search that range, testing each capacity with a greedy simulation:
+
+```csharp
+static int ShipWithinDays(int[] weights, int days)
+{
+    int lo = weights.Max(), hi = weights.Sum();
+    while (lo < hi)
+    {
+        int mid = lo + (hi - lo) / 2;
+        if (DaysNeeded(weights, mid) <= days) hi = mid; else lo = mid + 1;
+    }
+    return lo;
+
+    static int DaysNeeded(int[] weights, int capacity)
+    {
+        int used = 1, load = 0;
+        foreach (int w in weights)
+        {
+            if (load + w > capacity) { used++; load = 0; }
+            load += w;
+        }
+        return used;
+    }
+}
+```
+
+For weights 1 to 10 and 5 days, the answer is 15. The cost is O(n · log(sum)), instead of testing every possible capacity.
+
+</details>
+
+**2. Merging maintenance windows.** Given `[start, end]` windows in any order, merge the ones that overlap.
+
+<details>
+<summary>Worked answer</summary>
+
+Once sorted by start, a window can only overlap the last merged one:
+
+```csharp
+static List<int[]> MergeIntervals(int[][] intervals)
+{
+    List<int[]> merged = [];
+    foreach (var cur in intervals.OrderBy(x => x[0]))
+    {
+        if (merged.Count > 0 && cur[0] <= merged[^1][1])
+            merged[^1][1] = Math.Max(merged[^1][1], cur[1]);   // extend the last one
+        else
+            merged.Add([cur[0], cur[1]]);
+    }
+    return merged;
+}
+```
+
+The `Math.Max` covers a window entirely inside the previous one, such as `[1, 10]` and `[2, 3]`. O(n log n) for the sort.
+
+</details>
+
+**3. Searching a sorted, rotated array.** `[40, 50, 10, 20, 30]` was sorted and then rotated. Find 20 in O(log n).
+
+<details>
+<summary>Worked answer</summary>
+
+At each step, at least one half is sorted. Compare `a[lo]` with `a[mid]`: if `a[lo] <= a[mid]`, the left half is sorted, and its ends tell you whether the target fits there; otherwise, the right half is sorted. Drop the half where the target cannot be. It stays O(log n), because each step still halves the range. This assumes distinct values; with repeats, the worst case falls back to O(n).
+
+</details>
+
+<Pitfall title="Infinite loop with a rounded mid">
+With `lo = mid` instead of `lo = mid + 1`, a two-item range may never shrink, because the mid rounded down always lands on `lo`. Pick one style, such as the half-open `[lo, hi)` with `lo = mid + 1` and `hi = mid`, and always use it.
+</Pitfall>
+
+<Pitfall title="Relying on Array.Sort being stable">
+`Array.Sort` and `List<T>.Sort` may swap the order of equal items. Sorting orders by status after sorting by date can scramble the dates within each status. Use `OrderBy(o => o.Status).ThenBy(o => o.Date)`, which is stable and makes the intent explicit.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Lookup in O(log n): about 20 steps for a million items.',
+    'Searching the answer space solves optimization problems with a simple test.',
+    '.NET already provides BinarySearch, in-place sorting and stable sorting through LINQ.',
+  ]}
+  cons={[
+    'Requires sorted data; sorting first costs O(n log n).',
+    'Edge-case bugs (open or closed range, rounding the mid) are common.',
+    'BinarySearch does not guarantee the first occurrence when values repeat.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Repeated lookups in an array that rarely changes.',
+    '"Smallest x that satisfies" questions, when the answer is monotonic.',
+    'Interval, schedule and overlap problems, after sorting by start.',
+  ]}
+  avoid={[
+    'Data that changes a lot, where a SortedSet or Dictionary is simpler.',
+    'Exact-key lookup with no ordering, which a HashSet does in O(1).',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does Array.BinarySearch return when it does not find the value?', a: 'A negative number, the bitwise complement of the insertion point. Applying ~ to the result gives where the value should go.' },
+    { q: 'Why does binary search work over the answer space?', a: 'Because the test "is x enough?" is monotonic: if x passes, every larger value passes. The answers read no, ..., no, yes, ..., yes, and the search finds the first yes.' },
+    { q: 'Array.Sort or OrderBy to sort orders by status while keeping them in date order?', a: 'OrderBy with ThenBy, which is stable. Array.Sort is unstable and may reorder orders that share a status.' },
+    { q: 'What happens if you compute mid as (lo + hi) / 2 with lo and hi near int.MaxValue, as in a binary search over a large answer range?', a: 'The sum overflows and goes negative, producing an invalid index. The form lo + (hi - lo) / 2 avoids the overflow.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/arrays-hashing', 'algorithms/trees', 'algorithms/dynamic-programming', 'algorithms/pattern-map']} />
+
+## Further reading
+
+- Microsoft, [*Array.BinarySearch*](https://learn.microsoft.com/dotnet/api/system.array.binarysearch): the return value with the bitwise complement.
+- Microsoft, [*Array.Sort*](https://learn.microsoft.com/dotnet/api/system.array.sort): the algorithm used and the note on unstable sorting.

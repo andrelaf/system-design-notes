@@ -1,0 +1,262 @@
+---
+title: Graphs
+description: Adjacency lists, BFS and DFS, topological sort, Dijkstra with PriorityQueue and union-find, in modern C#.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **graph** is a set of nodes connected by edges, with or without direction and weight. It almost always becomes an **adjacency list**: for each node, the list of its neighbors. Four algorithms cover most questions: **breadth-first search** (BFS) for the shortest unweighted path, **depth-first search** (DFS) to explore regions, **topological sort** for dependencies and **Dijkstra** for the cheapest path with non-negative weights. **Union-find** answers "are these two already connected?" in nearly O(1).
+</TLDR>
+
+## The problem
+
+A carrier has distribution centers connected by routes with travel times. Everyday questions: what is the shortest time from Chicago to each center? Which centers can still reach each other? In what order should orders be assembled, when some depend on parts from others?
+
+They are all graph questions. Recognizing that the problem is a graph, even when it comes disguised as a grid, a dependency list or a set of words, is half the solution.
+
+## Representation
+
+```mermaid
+flowchart LR
+    accTitle: Route graph between centers with travel times
+    accDescr: Elements: Chicago, 2 h, Milwaukee, 6 h, Detroit, 5 h, Minneapolis, 7 h.
+    A["Chicago"] -->|"2 h"| B["Milwaukee"]
+    A -->|"6 h"| C["Detroit"]
+    B -->|"5 h"| D["Minneapolis"]
+    C -->|"7 h"| D
+```
+
+In C#, an adjacency list is an array or dictionary of lists:
+
+```csharp
+// 0 = Chicago, 1 = Milwaukee, 2 = Detroit, 3 = Minneapolis
+// routes: [from, to, hours]
+int[][] routes = [[0, 1, 2], [0, 2, 6], [1, 3, 5], [2, 3, 7]];
+var adj = Enumerable.Range(0, 4).Select(_ => new List<(int To, int Hours)>()).ToArray();
+foreach (var r in routes) adj[r[0]].Add((r[1], r[2]));
+```
+
+Grids are graphs too: each cell is a node, and its neighbors are the cells above, below and to each side.
+
+## The algorithms
+
+| Algorithm | Structure | Answers | Cost |
+|---|---|---|---|
+| **BFS** | `Queue` | Shortest path in number of edges | O(V + E) |
+| **DFS** | Recursion or `Stack` | Components, cycles, all paths | O(V + E) |
+| **Topological sort** (Kahn) | `Queue` and in-degree | An order that respects dependencies, or a detected cycle | O(V + E) |
+| **Dijkstra** | `PriorityQueue` | Cheapest path with non-negative weights | O((V + E) log V) |
+| **Union-find** | Array of parents | Connectivity as edges arrive over time | nearly O(1) per operation |
+
+V is the number of nodes and E the number of edges. A node's in-degree is how many edges point to it.
+
+## BFS on a grid
+
+Counting islands on a grid of land (`'1'`) and water (`'0'`): each unvisited land cell starts a BFS that marks the whole island.
+
+```csharp
+static int NumIslands(char[][] grid)
+{
+    int rows = grid.Length, cols = grid[0].Length, islands = 0;
+    (int Dr, int Dc)[] moves = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    for (int r = 0; r < rows; r++)
+    for (int c = 0; c < cols; c++)
+    {
+        if (grid[r][c] != '1') continue;
+        islands++;
+        grid[r][c] = '0';                       // mark on enqueue, not on visit
+        Queue<(int R, int C)> queue = new([(r, c)]);
+        while (queue.TryDequeue(out var cell))
+        {
+            foreach (var (dr, dc) in moves)
+            {
+                int nr = cell.R + dr, nc = cell.C + dc;
+                if (nr < 0 || nc < 0 || nr >= rows || nc >= cols || grid[nr][nc] != '1') continue;
+                grid[nr][nc] = '0';
+                queue.Enqueue((nr, nc));
+            }
+        }
+    }
+    return islands;
+}
+```
+
+## Dijkstra with PriorityQueue
+
+The .NET `PriorityQueue` has no operation to lower an item's priority. The standard way around it is **lazy entries**: enqueue again with the new distance and skip stale entries when they come out.
+
+```csharp
+// Time for the signal to reach every node, or -1 if any is unreachable; nodes are numbered 1..n
+static int NetworkDelay(int[][] times, int n, int source)
+{
+    var adj = Enumerable.Range(0, n + 1).Select(_ => new List<(int To, int Cost)>()).ToArray();
+    foreach (var t in times) adj[t[0]].Add((t[1], t[2]));
+
+    var dist = new int[n + 1];
+    Array.Fill(dist, int.MaxValue);
+    dist[source] = 0;
+    PriorityQueue<int, int> heap = new([(source, 0)]);
+
+    while (heap.TryDequeue(out int node, out int d))
+    {
+        if (d > dist[node]) continue;   // stale entry: a better path was already found
+        foreach (var (to, cost) in adj[node])
+        {
+            if (d + cost < dist[to])
+            {
+                dist[to] = d + cost;
+                heap.Enqueue(to, dist[to]);
+            }
+        }
+    }
+    int worst = dist.Skip(1).Max();
+    return worst == int.MaxValue ? -1 : worst;
+}
+```
+
+## Union-find
+
+When edges arrive one at a time and the question is "are these two in the same group yet?", union-find keeps one representative per group: each node points to a parent, and the root is the representative. With **path compression** (`Find` makes every visited node point straight at the root) and **union by rank** (the shorter tree hangs under the taller one), each operation costs nearly O(1). .NET does not ship one, but it fits in a few lines:
+
+```csharp
+public sealed class UnionFind(int n)
+{
+    private readonly int[] _parent = [.. Enumerable.Range(0, n)];
+    private readonly int[] _rank = new int[n];
+
+    public int Find(int x) => _parent[x] == x ? x : _parent[x] = Find(_parent[x]);
+
+    public bool Union(int a, int b)
+    {
+        int ra = Find(a), rb = Find(b);
+        if (ra == rb) return false;          // already in the same group
+        if (_rank[ra] < _rank[rb]) (ra, rb) = (rb, ra);
+        _parent[rb] = ra;                     // the shorter tree joins the taller one
+        if (_rank[ra] == _rank[rb]) _rank[ra]++;
+        return true;
+    }
+}
+```
+
+## Worked problems
+
+**1. Assembly order.** There are n tasks and `[task, prerequisite]` pairs. Return a valid order, or report that none exists.
+
+<details>
+<summary>Worked answer</summary>
+
+Topological sort with Kahn's algorithm: start with the tasks that have no prerequisite (in-degree 0) and, each time a task completes, lower the in-degree of the tasks that depend on it.
+
+```csharp
+static List<int>? TopologicalOrder(int n, int[][] prerequisites)
+{
+    var next = new List<int>[n];
+    var indegree = new int[n];
+    for (int i = 0; i < n; i++) next[i] = [];
+    foreach (var p in prerequisites)   // p = [task, prerequisite]
+    {
+        next[p[1]].Add(p[0]);
+        indegree[p[0]]++;
+    }
+
+    Queue<int> ready = new(Enumerable.Range(0, n).Where(i => indegree[i] == 0));
+    List<int> order = [];
+    while (ready.TryDequeue(out int task))
+    {
+        order.Add(task);
+        foreach (int after in next[task])
+            if (--indegree[after] == 0) ready.Enqueue(after);
+    }
+    return order.Count == n ? order : null;   // null: there is a cycle
+}
+```
+
+If some task never reaches in-degree 0, there is a dependency cycle. O(V + E).
+
+</details>
+
+**2. The route that closes a cycle.** Routes between centers arrive one at a time and, in the end, form a tree plus one extra route. Which route is redundant?
+
+<details>
+<summary>Worked answer</summary>
+
+The first route whose two centers are already in the same group closes a cycle:
+
+```csharp
+static int[] RedundantConnection(int[][] edges)
+{
+    UnionFind groups = new(edges.Length + 1);
+    foreach (var e in edges)
+        if (!groups.Union(e[0], e[1])) return e;
+    return [];
+}
+```
+
+Nearly O(E). A DFS for each new edge also works, but would cost O(E²).
+
+</details>
+
+**3. Fewest word changes.** Turn "cold" into "warm" by changing one letter at a time, always passing through words in a dictionary. What is the minimum number of steps?
+
+<details>
+<summary>Worked answer</summary>
+
+Each word is a node, and two words are neighbors if they differ by one letter. "Fewest steps" without weights is **BFS**. To find neighbors without comparing every pair, generate the variations by replacing each position with each letter and look them up in a `HashSet` holding the dictionary. Remove a word from the set when you enqueue it, so it is not visited again. O(N · L² · 26), with N words of length L: L · 26 variations per word, each costing O(L) to build and hash.
+
+</details>
+
+<Pitfall title="Marking as visited too late">
+Marking a node only when it leaves the queue lets the same node enter several times, from different neighbors. The queue fills with duplicates and the same cells are processed several times. Mark it at enqueue time.
+</Pitfall>
+
+<Pitfall title="Dijkstra with negative weights">
+Dijkstra assumes a node taken from the heap already has its final shortest distance. With a negative edge, a longer path can later become cheaper, and the answer comes out wrong. For negative weights, use Bellman-Ford, which relaxes every edge V − 1 times, in O(V · E).
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Adjacency lists represent most problems with O(V + E) memory.',
+    'BFS, DFS and topological sort solve many questions in linear time.',
+    'The .NET Queue and PriorityQueue keep BFS and Dijkstra short.',
+  ]}
+  cons={[
+    'Recognizing the graph hidden in the problem statement is often the hard part.',
+    'PriorityQueue cannot update priorities, which requires the lazy-entry technique.',
+    'Union-find has no built-in implementation in .NET.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Shortest path in steps: BFS. With non-negative weights: Dijkstra.',
+    'Dependencies and execution order: topological sort.',
+    'Regions, components and islands: BFS or DFS.',
+    'Connectivity as edges arrive over time: union-find.',
+  ]}
+  avoid={[
+    'Dijkstra with negative weights, which calls for Bellman-Ford.',
+    'Recursive DFS on graphs with very long paths, which can overflow the stack.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is an adjacency list?', a: 'A graph representation where each node keeps the list of its neighbors, using memory proportional to nodes plus edges.' },
+    { q: 'Why does BFS find the shortest path in an unweighted graph?', a: 'Because it visits every node at distance 1 before those at distance 2, and so on. The first path that reaches a node is the one with the fewest edges.' },
+    { q: 'BFS or Dijkstra for the shortest time between distribution centers?', a: 'Dijkstra, because routes have different travel times. BFS only works when every edge has the same cost.' },
+    { q: 'What happens in a topological sort if there is a cycle?', a: 'The nodes in the cycle never reach in-degree zero, so the final order has fewer nodes than the graph. That detects the circular dependency.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/trees', 'algorithms/heaps', 'case-studies/ride-hailing', 'case-studies/web-crawler-search']} />
+
+## Further reading
+
+- Microsoft, [*PriorityQueue&lt;TElement,TPriority&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.priorityqueue-2): the basis for Dijkstra in .NET.
+- Edsger W. Dijkstra, [*A note on two problems in connexion with graphs*](https://www.cs.yale.edu/homes/lans/readings/routing/dijkstra-routing-1959.pdf) (1959): the original paper.

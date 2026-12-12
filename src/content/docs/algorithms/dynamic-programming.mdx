@@ -1,0 +1,224 @@
+---
+title: Programação dinâmica e backtracking
+description: Como reconhecer subproblemas repetidos, escrever memoização e tabelas em C#, e explorar escolhas com backtracking sem gerar trabalho à toa.
+level: advanced
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Programação dinâmica** resolve problemas em que a resposta se monta a partir de respostas menores que se repetem: guarda cada subproblema uma vez e reaproveita. Há duas formas: **memoização** (recursão com cache) e **tabela** (preencher um array de baixo para cima). O passo difícil é definir o **estado**, como "o menor número de moedas para o valor v". **Backtracking** é diferente: explora todas as escolhas, desfazendo cada uma ao voltar, e serve quando a pergunta pede todas as combinações. Os dois começam pela mesma árvore de decisões.
+</TLDR>
+
+## O problema
+
+Um caixa precisa dar troco de 11 reais com moedas de 1, 2 e 5, usando o mínimo de moedas. A recursão óbvia testa cada moeda e resolve o resto: troco(11) chama troco(10), troco(9) e troco(6), e cada um chama outros três. O mesmo troco(4) é calculado dezenas de vezes.
+
+Com valores maiores, a árvore de chamadas cresce exponencialmente, embora existam só 12 subproblemas diferentes (de 0 a 11). Programação dinâmica calcula cada um uma vez.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Árvore de chamadas do troco com subproblemas repetidos
+    accDescr: Elementos: troco(6), troco(5), troco(4), troco(1), troco(3), troco(2).
+    A["troco(6)"] --> B["troco(5)"]
+    A --> C["troco(4)"]
+    A --> D["troco(1)"]
+    B --> E["troco(4)"]
+    B --> F["troco(3)"]
+    C --> G["troco(3)"]
+    C --> H["troco(2)"]
+```
+
+O troco(4) e o troco(3) aparecem duas vezes, só neste pedaço da árvore de chamadas. Os passos para qualquer questão:
+
+1. **Estado**: o que uma chamada precisa saber para responder? Aqui, só o valor restante.
+2. **Transição**: como a resposta de um estado sai das menores? `melhor[v] = 1 + min(melhor[v - moeda])`, para cada moeda ≤ v.
+3. **Base**: o caso que se responde direto. `melhor[0] = 0`.
+4. **Ordem**: na tabela, preencha de modo que cada estado só dependa de estados já prontos.
+
+Com memoização, um `Dictionary` guarda o que já foi calculado. Contar de quantas formas se sobe uma escada de 1 ou 2 degraus por vez:
+
+```csharp
+static long Ways(int n, Dictionary<int, long>? memo = null)
+{
+    memo ??= [];
+    if (n <= 1) return 1;
+    if (memo.TryGetValue(n, out long cached)) return cached;
+    return memo[n] = Ways(n - 1, memo) + Ways(n - 2, memo);
+}
+```
+
+Sem o cache, `Ways(50)` faria bilhões de chamadas; com ele, cerca de 100 chamadas, cada valor calculado uma vez.
+
+## Tabela: de baixo para cima
+
+A versão em tabela evita recursão e deixa claro o custo, tamanho da tabela vezes trabalho por célula:
+
+```csharp
+static int CoinChange(int[] coins, int amount)
+{
+    var best = new int[amount + 1];
+    Array.Fill(best, int.MaxValue);
+    best[0] = 0;
+    for (int v = 1; v <= amount; v++)
+        foreach (int coin in coins)
+            if (coin <= v && best[v - coin] != int.MaxValue)
+                best[v] = Math.Min(best[v], best[v - coin] + 1);
+    return best[amount] == int.MaxValue ? -1 : best[amount];
+}
+```
+
+O(valor × moedas) de tempo e O(valor) de memória. Com moedas 1, 2 e 5, o troco de 11 sai com 3 moedas (5 + 5 + 1).
+
+## Duas sequências: tabela 2D
+
+Problemas com duas strings, como comparar duas versões de um endereço, costumam ter estado `(i, j)`: "a resposta para os prefixos de tamanho i e j". A **maior subsequência comum** (letras na mesma ordem, não necessariamente contíguas):
+
+```csharp
+static int Lcs(string a, string b)
+{
+    var dp = new int[a.Length + 1, b.Length + 1];
+    for (int i = 1; i <= a.Length; i++)
+        for (int j = 1; j <= b.Length; j++)
+            dp[i, j] = a[i - 1] == b[j - 1]
+                ? dp[i - 1, j - 1] + 1
+                : Math.Max(dp[i - 1, j], dp[i, j - 1]);
+    return dp[a.Length, b.Length];
+}
+```
+
+A mesma forma resolve a distância de edição (o menor número de inserções, remoções e trocas que transforma uma string na outra). A própria LCS é a base das ferramentas de diff, e a distância de edição, a dos corretores ortográficos.
+
+## Backtracking: todas as escolhas
+
+Quando a pergunta é "liste todas as combinações", não há subproblemas para reaproveitar: cada combinação é uma resposta. O backtracking percorre a árvore de decisões em profundidade com três passos: **escolhe**, **explora** e **desfaz**.
+
+```csharp
+// Todas as combinações de valores (repetição permitida) que somam o alvo
+static List<List<int>> CombinationSum(int[] candidates, int target)
+{
+    List<List<int>> results = [];
+    List<int> current = [];
+    int[] sorted = [.. candidates.Order()];
+    Explore(0, target);
+    return results;
+
+    void Explore(int start, int remaining)
+    {
+        if (remaining == 0) { results.Add([.. current]); return; }
+        for (int i = start; i < sorted.Length && sorted[i] <= remaining; i++)
+        {
+            current.Add(sorted[i]);              // escolhe
+            Explore(i, remaining - sorted[i]);   // i, não i + 1: o mesmo valor pode repetir
+            current.RemoveAt(current.Count - 1); // desfaz
+        }
+    }
+}
+```
+
+A ordenação permite **podar**: assim que um valor passa do que falta, os seguintes também passam, e o laço para.
+
+## Qual técnica usar
+
+| Sinal no enunciado | Técnica | Custo típico |
+|---|---|---|
+| "Quantas formas", "mínimo", "máximo", "é possível" | **Programação dinâmica** | Estados × transições |
+| "Liste todas", "gere todas" | **Backtracking** | Proporcional ao número de respostas |
+| A melhor opção do momento leva ao ótimo, e isso se prova | **Guloso** (decide passo a passo, sem voltar atrás) | Normalmente O(n log n) |
+| n até ~20 e subconjuntos | Backtracking ou **máscara de bits** (cada subconjunto codificado nos bits de um inteiro) | O(2ⁿ) |
+
+## Problemas resolvidos
+
+**1. Todos os subconjuntos.** Gere todos os subconjuntos de `[1, 2, 3]`.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Cada item dobra a lista: todos os subconjuntos sem ele, mais os mesmos com ele.
+
+```csharp
+static List<List<int>> Subsets(int[] nums)
+{
+    List<List<int>> all = [[]];
+    foreach (int x in nums)
+        all.AddRange([.. all.Select(s => (List<int>)[.. s, x])]);
+    return all;
+}
+```
+
+O `[.. ]` materializa a seleção antes de alterar `all`, o que evita modificar a lista enquanto ela é percorrida. São 2ⁿ subconjuntos, então O(n · 2ⁿ) é o mínimo possível.
+
+</details>
+
+**2. Ladrão de casas.** Casas numa rua têm valores; não se pode pegar de duas vizinhas. Qual o máximo?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Estado: o melhor até a casa i. Transição: ou pula a casa i (`melhor[i - 1]`) ou pega a casa i e soma o melhor até i - 2. Como só os dois últimos importam, a tabela vira duas variáveis: `(prev, cur) = (cur, Math.Max(cur, prev + valor))` para cada casa. O(n) de tempo e O(1) de memória.
+
+</details>
+
+**3. Guloso ou dinâmica?** Com moedas 1, 3 e 4, o troco de 6 pelo método guloso (sempre a maior moeda que cabe) dá 4 + 1 + 1. Está certo?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Não: 3 + 3 usa 2 moedas, menos que 3. O guloso só é ótimo para alguns sistemas de moedas, como o real e o euro. Para moedas arbitrárias, a programação dinâmica testa todas as opções em cada valor e garante o mínimo. Uma boa resposta em entrevista mostra o contraexemplo antes de propor o guloso.
+
+</details>
+
+<Pitfall title="Estado incompleto">
+Se o estado deixa de fora algo que muda a resposta, o cache devolve valores de outra situação. Num problema em que o caminho depende de quantos descontos ainda restam, guardar só a posição mistura caminhos diferentes. Antes de memoizar, confira: duas chamadas com o mesmo estado têm sempre a mesma resposta?
+</Pitfall>
+
+<Pitfall title="Esquecer de desfazer no backtracking">
+Sem o `RemoveAt` depois da chamada, a lista `current` acumula escolhas de ramos anteriores, e as respostas saem com itens sobrando. Outro erro comum é adicionar `current` direto ao resultado: todas as entradas apontam para a mesma lista, que termina vazia. Adicione uma cópia, como `[.. current]`.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Transforma recursões exponenciais em tempo polinomial ao calcular cada estado uma vez.',
+    'Memoização com Dictionary é uma mudança pequena sobre a recursão óbvia.',
+    'Backtracking com poda explora todas as respostas, cortando cedo os ramos que não levam a nada.',
+  ]}
+  cons={[
+    'Definir o estado certo é difícil e é onde a maioria das soluções erra.',
+    'Tabelas grandes gastam memória; às vezes é preciso reduzir para uma ou duas linhas.',
+    'Backtracking continua exponencial no pior caso; a poda só ajuda na prática.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Contar formas, achar mínimo ou máximo, com subproblemas que se repetem: programação dinâmica.',
+    'Comparar duas sequências, como diff e distância de edição: tabela 2D.',
+    'Gerar todas as combinações, permutações ou partições: backtracking.',
+  ]}
+  avoid={[
+    'Quando uma escolha gulosa comprovadamente ótima existe: é mais simples e rápida.',
+    'Backtracking com n grande sem poda: o número de ramos explode.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é memoização?', a: 'Guardar o resultado de cada chamada recursiva, indexado pelo estado, e devolvê-lo direto quando o mesmo estado aparecer de novo.' },
+    { q: 'Por que a programação dinâmica precisa de subproblemas repetidos?', a: 'Porque o ganho vem de calcular cada estado uma vez. Se todo subproblema é único, o cache nunca acerta, como na geração de todas as combinações.' },
+    { q: 'Memoização ou tabela?', a: 'Memoização quando poucos estados são de fato visitados ou a recursão é natural. Tabela quando quase todos os estados são necessários, para evitar recursão profunda e permitir economizar memória.' },
+    { q: 'O que acontece se o guloso for usado no troco com moedas 1, 3 e 4 para o valor 6?', a: 'Ele escolhe 4 + 1 + 1, três moedas, quando 3 + 3 resolve com duas. O guloso não é ótimo para qualquer sistema de moedas.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/complexity', 'algorithms/graphs', 'algorithms/binary-search-sorting', 'algorithms/pattern-map']} />
+
+## Para aprofundar
+
+- Richard Bellman, [*The theory of dynamic programming*](https://www.rand.org/pubs/papers/P550.html) (RAND, 1954): o texto que deu nome à técnica.
+- Microsoft, [*Collection expressions*](https://learn.microsoft.com/dotnet/csharp/language-reference/operators/collection-expressions): a sintaxe `[.. ]` usada nos exemplos.

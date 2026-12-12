@@ -1,0 +1,199 @@
+---
+title: Arrays, strings e hashing
+description: Os padrões que resolvem a maioria das questões sobre arrays e strings, com hashing, dois ponteiros, janela deslizante e soma de prefixos, em C# moderno.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quatro padrões resolvem a maior parte das questões com arrays e strings. **Hashing** guarda o que já foi visto num `Dictionary` ou `HashSet` para responder em O(1). **Dois ponteiros** andam pelas pontas de um array ordenado. A **janela deslizante** mantém um trecho contíguo que cresce pela direita e encolhe pela esquerda. A **soma de prefixos** responde somas de trechos subtraindo dois acumulados. Os quatro transformam o O(n²) da força bruta em O(n).
+</TLDR>
+
+## O problema
+
+"Dado um array de valores de pedidos, encontre dois que somam exatamente o valor de um vale-presente." A força bruta testa todos os pares: O(n²). Com 100 mil pedidos, são 5 bilhões de pares.
+
+Quase toda questão de array tem essa forma: uma pergunta sobre pares, trechos ou repetições que a força bruta responde com laços aninhados. O truque é perceber qual informação guardar enquanto se percorre o array uma vez só.
+
+## Hashing: lembrar o que já passou
+
+Para cada número, a pergunta "o complemento já apareceu?" custa O(1) num `Dictionary`:
+
+```csharp
+static int[] TwoSum(int[] nums, int target)
+{
+    Dictionary<int, int> seen = [];               // valor -> índice
+    for (int i = 0; i < nums.Length; i++)
+    {
+        if (seen.TryGetValue(target - nums[i], out int j)) return [j, i];
+        seen[nums[i]] = i;
+    }
+    return [];
+}
+```
+
+Para contar ocorrências, o LINQ do .NET 9 tem `CountBy`, que agrupa e conta numa passada só:
+
+```csharp
+// "banana" -> { b: 1, a: 3, n: 2 }
+Dictionary<char, int> freq = "banana".CountBy(c => c).ToDictionary();
+
+// Anagramas: mesmas letras na mesma quantidade
+static bool IsAnagram(string a, string b) => a.Order().SequenceEqual(b.Order());
+```
+
+O `IsAnagram` com ordenação custa O(n log n). Comparar dois dicionários de frequência custaria O(n), mas para entrevistas a versão curta costuma bastar, desde que você diga a complexidade.
+
+## Dois ponteiros: andar pelas pontas
+
+Se o array está **ordenado**, dois índices nas pontas resolvem a soma de pares sem memória extra:
+
+```csharp
+static bool HasPairWithSum(int[] sorted, int target)
+{
+    int left = 0, right = sorted.Length - 1;
+    while (left < right)
+    {
+        int sum = sorted[left] + sorted[right];
+        if (sum == target) return true;
+        if (sum < target) left++; else right--;   // precisa de mais: anda a esquerda
+    }
+    return false;
+}
+```
+
+Cada passo descarta um elemento com certeza, então o total é O(n). O mesmo raciocínio vale para inverter um array e checar palíndromos; remover duplicatas no lugar usa dois ponteiros andando no mesmo sentido.
+
+## Janela deslizante: o melhor trecho contíguo
+
+Quando a pergunta é sobre o **maior ou menor trecho contíguo** que obedece a uma regra, mantenha uma janela `[start, end]`: avance `end` sempre e avance `start` só quando a regra quebrar.
+
+```csharp
+static int LengthOfLongestSubstring(string s)
+{
+    Dictionary<char, int> last = [];   // caractere -> última posição
+    int best = 0, start = 0;
+    for (int end = 0; end < s.Length; end++)
+    {
+        if (last.TryGetValue(s[end], out int prev) && prev >= start)
+            start = prev + 1;          // encolhe a janela até sair a repetição
+        last[s[end]] = end;
+        best = Math.Max(best, end - start + 1);
+    }
+    return best;
+}
+```
+
+Cada índice entra e sai da janela no máximo uma vez: O(n), mesmo com dois ponteiros se movendo.
+
+## Soma de prefixos: somas de trechos em O(1)
+
+Guardando `prefixo[i]` = soma dos `i` primeiros, a soma dos itens do índice `inicio` até `fim - 1` é `prefixo[fim] - prefixo[inicio]`. Combinada com hashing, conta trechos com uma soma exata, inclusive com números negativos, onde a janela deslizante não funciona. Em cada posição, a pergunta é: quantos prefixos anteriores valem `soma - k`? Cada um marca o início de um trecho que fecha soma k aqui. O `[0] = 1` representa o prefixo vazio, para contar trechos que começam no índice 0:
+
+```csharp
+static int SubarraySum(int[] nums, int k)
+{
+    Dictionary<int, int> prefixCount = new() { [0] = 1 };
+    int sum = 0, count = 0;
+    foreach (int x in nums)
+    {
+        sum += x;
+        count += prefixCount.GetValueOrDefault(sum - k);   // prefixos que fecham soma k
+        prefixCount[sum] = prefixCount.GetValueOrDefault(sum) + 1;
+    }
+    return count;
+}
+```
+
+## Qual padrão usar
+
+| Sinal no enunciado | Padrão | Estrutura | Complexidade |
+|---|---|---|---|
+| "Existe par, repetição, já apareceu?" | **Hashing** | `HashSet`, `Dictionary` | O(n) tempo, O(n) memória |
+| Array **ordenado** e pares ou trincas | **Dois ponteiros** | Dois índices | O(n) para pares, O(n²) para trincas; O(1) memória |
+| "Maior ou menor trecho **contíguo** que..." | **Janela deslizante** | Dois índices e um contador | O(n) |
+| "Soma de trecho", com negativos | **Soma de prefixos** | Array ou `Dictionary` de prefixos | O(n) |
+
+## Problemas resolvidos
+
+**1. Agrupar anagramas.** Dada uma lista de palavras, agrupe as que são anagramas entre si.
+
+<details>
+<summary>Resposta comentada</summary>
+
+A chave de cada grupo é a palavra com as letras ordenadas: "amor" e "roma" viram "amor". Com LINQ, `words.GroupBy(w => new string([.. w.Order()]))` resolve em O(n · k log k), sendo k o tamanho da palavra. Se as palavras forem longas e o alfabeto pequeno, uma chave com a contagem das 26 letras evita a ordenação e fica O(n · k).
+
+</details>
+
+**2. Trecho de soma k com negativos.** Por que a janela deslizante falha em `[1, -1, 0]` com k = 0?
+
+<details>
+<summary>Resposta comentada</summary>
+
+A janela assume que crescer o trecho aumenta a soma e encolher diminui. Com negativos, isso deixa de valer, e a janela não sabe quando encolher. A soma de prefixos não depende disso: há 3 trechos com soma 0 (`[1, -1]`, `[0]` e `[1, -1, 0]`), e o `SubarraySum` acima encontra os três em O(n).
+
+</details>
+
+**3. Maior trecho com no máximo dois tipos de produto.** Um array de categorias de produtos comprados em sequência; qual o maior trecho contíguo com no máximo 2 categorias distintas?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Janela deslizante com um `Dictionary<int, int>` de contagem por categoria dentro da janela. Avance `end` incrementando a categoria; enquanto o dicionário tiver mais de 2 chaves, decremente a categoria de `start`, removendo a chave quando chegar a 0, e avance `start`. A resposta é o maior `end - start + 1`. O(n) de tempo e O(1) de memória extra, porque o dicionário nunca passa de 3 chaves.
+
+</details>
+
+<Pitfall title="Janela deslizante com números negativos">
+A janela só funciona quando aumentar o trecho move a métrica sempre na mesma direção. Com valores negativos na soma, ela encolhe na hora errada e perde respostas. Nesses casos, use soma de prefixos com hashing.
+</Pitfall>
+
+<Pitfall title="Concatenar strings dentro de um laço">
+Strings em C# são imutáveis: `resultado += c` num laço cria uma string nova a cada volta e vira O(n²). Use `StringBuilder`, ou `string.Join` e `string.Concat` sobre uma sequência.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Hashing, dois ponteiros, janela e prefixos levam a maioria das questões de O(n²) para O(n).',
+    'As coleções e o LINQ do .NET deixam as soluções curtas e legíveis.',
+    'Os mesmos padrões aparecem em problemas reais, como deduplicação e métricas por janela de tempo.',
+  ]}
+  cons={[
+    'Hashing troca tempo por memória O(n), que pode não caber em entradas muito grandes.',
+    'Dois ponteiros exige entrada ordenada; ordenar antes custa O(n log n).',
+    'LINQ aloca enumeradores e coleções intermediárias, o que pesa em caminhos críticos.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Perguntas sobre pares, repetições ou complementos: hashing.',
+    'Arrays ordenados e busca de pares ou trincas: dois ponteiros.',
+    'Melhor trecho contíguo, quando aumentar o trecho só piora ou só melhora a regra: janela deslizante.',
+    'Somas de trechos, especialmente com negativos: soma de prefixos.',
+  ]}
+  avoid={[
+    'Trechos não contíguos (subsequências), que pedem programação dinâmica.',
+    'Janela deslizante quando a métrica não cresce de forma monotônica com o trecho.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é a técnica de soma de prefixos?', a: 'Guardar a soma acumulada até cada posição, para obter a soma de qualquer trecho como a diferença entre dois acumulados, em O(1).' },
+    { q: 'Por que a janela deslizante é O(n) mesmo com dois ponteiros se movendo?', a: 'Porque cada índice entra na janela uma vez, quando end avança, e sai no máximo uma vez, quando start avança. O total de passos é no máximo 2n.' },
+    { q: 'Dois ponteiros ou hashing para achar um par com soma alvo?', a: 'Dois ponteiros se o array já está ordenado: O(n) sem memória extra. Hashing se não está: O(n) com memória O(n), em vez de ordenar por O(n log n).' },
+    { q: 'O que acontece se usar list.Contains para checar repetição dentro de um laço sobre 10⁵ itens?', a: 'Cada Contains percorre a lista, e o total vira O(n²), cerca de 10¹⁰ operações. Um HashSet faz a mesma checagem em O(1) e o total cai para O(n).' },
+  ]}
+/>
+
+<Related slugs={['algorithms/complexity', 'algorithms/linked-lists-stacks-queues', 'algorithms/pattern-map', 'data/probabilistic-structures']} />
+
+## Para aprofundar
+
+- Microsoft, [*Enumerable.CountBy*](https://learn.microsoft.com/dotnet/api/system.linq.enumerable.countby): contagem por chave no LINQ do .NET 9.
+- Microsoft, [*Dictionary&lt;TKey,TValue&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.dictionary-2): a referência da API, com notas de desempenho.

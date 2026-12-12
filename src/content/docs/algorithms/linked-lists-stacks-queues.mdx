@@ -1,0 +1,242 @@
+---
+title: Listas ligadas, pilhas e filas
+description: Ponteiros em listas ligadas, ponteiro rápido e lento, pilha monotônica e um cache LRU montado com LinkedList e Dictionary do .NET.
+level: fundamental
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma **lista ligada** guarda cada item num nó que aponta para o próximo: inserir e remover com o nó em mãos custa O(1), mas achar o i-ésimo custa O(n). Questões de lista são exercícios de ponteiros: inverter, achar o meio e detectar ciclos com **ponteiro rápido e lento**. A **pilha** (`Stack<T>`) resolve pareamento e a **pilha monotônica** acha "o próximo maior" em O(n). A **fila** (`Queue<T>`) é a base da busca em largura. Juntando `LinkedList<T>` e `Dictionary`, monta-se um **cache LRU** com operações O(1).
+</TLDR>
+
+## O problema
+
+Um carrinho de compras guarda os últimos produtos vistos e, quando passa de 100, descarta o mais antigo. Com um `List<T>`, mover um produto revisto para o topo custa O(n), porque todos os outros andam uma posição. Com milhões de sessões, isso pesa.
+
+Outras perguntas clássicas têm a mesma raiz: "os parênteses desta expressão fecham?", "quantos dias até um preço maior?". Cada uma pede uma estrutura com acesso barato à ponta que importa.
+
+## Listas ligadas: só ponteiros
+
+Em entrevistas, a lista costuma vir como uma classe simples:
+
+```csharp
+public sealed class ListNode(int val, ListNode? next = null)
+{
+    public int Val = val;
+    public ListNode? Next = next;
+}
+```
+
+**Inverter** é redirecionar cada ponteiro para trás, guardando o próximo antes de perdê-lo:
+
+```csharp
+static ListNode? Reverse(ListNode? head)
+{
+    ListNode? prev = null;
+    while (head is not null)
+    {
+        var next = head.Next;   // guarda antes de sobrescrever
+        head.Next = prev;
+        prev = head;
+        head = next;
+    }
+    return prev;
+}
+```
+
+**Detectar um ciclo** sem memória extra usa dois ponteiros com velocidades diferentes. Se houver ciclo, o rápido alcança o lento por trás, como numa pista de corrida:
+
+```mermaid
+flowchart LR
+    accTitle: Lista ligada com ciclo do nó 5 de volta ao 3
+    accDescr: Elementos: 1, 2, 3, 4, 5.
+    A["1"] --> B["2"]
+    B --> C["3"]
+    C --> D["4"]
+    D --> E["5"]
+    E --> C
+```
+
+```csharp
+static bool HasCycle(ListNode? head)
+{
+    ListNode? slow = head, fast = head;
+    while (fast?.Next is not null)
+    {
+        slow = slow!.Next;          // um passo
+        fast = fast.Next.Next;      // dois passos
+        if (ReferenceEquals(slow, fast)) return true;
+    }
+    return false;
+}
+```
+
+O mesmo par de ponteiros acha o **meio** da lista: quando o rápido chega ao fim, o lento está no meio.
+
+## Pilhas: o último que entrou
+
+A pilha resolve problemas de **pareamento**, em que o item mais recente aberto é o primeiro que precisa fechar:
+
+```csharp
+static bool IsValidBrackets(string s)
+{
+    Dictionary<char, char> pairs = new() { [')'] = '(', [']'] = '[', ['}'] = '{' };
+    Stack<char> open = new();
+    foreach (char c in s)
+    {
+        if (pairs.TryGetValue(c, out char expected))
+        {
+            if (!open.TryPop(out char top) || top != expected) return false;
+        }
+        else open.Push(c);
+    }
+    return open.Count == 0;   // sobrou algo aberto?
+}
+```
+
+A **pilha monotônica** mantém os itens em ordem crescente ou decrescente e responde "qual o próximo maior?" para todos os elementos em O(n). Cada índice entra e sai da pilha uma vez:
+
+```csharp
+// Para cada dia, quantos dias até uma temperatura maior (0 se nunca)
+static int[] DailyTemperatures(int[] temps)
+{
+    int[] wait = new int[temps.Length];
+    Stack<int> pending = new();   // índices ainda sem resposta; temperaturas não crescentes
+    for (int i = 0; i < temps.Length; i++)
+    {
+        while (pending.TryPeek(out int j) && temps[j] < temps[i])
+        {
+            pending.Pop();
+            wait[j] = i - j;
+        }
+        pending.Push(i);
+    }
+    return wait;
+}
+```
+
+## Filas: o primeiro que entrou
+
+`Queue<T>` entrega na ordem de chegada e é o motor da busca em largura em árvores e grafos: processa tudo a distância 1, depois tudo a distância 2, e assim por diante. Em .NET, `TryDequeue` evita checar `Count` antes. Para filas com prioridade, use `PriorityQueue`, assunto da [nota de heaps](../heaps/).
+
+## Cache LRU com as coleções prontas
+
+Um cache LRU (descarta o item usado há mais tempo) precisa de duas coisas em O(1): achar um item pela chave e mover um item para o topo. O `Dictionary` cuida da primeira, guardando o **nó** da `LinkedList`, e a lista cuida da ordem:
+
+```csharp
+public sealed class LruCache<TKey, TValue>(int capacity) where TKey : notnull
+{
+    private readonly Dictionary<TKey, LinkedListNode<(TKey Key, TValue Value)>> _map = [];
+    private readonly LinkedList<(TKey Key, TValue Value)> _order = new();
+
+    public bool TryGet(TKey key, out TValue value)
+    {
+        if (_map.TryGetValue(key, out var node))
+        {
+            _order.Remove(node);      // O(1): já temos o nó
+            _order.AddFirst(node);    // vira o mais recente
+            value = node.Value.Value;
+            return true;
+        }
+        value = default!;
+        return false;
+    }
+
+    public void Put(TKey key, TValue value)
+    {
+        if (_map.TryGetValue(key, out var node))
+            _order.Remove(node);
+        else if (_map.Count == capacity)
+        {
+            var oldest = _order.Last!;  // o menos usado fica no fim
+            _order.RemoveLast();
+            _map.Remove(oldest.Value.Key);
+        }
+        _map[key] = _order.AddFirst((key, value));
+    }
+}
+```
+
+## Problemas resolvidos
+
+**1. Juntar duas listas ordenadas.** Dadas duas listas ligadas ordenadas, devolva uma lista ordenada com todos os nós.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Crie um nó sentinela (`var dummy = new ListNode(0); var tail = dummy;`) e, enquanto as duas tiverem nós, pendure em `tail.Next` o menor dos dois e avance aquela lista. No fim, pendure o que sobrou (`tail.Next = a ?? b`). O sentinela evita tratar a cabeça vazia como caso especial. O(n + m) de tempo e O(1) de memória extra, porque só os ponteiros mudam.
+
+</details>
+
+**2. Menor preço no carrinho a qualquer momento.** Projete uma pilha com `Push`, `Pop` e `Min`, todas em O(1).
+
+<details>
+<summary>Resposta comentada</summary>
+
+Guarde na pilha pares `(valor, minimoAteAqui)`: ao empilhar `x`, o mínimo é `Math.Min(x, minimoDoTopo)`. `Min` só lê o topo. Como cada item carrega o mínimo de tudo que está embaixo dele, desempilhar restaura o mínimo anterior sem recalcular. Em C#, `Stack<(int Value, int Min)>` resolve sem classe nova.
+
+</details>
+
+**3. Retângulo de maior área num histograma.** Dadas as alturas de barras de largura 1, qual o maior retângulo que cabe?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Pilha monotônica crescente de índices. Ao encontrar uma barra menor que o topo, o topo não pode mais se estender para a direita: desempilhe, e a largura do retângulo dele vai do novo topo + 1 até o índice atual − 1. Se a pilha ficar vazia, a largura começa no índice 0. Adicione uma barra de altura 0 no fim para esvaziar a pilha. Cada índice entra e sai uma vez: O(n). A força bruta, testando cada par de bordas, seria O(n²).
+
+</details>
+
+<Pitfall title="Perder a referência ao inverter">
+Escrever `head.Next = prev` antes de guardar `head.Next` numa variável corta a lista e perde o resto. Em questões de ponteiros, desenhe três nós no papel e atualize as setas na ordem certa: guardar, redirecionar, avançar.
+</Pitfall>
+
+<Pitfall title="Usar LinkedList para acesso por posição">
+`LinkedList<T>` não tem índice: chegar ao i-ésimo item custa O(n), e `ElementAt(i)` num laço vira O(n²). Lista ligada só vale quando você guarda os nós, como no cache LRU. Para acesso por posição, use `List<T>`.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Listas ligadas inserem e removem em O(1) quando o nó já está em mãos.',
+    'Pilhas e filas do .NET dão O(1) nas pontas e deixam o código direto.',
+    'A pilha monotônica resolve "próximo maior" e afins em O(n) em vez de O(n²).',
+  ]}
+  cons={[
+    'Listas ligadas não têm acesso por índice e espalham os nós pela memória, com pior uso de cache.',
+    'Questões de ponteiros erram fácil em casos de borda: lista vazia, um nó, ciclo no primeiro nó.',
+    'Recursão profunda pode estourar a pilha de chamadas; às vezes é preciso trocar por uma Stack<T> explícita.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Inserir e remover no meio com frequência, guardando os nós: lista ligada.',
+    'Pareamento, desfazer e avaliação de expressões: pilha.',
+    'Próximo maior ou menor, dias até um preço maior e histogramas: pilha monotônica.',
+    'Processar em ordem de chegada ou por níveis: fila.',
+  ]}
+  avoid={[
+    'Acesso frequente por posição, em que List<T> é O(1).',
+    'Ordem por prioridade, que pede PriorityQueue em vez de Queue.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma pilha monotônica?', a: 'Uma pilha mantida em ordem crescente ou decrescente: antes de empilhar, desempilha tudo que quebraria a ordem. Responde "próximo maior ou menor" de todos os itens em O(n).' },
+    { q: 'Por que o ponteiro rápido sempre encontra o lento se há ciclo?', a: 'Dentro do ciclo, a distância entre eles diminui em 1 a cada passo, porque o rápido anda dois e o lento um. Ela chega a zero em no máximo o tamanho do ciclo.' },
+    { q: 'LinkedList ou List para um cache LRU?', a: 'LinkedList junto com um Dictionary que guarda os nós: mover para o topo e descartar o último custam O(1). Com List, mover um item custa O(n).' },
+    { q: 'O que acontece se a string de parênteses terminar com a pilha não vazia?', a: 'Sobrou algum símbolo aberto sem fechamento, então a expressão é inválida, mesmo que todos os fechamentos tenham casado.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/complexity', 'algorithms/trees', 'algorithms/heaps', 'data/caching']} />
+
+## Para aprofundar
+
+- Microsoft, [*LinkedList&lt;T&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.linkedlist-1): a lista duplamente ligada do .NET.
+- Microsoft, [*Stack&lt;T&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.stack-1) e [*Queue&lt;T&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.queue-1).

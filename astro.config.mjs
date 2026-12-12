@@ -16,6 +16,7 @@ const DOCS_DIR = new URL('./src/content/docs/', import.meta.url);
  */
 const TRACKS = [
 	{ dir: 'foundations', pt: 'Fundamentos', en: 'Foundations' },
+	{ dir: 'algorithms', pt: 'Algoritmos e estruturas de dados', en: 'Algorithms & data structures' },
 	{ dir: 'data', pt: 'Dados', en: 'Data' },
 	{ dir: 'communication', pt: 'Comunicação', en: 'Communication' },
 	{ dir: 'protocols', pt: 'Protocolos', en: 'Protocols' },

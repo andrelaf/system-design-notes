@@ -1,0 +1,224 @@
+---
+title: Dynamic programming and backtracking
+description: How to spot repeated subproblems, write memoization and tables in C#, and explore choices with backtracking without wasted work.
+level: advanced
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Dynamic programming** solves problems whose answer is built from smaller answers that repeat: it stores each subproblem once and reuses it. It comes in two forms: **memoization** (recursion with a cache) and **tabulation** (filling an array bottom-up). The hard step is defining the **state**, such as "the fewest coins for amount v". **Backtracking** is different: it explores every choice, undoing each one on the way back, and fits when the question asks for every combination. Both start from the same decision tree.
+</TLDR>
+
+## The problem
+
+A cashier must give 11 dollars in change with coins of 1, 2 and 5, using as few coins as possible. The obvious recursion tries each coin and solves the rest: change(11) calls change(10), change(9) and change(6), and each of those calls three more. The same change(4) gets computed dozens of times.
+
+With larger amounts, the call tree grows exponentially, even though there are only 12 distinct subproblems (0 through 11). Dynamic programming computes each one once.
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: Change-making call tree with repeated subproblems
+    accDescr: Elements: change(6), change(5), change(4), change(1), change(3), change(2).
+    A["change(6)"] --> B["change(5)"]
+    A --> C["change(4)"]
+    A --> D["change(1)"]
+    B --> E["change(4)"]
+    B --> F["change(3)"]
+    C --> G["change(3)"]
+    C --> H["change(2)"]
+```
+
+change(4) and change(3) already appear twice in just this part of the call tree. The steps for any question:
+
+1. **State**: what does a call need to know to answer? Here, only the remaining amount.
+2. **Transition**: how does a state's answer come from smaller ones? `best[v] = 1 + min(best[v - coin])`, for each coin ≤ v.
+3. **Base**: the case you can answer directly. `best[0] = 0`.
+4. **Order**: in a table, fill it so each state depends only on states already done.
+
+With memoization, a `Dictionary` holds what has been computed. Counting the ways to climb a staircase taking 1 or 2 steps at a time:
+
+```csharp
+static long Ways(int n, Dictionary<int, long>? memo = null)
+{
+    memo ??= [];
+    if (n <= 1) return 1;
+    if (memo.TryGetValue(n, out long cached)) return cached;
+    return memo[n] = Ways(n - 1, memo) + Ways(n - 2, memo);
+}
+```
+
+Without the cache, `Ways(50)` would make billions of calls; with it, about 100 calls, each value computed once.
+
+## Tabulation: bottom-up
+
+The table version avoids recursion and makes the cost obvious, table size times work per cell:
+
+```csharp
+static int CoinChange(int[] coins, int amount)
+{
+    var best = new int[amount + 1];
+    Array.Fill(best, int.MaxValue);
+    best[0] = 0;
+    for (int v = 1; v <= amount; v++)
+        foreach (int coin in coins)
+            if (coin <= v && best[v - coin] != int.MaxValue)
+                best[v] = Math.Min(best[v], best[v - coin] + 1);
+    return best[amount] == int.MaxValue ? -1 : best[amount];
+}
+```
+
+O(amount × coins) time and O(amount) memory. With coins 1, 2 and 5, change for 11 takes 3 coins (5 + 5 + 1).
+
+## Two sequences: a 2D table
+
+Problems over two strings, such as comparing two versions of an address, usually have state `(i, j)`: "the answer for the prefixes of length i and j". The **longest common subsequence** (letters in the same order, not necessarily contiguous):
+
+```csharp
+static int Lcs(string a, string b)
+{
+    var dp = new int[a.Length + 1, b.Length + 1];
+    for (int i = 1; i <= a.Length; i++)
+        for (int j = 1; j <= b.Length; j++)
+            dp[i, j] = a[i - 1] == b[j - 1]
+                ? dp[i - 1, j - 1] + 1
+                : Math.Max(dp[i - 1, j], dp[i, j - 1]);
+    return dp[a.Length, b.Length];
+}
+```
+
+The same shape solves edit distance (the fewest inserts, deletes and substitutions that turn one string into the other). LCS itself underlies diff tools, and edit distance underlies spell checkers.
+
+## Backtracking: every choice
+
+When the question is "list every combination", there are no subproblems to reuse: each combination is an answer. Backtracking walks the decision tree depth-first in three steps: **choose**, **explore** and **undo**.
+
+```csharp
+// Every combination of values (repetition allowed) that sums to the target
+static List<List<int>> CombinationSum(int[] candidates, int target)
+{
+    List<List<int>> results = [];
+    List<int> current = [];
+    int[] sorted = [.. candidates.Order()];
+    Explore(0, target);
+    return results;
+
+    void Explore(int start, int remaining)
+    {
+        if (remaining == 0) { results.Add([.. current]); return; }
+        for (int i = start; i < sorted.Length && sorted[i] <= remaining; i++)
+        {
+            current.Add(sorted[i]);              // choose
+            Explore(i, remaining - sorted[i]);   // i, not i + 1: the same value may repeat
+            current.RemoveAt(current.Count - 1); // undo
+        }
+    }
+}
+```
+
+Sorting enables **pruning**: as soon as one value exceeds what is left, so do the following ones, and the loop stops.
+
+## Which technique to use
+
+| Signal in the problem | Technique | Typical cost |
+|---|---|---|
+| "How many ways", "minimum", "maximum", "is it possible" | **Dynamic programming** | States × transitions |
+| "List all", "generate all" | **Backtracking** | Proportional to the number of answers |
+| The best choice at each step provably leads to the optimum | **Greedy** (decides step by step, never going back) | Usually O(n log n) |
+| n up to ~20 and subsets | Backtracking or **bitmask** (each subset encoded as the bits of an integer) | O(2ⁿ) |
+
+## Worked problems
+
+**1. Every subset.** Generate every subset of `[1, 2, 3]`.
+
+<details>
+<summary>Worked answer</summary>
+
+Each item doubles the list: every subset without it, plus the same ones with it.
+
+```csharp
+static List<List<int>> Subsets(int[] nums)
+{
+    List<List<int>> all = [[]];
+    foreach (int x in nums)
+        all.AddRange([.. all.Select(s => (List<int>)[.. s, x])]);
+    return all;
+}
+```
+
+The `[.. ]` materializes the selection before `all` changes, which avoids modifying the list while it is being enumerated. There are 2ⁿ subsets, so O(n · 2ⁿ) is the best possible.
+
+</details>
+
+**2. House robber.** Houses on a street hold values; you cannot take from two neighbors. What is the maximum?
+
+<details>
+<summary>Worked answer</summary>
+
+State: the best up to house i. Transition: either skip house i (`best[i - 1]`) or take it and add the best up to i - 2. Since only the last two matter, the table becomes two variables: `(prev, cur) = (cur, Math.Max(cur, prev + value))` for each house. O(n) time and O(1) memory.
+
+</details>
+
+**3. Greedy or dynamic?** With coins 1, 3 and 4, greedy change for 6 (always the largest coin that fits) gives 4 + 1 + 1. Is that right?
+
+<details>
+<summary>Worked answer</summary>
+
+No: 3 + 3 uses 2 coins, fewer than 3. Greedy is only optimal for some coin systems, such as the US dollar and the euro. For arbitrary coins, dynamic programming tries every option at each amount and guarantees the minimum. A good interview answer shows the counterexample before proposing greedy.
+
+</details>
+
+<Pitfall title="Incomplete state">
+If the state leaves out something that changes the answer, the cache returns values from a different situation. In a problem where the path depends on how many discounts are left, storing only the position mixes different paths. Before memoizing, check: do two calls with the same state always have the same answer?
+</Pitfall>
+
+<Pitfall title="Forgetting to undo in backtracking">
+Without the `RemoveAt` after the call, the `current` list piles up choices from earlier branches, and answers come out with extra items. Another common bug is adding `current` itself to the results: every entry points to the same list, which ends up empty. Add a copy, such as `[.. current]`.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Turns exponential recursions into polynomial time by computing each state once.',
+    'Memoization with a Dictionary is a small change on top of the obvious recursion.',
+    'Backtracking with pruning explores every answer, cutting dead-end branches early.',
+  ]}
+  cons={[
+    'Defining the right state is hard, and it is where most solutions go wrong.',
+    'Large tables use memory; sometimes you must reduce them to one or two rows.',
+    'Backtracking stays exponential in the worst case; pruning only helps in practice.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Counting ways or finding a minimum or maximum, with repeating subproblems: dynamic programming.',
+    'Comparing two sequences, such as diff and edit distance: a 2D table.',
+    'Generating every combination, permutation or partition: backtracking.',
+  ]}
+  avoid={[
+    'When a provably optimal greedy choice exists: it is simpler and faster.',
+    'Backtracking with a large n and no pruning: the number of branches explodes.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is memoization?', a: 'Storing the result of each recursive call, indexed by its state, and returning it directly when the same state comes up again.' },
+    { q: 'Why does dynamic programming need repeating subproblems?', a: 'Because the gain comes from computing each state once. If every subproblem is unique, the cache never hits, as when generating every combination.' },
+    { q: 'Memoization or tabulation?', a: 'Memoization when few states are actually visited or the recursion is natural. Tabulation when nearly every state is needed, to avoid deep recursion and allow memory savings.' },
+    { q: 'What happens if you use greedy change with coins 1, 3 and 4 for the amount 6?', a: 'It picks 4 + 1 + 1, three coins, when 3 + 3 does it with two. Greedy is not optimal for every coin system.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/complexity', 'algorithms/graphs', 'algorithms/binary-search-sorting', 'algorithms/pattern-map']} />
+
+## Further reading
+
+- Richard Bellman, [*The theory of dynamic programming*](https://www.rand.org/pubs/papers/P550.html) (RAND, 1954): the paper that named the technique.
+- Microsoft, [*Collection expressions*](https://learn.microsoft.com/dotnet/csharp/language-reference/operators/collection-expressions): the `[.. ]` syntax used in the examples.

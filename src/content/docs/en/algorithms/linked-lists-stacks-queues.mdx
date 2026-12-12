@@ -1,0 +1,242 @@
+---
+title: Linked lists, stacks and queues
+description: Pointers in linked lists, fast and slow pointers, the monotonic stack and an LRU cache built from the .NET LinkedList and Dictionary.
+level: fundamental
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **linked list** keeps each item in a node that points to the next: inserting and removing with the node in hand costs O(1), but finding the i-th item costs O(n). List questions are pointer exercises: reversing, finding the middle and detecting cycles with **fast and slow pointers**. A **stack** (`Stack<T>`) solves matching, and a **monotonic stack** finds "the next greater" in O(n). A **queue** (`Queue<T>`) drives breadth-first search. Combining `LinkedList<T>` with a `Dictionary` gives an **LRU cache** with O(1) operations.
+</TLDR>
+
+## The problem
+
+A shopping app keeps the last products a user viewed and, once there are more than 100, drops the oldest. With a `List<T>`, moving a revisited product to the top costs O(n), because every other item shifts one position. Across millions of sessions, that adds up.
+
+Other classic questions share the same root: "do the brackets in this expression balance?", "how many days until a higher price?". Each needs a structure with cheap access to the end that matters.
+
+## Linked lists: just pointers
+
+In interviews, the list usually arrives as a simple class:
+
+```csharp
+public sealed class ListNode(int val, ListNode? next = null)
+{
+    public int Val = val;
+    public ListNode? Next = next;
+}
+```
+
+**Reversing** means redirecting each pointer backward, saving the next node before losing it:
+
+```csharp
+static ListNode? Reverse(ListNode? head)
+{
+    ListNode? prev = null;
+    while (head is not null)
+    {
+        var next = head.Next;   // save it before overwriting
+        head.Next = prev;
+        prev = head;
+        head = next;
+    }
+    return prev;
+}
+```
+
+**Detecting a cycle** with no extra memory uses two pointers at different speeds. If there is a cycle, the fast one catches the slow one from behind, like runners on a track:
+
+```mermaid
+flowchart LR
+    accTitle: Linked list with a cycle from node 5 back to 3
+    accDescr: Elements: 1, 2, 3, 4, 5.
+    A["1"] --> B["2"]
+    B --> C["3"]
+    C --> D["4"]
+    D --> E["5"]
+    E --> C
+```
+
+```csharp
+static bool HasCycle(ListNode? head)
+{
+    ListNode? slow = head, fast = head;
+    while (fast?.Next is not null)
+    {
+        slow = slow!.Next;          // one step
+        fast = fast.Next.Next;      // two steps
+        if (ReferenceEquals(slow, fast)) return true;
+    }
+    return false;
+}
+```
+
+The same pair of pointers finds the **middle** of the list: when the fast one reaches the end, the slow one is in the middle.
+
+## Stacks: last in, first out
+
+A stack solves **matching** problems, where the most recently opened item is the first that must close:
+
+```csharp
+static bool IsValidBrackets(string s)
+{
+    Dictionary<char, char> pairs = new() { [')'] = '(', [']'] = '[', ['}'] = '{' };
+    Stack<char> open = new();
+    foreach (char c in s)
+    {
+        if (pairs.TryGetValue(c, out char expected))
+        {
+            if (!open.TryPop(out char top) || top != expected) return false;
+        }
+        else open.Push(c);
+    }
+    return open.Count == 0;   // anything left open?
+}
+```
+
+A **monotonic stack** keeps its items in increasing or decreasing order and answers "what is the next greater?" for every element in O(n). Each index is pushed and popped once:
+
+```csharp
+// For each day, how many days until a warmer temperature (0 if never)
+static int[] DailyTemperatures(int[] temps)
+{
+    int[] wait = new int[temps.Length];
+    Stack<int> pending = new();   // indexes still unanswered; non-increasing temperatures
+    for (int i = 0; i < temps.Length; i++)
+    {
+        while (pending.TryPeek(out int j) && temps[j] < temps[i])
+        {
+            pending.Pop();
+            wait[j] = i - j;
+        }
+        pending.Push(i);
+    }
+    return wait;
+}
+```
+
+## Queues: first in, first out
+
+`Queue<T>` delivers items in arrival order and drives breadth-first search on trees and graphs: it processes everything at distance 1, then everything at distance 2, and so on. In .NET, `TryDequeue` avoids checking `Count` first. For queues with priority, use `PriorityQueue`, covered in the [heaps note](../heaps/).
+
+## An LRU cache from the built-in collections
+
+An LRU cache (it evicts the least recently used item) needs two things in O(1): find an item by key and move an item to the top. The `Dictionary` handles the first by storing the `LinkedList` **node**, and the list handles the order:
+
+```csharp
+public sealed class LruCache<TKey, TValue>(int capacity) where TKey : notnull
+{
+    private readonly Dictionary<TKey, LinkedListNode<(TKey Key, TValue Value)>> _map = [];
+    private readonly LinkedList<(TKey Key, TValue Value)> _order = new();
+
+    public bool TryGet(TKey key, out TValue value)
+    {
+        if (_map.TryGetValue(key, out var node))
+        {
+            _order.Remove(node);      // O(1): we already have the node
+            _order.AddFirst(node);    // it becomes the most recent
+            value = node.Value.Value;
+            return true;
+        }
+        value = default!;
+        return false;
+    }
+
+    public void Put(TKey key, TValue value)
+    {
+        if (_map.TryGetValue(key, out var node))
+            _order.Remove(node);
+        else if (_map.Count == capacity)
+        {
+            var oldest = _order.Last!;  // the least used sits at the end
+            _order.RemoveLast();
+            _map.Remove(oldest.Value.Key);
+        }
+        _map[key] = _order.AddFirst((key, value));
+    }
+}
+```
+
+## Worked problems
+
+**1. Merge two sorted lists.** Given two sorted linked lists, return one sorted list with all the nodes.
+
+<details>
+<summary>Worked answer</summary>
+
+Create a sentinel node (`var dummy = new ListNode(0); var tail = dummy;`) and, while both lists have nodes, attach the smaller head to `tail.Next` and advance that list. At the end, attach whatever is left (`tail.Next = a ?? b`). The sentinel avoids treating an empty head as a special case. O(n + m) time and O(1) extra memory, because only pointers change.
+
+</details>
+
+**2. Lowest price in the cart at any moment.** Design a stack with `Push`, `Pop` and `Min`, all in O(1).
+
+<details>
+<summary>Worked answer</summary>
+
+Store `(value, minSoFar)` pairs on the stack: when pushing `x`, the minimum is `Math.Min(x, minAtTop)`. `Min` just reads the top. Since each item carries the minimum of everything below it, popping restores the previous minimum without recomputing. In C#, `Stack<(int Value, int Min)>` does it without a new class.
+
+</details>
+
+**3. Largest rectangle in a histogram.** Given bar heights of width 1, what is the largest rectangle that fits?
+
+<details>
+<summary>Worked answer</summary>
+
+An increasing monotonic stack of indexes. When you reach a bar lower than the top, the top can no longer extend to the right: pop it, and its rectangle's width runs from the new top + 1 to the current index − 1. If the stack is empty, the width starts at index 0. Append a bar of height 0 at the end to empty the stack. Each index is pushed and popped once: O(n). Brute force, trying every pair of edges, would be O(n²).
+
+</details>
+
+<Pitfall title="Losing the reference while reversing">
+Writing `head.Next = prev` before saving `head.Next` in a variable cuts the list and loses the rest. In pointer questions, draw three nodes on paper and update the arrows in the right order: save, redirect, advance.
+</Pitfall>
+
+<Pitfall title="Using LinkedList for positional access">
+`LinkedList<T>` has no index: reaching the i-th item costs O(n), and `ElementAt(i)` in a loop becomes O(n²). A linked list only pays off when you keep the nodes, as in the LRU cache. For positional access, use `List<T>`.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Linked lists insert and remove in O(1) when the node is already in hand.',
+    'The .NET stacks and queues give O(1) at the ends and keep the code direct.',
+    'The monotonic stack solves "next greater" and similar questions in O(n) instead of O(n²).',
+  ]}
+  cons={[
+    'Linked lists have no index access and scatter nodes across memory, hurting cache use.',
+    'Pointer questions are easy to get wrong at the edges: empty list, one node, a cycle at the first node.',
+    'Deep recursion can overflow the call stack; sometimes you must switch to an explicit Stack<T>.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Frequent inserts and removals in the middle while keeping the nodes: linked list.',
+    'Matching, undo and expression evaluation: stack.',
+    'Next greater or smaller, days until a higher price and histograms: monotonic stack.',
+    'Processing in arrival order or level by level: queue.',
+  ]}
+  avoid={[
+    'Frequent positional access, where List<T> is O(1).',
+    'Priority order, which calls for PriorityQueue instead of Queue.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a monotonic stack?', a: 'A stack kept in increasing or decreasing order: before pushing, pop everything that would break the order. It answers "next greater or smaller" for every item in O(n).' },
+    { q: 'Why does the fast pointer always meet the slow one if there is a cycle?', a: 'Inside the cycle, the gap between them shrinks by 1 each step, because the fast one moves two and the slow one moves one. It reaches zero within the cycle length.' },
+    { q: 'LinkedList or List for an LRU cache?', a: 'LinkedList together with a Dictionary that stores the nodes: moving to the top and evicting the last cost O(1). With List, moving an item costs O(n).' },
+    { q: 'What happens if the bracket string ends with a non-empty stack?', a: 'Some symbol was opened and never closed, so the expression is invalid, even though every closing bracket matched.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/complexity', 'algorithms/trees', 'algorithms/heaps', 'data/caching']} />
+
+## Further reading
+
+- Microsoft, [*LinkedList&lt;T&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.linkedlist-1): the .NET doubly linked list.
+- Microsoft, [*Stack&lt;T&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.stack-1) and [*Queue&lt;T&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.queue-1).

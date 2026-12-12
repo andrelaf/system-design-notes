@@ -1,0 +1,167 @@
+---
+title: Complexity and Big-O
+description: How to measure the time and memory an algorithm uses as input grows, what the .NET collections cost, and how to tell whether a solution fits the limit.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Big-O notation** describes how an algorithm's time or memory grows as its input grows, ignoring constants. One loop over `n` items is **O(n)**; two nested loops, **O(n²)**; halving the problem at each step, **O(log n)**. In interviews, "can you do better?" is almost always answered by swapping a linear scan for the right **data structure**, such as a `HashSet`. Knowing what each .NET collection costs is the first step in most optimizations.
+</TLDR>
+
+## The problem
+
+A store wants to know whether any customer placed two orders with the same invoice number. With 1,000 orders, comparing every pair takes half a million comparisons and finishes instantly. With 1 million orders, it is 500 billion comparisons: hours of work for the same question.
+
+The code did not change, only the input size. Big-O is the tool for predicting that behavior before running anything, and for comparing two solutions without timing them.
+
+## How it works
+
+Count how many times the main operation runs as a function of `n`, and keep only the fastest-growing term:
+
+```csharp
+// O(n²): compares every pair
+static bool HasDuplicateSlow(int[] nums)
+{
+    for (int i = 0; i < nums.Length; i++)
+        for (int j = i + 1; j < nums.Length; j++)
+            if (nums[i] == nums[j]) return true;
+    return false;
+}
+
+// O(n) time and O(n) memory: HashSet.Add returns false if the item is already there
+static bool HasDuplicate(int[] nums)
+{
+    HashSet<int> seen = [];
+    foreach (int x in nums)
+        if (!seen.Add(x)) return true;
+    return false;
+}
+```
+
+The second version trades memory for time, the most common trade in interviews. The usual complexity classes, from fastest to slowest:
+
+| Complexity | Name | Example | n = 1 million |
+|---|---|---|---|
+| **O(1)** | Constant | Read `array[i]`, `dictionary[key]` | 1 operation |
+| **O(log n)** | Logarithmic | Binary search | ~20 operations |
+| **O(n)** | Linear | Walk the list once | 1 million |
+| **O(n log n)** | Linearithmic | Sort with `Array.Sort` | ~20 million |
+| **O(n²)** | Quadratic | Compare every pair | 1 trillion |
+| **O(2ⁿ)** | Exponential | Try every subset | infeasible above n ≈ 30 (2³⁰ ≈ 10⁹, about 10 s) |
+
+## What the .NET collections cost
+
+| Collection | Access or lookup | Insert | Remove | Note |
+|---|---|---|---|---|
+| **`List<T>`** | Index O(1); `Contains` O(n) | `Add` amortized O(1); `Insert(0, x)` O(n) | `RemoveAt(end)` O(1); from the front O(n) | Array that doubles when full |
+| **`Dictionary<K,V>` / `HashSet<T>`** | O(1) average | O(1) average | O(1) average | Unordered; O(n) worst case with a bad hash |
+| **`SortedSet<T>` / `SortedDictionary<K,V>`** | O(log n) | O(log n) | O(log n) | Balanced tree; keeps order, has `Min`, `Max` and ranges |
+| **`SortedList<K,V>`** | O(log n) | O(n) | O(n) | Sorted arrays; little memory, costly inserts |
+| **`LinkedList<T>`** | O(n) | O(1) with the node in hand | O(1) with the node in hand | Doubly linked list |
+| **`Stack<T>` / `Queue<T>`** | Top or front O(1) | Amortized O(1) | O(1) | Stack (last in, first out) and queue (first in, first out) |
+| **`PriorityQueue<E,P>`** | Minimum O(1) | O(log n) | `Dequeue` O(log n); `Remove(x)` O(n) | Min-heap (minimum always on top); no priority update |
+
+**Amortized** means an operation is sometimes expensive, but the average over many is cheap. `List<T>.Add` copies everything when the array fills up, but since capacity doubles, those copies add up to less than 2n over n inserts: O(1) per insert on average.
+
+## What fits in the time limit
+
+Practice platforms and interviews usually allow about 1 second per test. A rule of thumb: an ordinary machine runs something like **10⁸ simple operations per second**. With that, the input size hints at the expected complexity:
+
+| Size of n | Complexity that usually fits | Typical technique |
+|---|---|---|
+| up to ~10 | O(n!) | Permutations |
+| up to ~20 | O(2ⁿ) | Subsets, backtracking |
+| up to ~500 | O(n³) | Three loops, interval dynamic programming |
+| up to ~5,000 | O(n²) | Two loops, table dynamic programming |
+| up to ~10⁶ | O(n log n) | Sorting, heap, binary search |
+| beyond that | O(n) or O(log n) | Hashing, two pointers, math |
+
+## Worked problems
+
+**1. What is the complexity?**
+
+```csharp
+for (int i = 1; i < n; i *= 2)
+    for (int j = 0; j < n; j++)
+        total++;
+```
+
+<details>
+<summary>Worked answer</summary>
+
+The outer loop doubles `i` each time, so it runs about log₂ n times. The inner one runs `n` times for each. Total: **O(n log n)**. The trap is seeing two loops and answering O(n²) without checking how each one advances.
+
+</details>
+
+**2. Can you do better?** Given an array of up to 10⁵ numbers, report whether any value repeats. The current solution compares every pair.
+
+<details>
+<summary>Worked answer</summary>
+
+Comparing every pair is O(n²): 10¹⁰ / 2 comparisons, tens of seconds. With a `HashSet<int>`, each `Add` costs O(1) on average and returns `false` on the first repeat: **O(n) time and O(n) memory**, about 10⁵ operations. Without extra memory, sorting and comparing neighbors gives O(n log n) and O(1) additional space, if you may modify the array.
+
+</details>
+
+**3. Pick the collection.** An order system constantly inserts orders with a deadline and removes the one with the nearest deadline. Sometimes it also lists every order with a deadline between two dates.
+
+<details>
+<summary>Worked answer</summary>
+
+Inserting and removing the minimum alone would be a `PriorityQueue`: O(log n) each. But listing a range needs full ordering, and a priority queue only guarantees the minimum. A `SortedSet<(DateTime Deadline, int Id)>` does all three: insert in O(log n), `Min` and removal in O(log n), and `GetViewBetween` for the range, with sentinels as bounds: `GetViewBetween((start, int.MinValue), (end, int.MaxValue))`. The id breaks ties: without it, two orders with the same deadline would be equal to the `SortedSet`, which would drop the second. This kind of trade, a slightly more expensive structure that covers every operation, is what the question wants to hear.
+
+</details>
+
+<Pitfall title="Contains inside a loop">
+`list.Contains(x)` looks like a single operation, but it walks the whole list. Inside a `foreach` over the same list, the algorithm becomes O(n²) with no visible nested loop. When the lookup repeats, convert the list to a `HashSet` once, in O(n).
+</Pitfall>
+
+<Pitfall title="Forgetting memory cost">
+Deep recursion uses stack space, and every `ToList()` or `Substring` creates a copy. A recursion n levels deep uses O(n) stack even if it allocates nothing, and a `ToList()` inside a loop quietly copies the data on every pass. When you state complexity, give both time and space.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Lets you compare solutions before implementing them and predict behavior on large inputs.',
+    'Knowing each collection\'s cost leads straight to the most common optimization: replacing a linear scan with hashing.',
+    'The input size in the problem statement tells you which complexity the solution must reach.',
+  ]}
+  cons={[
+    'Ignores constants: an O(n) with a high constant can lose to an O(n log n) on small inputs.',
+    'Hashing\'s average case hides an O(n) worst case with malicious keys or a bad hash.',
+    'Does not capture CPU cache and allocation effects, which dominate real time in many cases.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'When comparing two solutions to the same problem in an interview or a code review.',
+    'To decide whether brute force is enough, given the maximum input size.',
+    'When choosing the right collection for the operations the code performs most.',
+  ]}
+  avoid={[
+    'As the only performance measure in production: there, measure with a profiler and benchmarks.',
+    'To choose between two solutions in the same complexity class, which only a measurement can separate.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does amortized O(1) mean for List<T>.Add?', a: 'Some inserts are expensive, when the array fills up and is copied, but since capacity doubles, the average cost per insert over many operations is constant.' },
+    { q: 'Why does a HashSet turn O(n²) into O(n) in duplicate problems?', a: 'Because each lookup and insert costs O(1) on average, instead of scanning the items already seen. The price is O(n) extra memory.' },
+    { q: 'SortedSet or PriorityQueue to always remove the minimum?', a: 'PriorityQueue if you only insert and remove the minimum. SortedSet when you also need the maximum, lookup by value, removal of any item or ranges, all in O(log n).' },
+    { q: 'What happens if the problem says n up to 10⁵ and your solution is O(n²)?', a: 'That is about 10¹⁰ operations, on the order of 100 seconds at 10⁸ per second. It will not fit; look for something O(n log n) or O(n).' },
+  ]}
+/>
+
+<Related slugs={['algorithms/arrays-hashing', 'algorithms/pattern-map', 'toolbox/latency-numbers', 'performance/scalability']} />
+
+## Further reading
+
+- Microsoft, [*Collections and data structures*](https://learn.microsoft.com/dotnet/standard/collections/): the .NET collections and when to use each one.
+- Microsoft, [*PriorityQueue&lt;TElement,TPriority&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.priorityqueue-2): the API reference.

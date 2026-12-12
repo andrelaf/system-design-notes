@@ -1,0 +1,154 @@
+---
+title: Mapa de padrões para entrevistas
+description: Como ir do enunciado ao padrão certo, um roteiro para conduzir a entrevista e a tabela de sinais, técnicas e coleções do .NET desta trilha.
+level: intermediate
+sidebar:
+  order: 9
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+A maioria das questões de entrevista é uma variação de **uns 20 padrões**. O trabalho é reconhecer o padrão pelos **sinais do enunciado**: "ordenado" sugere busca binária ou dois ponteiros, "trecho contíguo" sugere janela deslizante, "k maiores" sugere heap, "dependências" sugere ordenação topológica. Esta nota junta os sinais, as técnicas e as coleções do .NET de toda a trilha, e propõe um **roteiro** para a entrevista: entender, dar exemplos, propor a força bruta, otimizar, codificar e testar.
+</TLDR>
+
+## O problema
+
+Quem estuda resolvendo questões soltas aprende soluções, não padrões. Na entrevista, aparece um enunciado novo, sobre entregas em vez de temperaturas, e a sensação é de começar do zero.
+
+Mas o enunciado quase sempre carrega pistas: o tamanho da entrada, se os dados estão ordenados, se a pergunta é sobre trechos contíguos, pares, caminhos ou combinações. Treinar a leitura dessas pistas rende mais que decorar respostas.
+
+## Como funciona
+
+Uma árvore de decisão para as primeiras perguntas:
+
+```mermaid
+flowchart TB
+    accTitle: Árvore de decisão do enunciado até o padrão
+    accDescr: Elementos: Enunciado, Pede todas as combinações?, sim, Backtracking, não, Dados em grafo, grade ou árvore?, BFS, DFS, topológica ou Dijkstra, Entrada ordenada ou resposta monotônica?, Busca binária ou dois ponteiros, Mínimo, máximo ou contagem de formas?, Programação dinâmica ou guloso, Hashing, janela ou heap.
+    A(["Enunciado"]) --> B{"Pede todas as<br/>combinações?"}
+    B -->|"sim"| C["Backtracking"]
+    B -->|"não"| D{"Dados em grafo,<br/>grade ou árvore?"}
+    D -->|"sim"| E["BFS, DFS, topológica<br/>ou Dijkstra"]
+    D -->|"não"| F{"Entrada ordenada<br/>ou resposta monotônica?"}
+    F -->|"sim"| G["Busca binária ou<br/>dois ponteiros"]
+    F -->|"não"| H{"Mínimo, máximo ou<br/>contagem de formas?"}
+    H -->|"sim"| I["Programação dinâmica<br/>ou guloso"]
+    H -->|"não"| J["Hashing, janela<br/>ou heap"]
+```
+
+## Sinais, técnicas e coleções
+
+| Sinal no enunciado | Técnica | Coleção do .NET | Custo | Nota |
+|---|---|---|---|---|
+| "Já apareceu?", pares, repetidos | **Hashing** | `HashSet<T>`, `Dictionary<K,V>` | O(n) | [Arrays](../arrays-hashing/) |
+| Contar ocorrências | **Frequência** | `CountBy`, `Dictionary` | O(n) | [Arrays](../arrays-hashing/) |
+| Array ordenado, pares ou trincas | **Dois ponteiros** | índices | O(n) pares; O(n²) trincas | [Arrays](../arrays-hashing/) |
+| Maior ou menor trecho contíguo | **Janela deslizante** | `Dictionary` de contagem | O(n) | [Arrays](../arrays-hashing/) |
+| Soma de trechos, com negativos | **Soma de prefixos** | `Dictionary` de prefixos | O(n) | [Arrays](../arrays-hashing/) |
+| Pareamento, desfazer | **Pilha** | `Stack<T>` | O(n) | [Listas](../linked-lists-stacks-queues/) |
+| Próximo maior ou menor | **Pilha monotônica** | `Stack<T>` | O(n) | [Listas](../linked-lists-stacks-queues/) |
+| Ciclo ou meio de lista | **Ponteiro rápido e lento** | ponteiros | O(n) | [Listas](../linked-lists-stacks-queues/) |
+| Acesso recente com descarte | **LRU** | `LinkedList` e `Dictionary` | O(1) | [Listas](../linked-lists-stacks-queues/) |
+| Hierarquia, recursão por subárvore | **DFS em árvore** | recursão, `Stack<T>` | O(n) | [Árvores](../trees/) |
+| Ordem, intervalos, mínimo e máximo | **Árvore balanceada** | `SortedSet<T>` | O(log n) | [Árvores](../trees/) |
+| k maiores, menores, frequentes | **Heap de tamanho k** | `PriorityQueue<E,P>` | O(n log k) | [Heaps](../heaps/) |
+| Caminho mais curto sem pesos | **BFS** | `Queue<T>` | O(V + E) | [Grafos](../graphs/) |
+| Dependências, ordem de execução | **Ordenação topológica** | `Queue<T>`, grau de entrada | O(V + E) | [Grafos](../graphs/) |
+| Caminho mais barato, pesos não negativos | **Dijkstra** | `PriorityQueue<E,P>` | O((V + E) log V) | [Grafos](../graphs/) |
+| "Já estão conectados?" | **Union-find** | `int[]` de pais | quase O(1) | [Grafos](../graphs/) |
+| "Menor x que satisfaz" | **Busca binária na resposta** | índices | O(n log R) | [Busca binária](../binary-search-sorting/) |
+| Intervalos sobrepostos | **Ordenar e varrer** | `OrderBy` | O(n log n) | [Busca binária](../binary-search-sorting/) |
+| Mínimo, máximo, quantas formas | **Programação dinâmica** | array, `Dictionary` | estados × transições | [Programação dinâmica](../dynamic-programming/) |
+| Todas as combinações | **Backtracking** | `List<T>` com desfazer | proporcional às respostas | [Programação dinâmica](../dynamic-programming/) |
+
+R é o tamanho do intervalo de respostas, como a capacidade máxima menos a mínima.
+
+## Roteiro para a entrevista
+
+1. **Entender**: repita o problema com suas palavras e pergunte o que falta: tamanho da entrada, valores negativos, repetidos, entrada vazia.
+2. **Exemplos**: monte um exemplo pequeno e um caso de borda, e resolva-os à mão. Muitas vezes o padrão aparece aqui.
+3. **Força bruta**: diga a solução óbvia e a complexidade dela, mesmo que não vá implementá-la. Isso mostra que você tem uma resposta correta de partida.
+4. **Otimizar**: compare a complexidade com o tamanho da entrada (veja a [tabela de limites](../complexity/)) e procure o gargalo. Normalmente é uma busca repetida que uma estrutura resolve.
+5. **Codificar**: nomes claros, funções pequenas e as coleções prontas do .NET. Fale enquanto escreve.
+6. **Testar**: percorra o código com o exemplo e os casos de borda, linha a linha, antes de dizer que terminou.
+
+## Problemas resolvidos
+
+**1. Classifique o padrão.** "Dado o histórico de preços de uma ação, qual o maior lucro com uma compra e uma venda posterior?"
+
+<details>
+<summary>Resposta comentada</summary>
+
+Os sinais são um array, um par (compra e venda) e ordem no tempo. A força bruta testa todos os pares, O(n²). A otimização guarda o menor preço visto até agora, como um prefixo: para cada dia, o lucro é `preco - menorAteAqui`. Uma passada, O(n) de tempo e O(1) de memória. É um mínimo de prefixos: a ideia da soma de prefixos, guardando o mínimo em vez da soma.
+
+</details>
+
+**2. Classifique o padrão.** "Um site tem páginas ligadas por links. A partir da home, quantos cliques no mínimo até a página de checkout?"
+
+<details>
+<summary>Resposta comentada</summary>
+
+Páginas e links formam um grafo dirigido; "mínimo de cliques" sem pesos é **BFS** a partir da home, com `Queue` e um `HashSet` de visitadas. O(V + E). Se cada link tivesse um custo diferente, como tempo de carregamento, seria Dijkstra.
+
+</details>
+
+**3. Classifique o padrão.** "Dada uma lista de 10⁵ reuniões com início e fim, quantas salas são necessárias no mínimo?"
+
+<details>
+<summary>Resposta comentada</summary>
+
+Ordene as reuniões pelo início e mantenha um **min-heap** com o fim das reuniões em andamento. Para cada reunião, se o menor fim é anterior ou igual ao início desta reunião, reaproveite a sala (`DequeueEnqueue` troca o topo pelo novo fim em O(log n)); senão, abra outra (`Enqueue`). O tamanho máximo do heap é a resposta. O(n log n). Ordenação mais heap é uma combinação frequente em problemas de agenda.
+
+</details>
+
+<Pitfall title="Codificar antes de entender">
+Começar a escrever no primeiro minuto leva a resolver o problema errado ou a descobrir um caso de borda no fim, sem tempo para refazer. Dois minutos com exemplos e perguntas economizam dez de retrabalho, e o entrevistador avalia esse cuidado.
+</Pitfall>
+
+<Pitfall title="Decorar soluções em vez de padrões">
+Quem decorou a solução de uma questão trava quando ela vem com outro cenário ou uma restrição a mais. Depois de resolver uma questão, escreva numa frase qual sinal levou ao padrão. É isso que se transfere para a próxima.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Reduz centenas de questões a um conjunto pequeno de técnicas reconhecíveis.',
+    'O roteiro dá estrutura à conversa e mostra raciocínio mesmo quando a solução ótima não sai.',
+    'Ligar cada padrão a uma coleção do .NET encurta o caminho da ideia ao código.',
+  ]}
+  cons={[
+    'Algumas questões combinam padrões ou fogem deles, e a tabela só dá o ponto de partida.',
+    'Sinais podem enganar: "ordenado" nem sempre significa busca binária.',
+    'Treinar só por padrões não substitui praticar a escrita de código sob pressão de tempo.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Na preparação, para organizar o estudo por técnica em vez de por questão.',
+    'No início de cada questão, para gerar hipóteses de solução a partir do enunciado.',
+    'Na revisão de uma questão resolvida, para registrar o sinal que levou ao padrão.',
+  ]}
+  avoid={[
+    'Como substituto do entendimento: confirme que o padrão se aplica antes de codificar.',
+    'Em problemas de produção, em que medição e requisitos reais pesam mais que o padrão clássico.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que o tamanho máximo da entrada diz sobre a solução esperada?', a: 'Indica a complexidade que cabe no tempo: até ~20 aceita exponencial, até ~5.000 aceita O(n²), e perto de 10⁶ exige O(n log n) ou melhor.' },
+    { q: 'Por que começar pela força bruta numa entrevista?', a: 'Porque estabelece uma solução correta, mostra que você entendeu o problema e serve de base para explicar onde está o gargalo a otimizar.' },
+    { q: 'Janela deslizante ou soma de prefixos para trechos com soma k?', a: 'Janela se todos os valores são positivos, porque crescer o trecho sempre aumenta a soma. Com negativos, soma de prefixos com Dictionary.' },
+    { q: 'O que fazer se nenhum padrão parece servir?', a: 'Volte aos exemplos pequenos, resolva à mão e observe que informação você guardou na cabeça. A estrutura que guarda essa informação costuma ser a solução.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/complexity', 'algorithms/arrays-hashing', 'algorithms/graphs', 'algorithms/dynamic-programming']} />
+
+## Para aprofundar
+
+- Microsoft, [*Collections and data structures*](https://learn.microsoft.com/dotnet/standard/collections/): quando usar cada coleção do .NET.
+- Microsoft, [*Selecting a collection class*](https://learn.microsoft.com/dotnet/standard/collections/selecting-a-collection-class): um guia de escolha por operação.

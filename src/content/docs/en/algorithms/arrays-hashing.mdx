@@ -1,0 +1,199 @@
+---
+title: Arrays, strings and hashing
+description: The patterns behind most array and string questions, with hashing, two pointers, sliding window and prefix sums, in modern C#.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Four patterns solve most array and string questions. **Hashing** keeps what you have already seen in a `Dictionary` or `HashSet` to answer in O(1). **Two pointers** walk in from both ends of a sorted array. A **sliding window** keeps a contiguous stretch that grows on the right and shrinks on the left. **Prefix sums** answer range sums by subtracting two running totals. All four turn brute force's O(n²) into O(n).
+</TLDR>
+
+## The problem
+
+"Given an array of order amounts, find two that add up exactly to a gift card's value." Brute force tries every pair: O(n²). With 100,000 orders, that is 5 billion pairs.
+
+Almost every array question has this shape: a question about pairs, ranges or repeats that brute force answers with nested loops. The trick is spotting which information to keep while walking the array only once.
+
+## Hashing: remember what went by
+
+For each number, asking "has its complement appeared?" costs O(1) in a `Dictionary`:
+
+```csharp
+static int[] TwoSum(int[] nums, int target)
+{
+    Dictionary<int, int> seen = [];               // value -> index
+    for (int i = 0; i < nums.Length; i++)
+    {
+        if (seen.TryGetValue(target - nums[i], out int j)) return [j, i];
+        seen[nums[i]] = i;
+    }
+    return [];
+}
+```
+
+To count occurrences, .NET 9 LINQ has `CountBy`, which groups and counts in a single pass:
+
+```csharp
+// "banana" -> { b: 1, a: 3, n: 2 }
+Dictionary<char, int> freq = "banana".CountBy(c => c).ToDictionary();
+
+// Anagrams: same letters in the same amounts
+static bool IsAnagram(string a, string b) => a.Order().SequenceEqual(b.Order());
+```
+
+`IsAnagram` with sorting costs O(n log n). Comparing two frequency dictionaries would be O(n), but in interviews the short version usually suffices, as long as you state its complexity.
+
+## Two pointers: walk in from the ends
+
+If the array is **sorted**, two indexes at the ends solve the pair sum with no extra memory:
+
+```csharp
+static bool HasPairWithSum(int[] sorted, int target)
+{
+    int left = 0, right = sorted.Length - 1;
+    while (left < right)
+    {
+        int sum = sorted[left] + sorted[right];
+        if (sum == target) return true;
+        if (sum < target) left++; else right--;   // need more: move the left one
+    }
+    return false;
+}
+```
+
+Each step rules out one element for certain, so the total is O(n). The same reasoning covers reversing an array and checking palindromes; removing duplicates in place uses two pointers moving in the same direction.
+
+## Sliding window: the best contiguous stretch
+
+When the question is about the **longest or shortest contiguous stretch** that obeys a rule, keep a window `[start, end]`: always advance `end`, and advance `start` only when the rule breaks.
+
+```csharp
+static int LengthOfLongestSubstring(string s)
+{
+    Dictionary<char, int> last = [];   // character -> last position
+    int best = 0, start = 0;
+    for (int end = 0; end < s.Length; end++)
+    {
+        if (last.TryGetValue(s[end], out int prev) && prev >= start)
+            start = prev + 1;          // shrink the window past the repeat
+        last[s[end]] = end;
+        best = Math.Max(best, end - start + 1);
+    }
+    return best;
+}
+```
+
+Each index enters and leaves the window at most once: O(n), even with two pointers moving.
+
+## Prefix sums: range sums in O(1)
+
+Keeping `prefix[i]` = sum of the first `i` items, the sum of the items from index `start` up to `end - 1` is `prefix[end] - prefix[start]`. Combined with hashing, it counts ranges with an exact sum, even with negative numbers, where a sliding window does not work. At each position, the question is: how many earlier prefixes equal `sum - k`? Each one marks the start of a range that reaches sum k here. The `[0] = 1` stands for the empty prefix, so ranges starting at index 0 are counted:
+
+```csharp
+static int SubarraySum(int[] nums, int k)
+{
+    Dictionary<int, int> prefixCount = new() { [0] = 1 };
+    int sum = 0, count = 0;
+    foreach (int x in nums)
+    {
+        sum += x;
+        count += prefixCount.GetValueOrDefault(sum - k);   // prefixes that close a sum of k
+        prefixCount[sum] = prefixCount.GetValueOrDefault(sum) + 1;
+    }
+    return count;
+}
+```
+
+## Which pattern to use
+
+| Signal in the problem | Pattern | Structure | Complexity |
+|---|---|---|---|
+| "Is there a pair, a repeat, seen before?" | **Hashing** | `HashSet`, `Dictionary` | O(n) time, O(n) memory |
+| **Sorted** array and pairs or triplets | **Two pointers** | Two indexes | O(n) for pairs, O(n²) for triplets; O(1) memory |
+| "Longest or shortest **contiguous** stretch that..." | **Sliding window** | Two indexes and a counter | O(n) |
+| "Range sum", with negatives | **Prefix sums** | Array or `Dictionary` of prefixes | O(n) |
+
+## Worked problems
+
+**1. Group anagrams.** Given a list of words, group the ones that are anagrams of each other.
+
+<details>
+<summary>Worked answer</summary>
+
+Each group's key is the word with its letters sorted: "listen" and "silent" both become "eilnst". With LINQ, `words.GroupBy(w => new string([.. w.Order()]))` solves it in O(n · k log k), where k is the word length. If words are long and the alphabet small, a key made of the 26 letter counts avoids sorting and stays O(n · k).
+
+</details>
+
+**2. Range with sum k and negatives.** Why does the sliding window fail on `[1, -1, 0]` with k = 0?
+
+<details>
+<summary>Worked answer</summary>
+
+The window assumes growing the range raises the sum and shrinking lowers it. With negatives, that no longer holds, and the window cannot tell when to shrink. Prefix sums do not depend on it: there are 3 ranges with sum 0 (`[1, -1]`, `[0]` and `[1, -1, 0]`), and `SubarraySum` above finds all three in O(n).
+
+</details>
+
+**3. Longest stretch with at most two product types.** An array of product categories bought in sequence; what is the longest contiguous stretch with at most 2 distinct categories?
+
+<details>
+<summary>Worked answer</summary>
+
+Sliding window with a `Dictionary<int, int>` counting each category inside the window. Advance `end` and increment its category; while the dictionary has more than 2 keys, decrement the category at `start`, removing the key when it hits 0, and advance `start`. The answer is the largest `end - start + 1`. O(n) time and O(1) extra memory, because the dictionary never exceeds 3 keys.
+
+</details>
+
+<Pitfall title="Sliding window with negative numbers">
+The window only works when growing the range always moves the metric in the same direction. With negative values in the sum, it shrinks at the wrong moment and misses answers. In those cases, use prefix sums with hashing.
+</Pitfall>
+
+<Pitfall title="Concatenating strings in a loop">
+C# strings are immutable: `result += c` in a loop creates a new string on every iteration and becomes O(n²). Use `StringBuilder`, or `string.Join` and `string.Concat` over a sequence.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Hashing, two pointers, windows and prefixes bring most questions from O(n²) to O(n).',
+    'The .NET collections and LINQ keep the solutions short and readable.',
+    'The same patterns show up in real problems, such as deduplication and time-window metrics.',
+  ]}
+  cons={[
+    'Hashing trades time for O(n) memory, which may not fit very large inputs.',
+    'Two pointers needs sorted input; sorting first costs O(n log n).',
+    'LINQ allocates enumerators and intermediate collections, which matters on hot paths.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Questions about pairs, repeats or complements: hashing.',
+    'Sorted arrays and searching for pairs or triplets: two pointers.',
+    'Best contiguous stretch, when growing it only ever worsens or only ever improves the rule: sliding window.',
+    'Range sums, especially with negatives: prefix sums.',
+  ]}
+  avoid={[
+    'Non-contiguous stretches (subsequences), which call for dynamic programming.',
+    'A sliding window when the metric does not grow monotonically with the range.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the prefix sum technique?', a: 'Keeping the running total up to each position, so the sum of any range is the difference between two totals, in O(1).' },
+    { q: 'Why is the sliding window O(n) even with two pointers moving?', a: 'Because each index enters the window once, when end advances, and leaves at most once, when start advances. The total number of steps is at most 2n.' },
+    { q: 'Two pointers or hashing to find a pair with a target sum?', a: 'Two pointers if the array is already sorted: O(n) with no extra memory. Hashing if it is not: O(n) with O(n) memory, instead of sorting for O(n log n).' },
+    { q: 'What happens if you use list.Contains to check for repeats inside a loop over 10⁵ items?', a: 'Each Contains walks the list, and the total becomes O(n²), about 10¹⁰ operations. A HashSet does the same check in O(1) and the total drops to O(n).' },
+  ]}
+/>
+
+<Related slugs={['algorithms/complexity', 'algorithms/linked-lists-stacks-queues', 'algorithms/pattern-map', 'data/probabilistic-structures']} />
+
+## Further reading
+
+- Microsoft, [*Enumerable.CountBy*](https://learn.microsoft.com/dotnet/api/system.linq.enumerable.countby): counting by key in .NET 9 LINQ.
+- Microsoft, [*Dictionary&lt;TKey,TValue&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.dictionary-2): the API reference, with performance notes.

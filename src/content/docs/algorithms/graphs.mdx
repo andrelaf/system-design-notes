@@ -1,0 +1,262 @@
+---
+title: Grafos
+description: Representação com listas de adjacência, BFS e DFS, ordenação topológica, Dijkstra com PriorityQueue e union-find, com C# moderno.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **grafo** é um conjunto de nós ligados por arestas, com ou sem direção e peso. Quase sempre ele vira uma **lista de adjacência**: para cada nó, a lista de vizinhos. Quatro algoritmos cobrem a maioria das questões: **busca em largura** (BFS) para o caminho mais curto sem pesos, **busca em profundidade** (DFS) para explorar regiões, **ordenação topológica** para dependências e **Dijkstra** para o caminho mais barato com pesos não negativos. **Union-find** responde "estes dois já estão conectados?" quase em O(1).
+</TLDR>
+
+## O problema
+
+Uma transportadora tem centros de distribuição ligados por rotas com tempo de viagem. Perguntas do dia a dia: qual o menor tempo de São Paulo a cada centro? Quais centros ainda se alcançam entre si? Em que ordem montar os pedidos, se alguns dependem de peças de outros?
+
+Todas são perguntas sobre grafos. Reconhecer que o problema é um grafo, mesmo quando ele vem disfarçado de grade, de lista de dependências ou de palavras, é metade da solução.
+
+## Representação
+
+```mermaid
+flowchart LR
+    accTitle: Grafo de rotas entre centros com tempos de viagem
+    accDescr: Elementos: SP, 2 h, Campinas, 6 h, Rio, 5 h, BH, 7 h.
+    A["SP"] -->|"2 h"| B["Campinas"]
+    A -->|"6 h"| C["Rio"]
+    B -->|"5 h"| D["BH"]
+    C -->|"7 h"| D
+```
+
+Em C#, uma lista de adjacência é um array ou dicionário de listas:
+
+```csharp
+// 0 = SP, 1 = Campinas, 2 = Rio, 3 = BH
+// rotas: [origem, destino, horas]
+int[][] routes = [[0, 1, 2], [0, 2, 6], [1, 3, 5], [2, 3, 7]];
+var adj = Enumerable.Range(0, 4).Select(_ => new List<(int To, int Hours)>()).ToArray();
+foreach (var r in routes) adj[r[0]].Add((r[1], r[2]));
+```
+
+Grades também são grafos: cada célula é um nó, e os vizinhos são as células acima, abaixo e dos lados.
+
+## Os algoritmos
+
+| Algoritmo | Estrutura | Responde | Custo |
+|---|---|---|---|
+| **BFS** | `Queue` | Caminho mais curto em número de arestas | O(V + E) |
+| **DFS** | Recursão ou `Stack` | Componentes, ciclos, todos os caminhos | O(V + E) |
+| **Ordenação topológica** (Kahn) | `Queue` e grau de entrada | Ordem que respeita dependências, ou detecta ciclo | O(V + E) |
+| **Dijkstra** | `PriorityQueue` | Caminho mais barato com pesos não negativos | O((V + E) log V) |
+| **Union-find** | Array de pais | Conectividade com arestas chegando aos poucos | quase O(1) por operação |
+
+V é o número de nós e E o de arestas. O grau de entrada de um nó é quantas arestas apontam para ele.
+
+## BFS numa grade
+
+Contar ilhas numa grade de terra (`'1'`) e água (`'0'`): cada célula de terra ainda não visitada inicia uma BFS que marca a ilha inteira.
+
+```csharp
+static int NumIslands(char[][] grid)
+{
+    int rows = grid.Length, cols = grid[0].Length, islands = 0;
+    (int Dr, int Dc)[] moves = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    for (int r = 0; r < rows; r++)
+    for (int c = 0; c < cols; c++)
+    {
+        if (grid[r][c] != '1') continue;
+        islands++;
+        grid[r][c] = '0';                       // marca ao enfileirar, não ao visitar
+        Queue<(int R, int C)> queue = new([(r, c)]);
+        while (queue.TryDequeue(out var cell))
+        {
+            foreach (var (dr, dc) in moves)
+            {
+                int nr = cell.R + dr, nc = cell.C + dc;
+                if (nr < 0 || nc < 0 || nr >= rows || nc >= cols || grid[nr][nc] != '1') continue;
+                grid[nr][nc] = '0';
+                queue.Enqueue((nr, nc));
+            }
+        }
+    }
+    return islands;
+}
+```
+
+## Dijkstra com a PriorityQueue
+
+A `PriorityQueue` do .NET não tem operação para diminuir a prioridade de um item. A saída padrão é a **entrada preguiçosa**: enfileire de novo com a distância nova e ignore as entradas velhas ao retirá-las.
+
+```csharp
+// Tempo até o sinal chegar a todos os nós, ou -1 se algum for inalcançável; nós numerados de 1 a n
+static int NetworkDelay(int[][] times, int n, int source)
+{
+    var adj = Enumerable.Range(0, n + 1).Select(_ => new List<(int To, int Cost)>()).ToArray();
+    foreach (var t in times) adj[t[0]].Add((t[1], t[2]));
+
+    var dist = new int[n + 1];
+    Array.Fill(dist, int.MaxValue);
+    dist[source] = 0;
+    PriorityQueue<int, int> heap = new([(source, 0)]);
+
+    while (heap.TryDequeue(out int node, out int d))
+    {
+        if (d > dist[node]) continue;   // entrada velha: já achamos caminho melhor
+        foreach (var (to, cost) in adj[node])
+        {
+            if (d + cost < dist[to])
+            {
+                dist[to] = d + cost;
+                heap.Enqueue(to, dist[to]);
+            }
+        }
+    }
+    int worst = dist.Skip(1).Max();
+    return worst == int.MaxValue ? -1 : worst;
+}
+```
+
+## Union-find
+
+Quando as arestas chegam uma a uma e a pergunta é "estes dois já estão no mesmo grupo?", o union-find guarda um representante por grupo: cada nó aponta para um pai, e a raiz é o representante. Com **compressão de caminho** (o `Find` faz cada nó visitado apontar direto para a raiz) e **união por altura** (a árvore mais baixa é pendurada sob a mais alta), cada operação custa quase O(1). O .NET não tem um pronto, mas ele cabe em poucas linhas:
+
+```csharp
+public sealed class UnionFind(int n)
+{
+    private readonly int[] _parent = [.. Enumerable.Range(0, n)];
+    private readonly int[] _rank = new int[n];
+
+    public int Find(int x) => _parent[x] == x ? x : _parent[x] = Find(_parent[x]);
+
+    public bool Union(int a, int b)
+    {
+        int ra = Find(a), rb = Find(b);
+        if (ra == rb) return false;          // já estavam no mesmo grupo
+        if (_rank[ra] < _rank[rb]) (ra, rb) = (rb, ra);
+        _parent[rb] = ra;                     // a árvore menor entra na maior
+        if (_rank[ra] == _rank[rb]) _rank[ra]++;
+        return true;
+    }
+}
+```
+
+## Problemas resolvidos
+
+**1. Ordem de montagem.** Há n tarefas e pares `[tarefa, pré-requisito]`. Devolva uma ordem válida, ou diga que é impossível.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Ordenação topológica pelo algoritmo de Kahn: comece pelas tarefas sem pré-requisito (grau de entrada 0) e, a cada tarefa concluída, diminua o grau de quem depende dela.
+
+```csharp
+static List<int>? TopologicalOrder(int n, int[][] prerequisites)
+{
+    var next = new List<int>[n];
+    var indegree = new int[n];
+    for (int i = 0; i < n; i++) next[i] = [];
+    foreach (var p in prerequisites)   // p = [tarefa, pré-requisito]
+    {
+        next[p[1]].Add(p[0]);
+        indegree[p[0]]++;
+    }
+
+    Queue<int> ready = new(Enumerable.Range(0, n).Where(i => indegree[i] == 0));
+    List<int> order = [];
+    while (ready.TryDequeue(out int task))
+    {
+        order.Add(task);
+        foreach (int after in next[task])
+            if (--indegree[after] == 0) ready.Enqueue(after);
+    }
+    return order.Count == n ? order : null;   // null: há um ciclo
+}
+```
+
+Se alguma tarefa nunca chega a grau 0, há um ciclo de dependências. O(V + E).
+
+</details>
+
+**2. A rota que fecha um ciclo.** Rotas entre centros chegam uma a uma e, no fim, formam uma árvore mais uma rota extra. Qual rota sobra?
+
+<details>
+<summary>Resposta comentada</summary>
+
+A primeira rota cujos dois centros já estão no mesmo grupo fecha um ciclo:
+
+```csharp
+static int[] RedundantConnection(int[][] edges)
+{
+    UnionFind groups = new(edges.Length + 1);
+    foreach (var e in edges)
+        if (!groups.Union(e[0], e[1])) return e;
+    return [];
+}
+```
+
+Quase O(E). Uma DFS para cada aresta nova também resolve, mas custaria O(E²).
+
+</details>
+
+**3. Menor número de trocas de palavra.** Transformar "casa" em "mesa" trocando uma letra por vez, sempre passando por palavras de um dicionário. Quantos passos no mínimo?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Cada palavra é um nó, e duas palavras são vizinhas se diferem em uma letra. "Menor número de passos" sem pesos é **BFS**. Para achar vizinhos sem comparar todos os pares, gere as variações trocando cada posição por cada letra e consulte um `HashSet` com o dicionário. Remova a palavra do conjunto ao enfileirá-la, para não visitar de novo. O(N · L² · 26), com N palavras de tamanho L: L · 26 variações por palavra, cada uma custando O(L) para montar e calcular o hash.
+
+</details>
+
+<Pitfall title="Marcar como visitado tarde demais">
+Marcar um nó só quando ele sai da fila deixa o mesmo nó entrar várias vezes, vindo de vizinhos diferentes. A fila se enche de duplicatas e as mesmas células são processadas várias vezes. Marque no momento de enfileirar.
+</Pitfall>
+
+<Pitfall title="Dijkstra com pesos negativos">
+Dijkstra assume que um nó retirado do heap já tem sua menor distância final. Com uma aresta negativa, um caminho mais longo pode ficar mais barato depois, e a resposta sai errada. Para pesos negativos, use Bellman-Ford, que relaxa todas as arestas V − 1 vezes, em O(V · E).
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Listas de adjacência representam a maioria dos problemas com memória O(V + E).',
+    'BFS, DFS e ordenação topológica resolvem muitas questões em tempo linear.',
+    'Queue e PriorityQueue do .NET deixam BFS e Dijkstra curtos.',
+  ]}
+  cons={[
+    'Reconhecer o grafo escondido no enunciado costuma ser a parte difícil.',
+    'A PriorityQueue não atualiza prioridades, o que exige a técnica de entradas preguiçosas.',
+    'Union-find não tem implementação pronta no .NET.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Caminho mais curto em passos: BFS. Com pesos não negativos: Dijkstra.',
+    'Dependências e ordem de execução: ordenação topológica.',
+    'Regiões, componentes e ilhas: BFS ou DFS.',
+    'Conectividade com arestas chegando aos poucos: union-find.',
+  ]}
+  avoid={[
+    'Dijkstra com pesos negativos, que pede Bellman-Ford.',
+    'DFS recursiva em grafos com caminhos muito longos, que pode estourar a pilha.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma lista de adjacência?', a: 'Uma representação de grafo em que cada nó guarda a lista dos seus vizinhos, usando memória proporcional a nós mais arestas.' },
+    { q: 'Por que BFS acha o caminho mais curto num grafo sem pesos?', a: 'Porque visita todos os nós a distância 1 antes dos a distância 2, e assim por diante. O primeiro caminho que alcança um nó é o de menos arestas.' },
+    { q: 'BFS ou Dijkstra para o menor tempo entre centros de distribuição?', a: 'Dijkstra, porque as rotas têm tempos diferentes. BFS só serve quando todas as arestas valem o mesmo.' },
+    { q: 'O que acontece na ordenação topológica se houver um ciclo?', a: 'Os nós do ciclo nunca chegam a grau de entrada zero, então a ordem final tem menos nós que o grafo. Isso detecta a dependência circular.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/trees', 'algorithms/heaps', 'case-studies/ride-hailing', 'case-studies/web-crawler-search']} />
+
+## Para aprofundar
+
+- Microsoft, [*PriorityQueue&lt;TElement,TPriority&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.priorityqueue-2): a base do Dijkstra em .NET.
+- Edsger W. Dijkstra, [*A note on two problems in connexion with graphs*](https://www.cs.yale.edu/homes/lans/readings/routing/dijkstra-routing-1959.pdf) (1959): o artigo original.

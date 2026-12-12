@@ -1,0 +1,218 @@
+---
+title: Trees and search trees
+description: Depth-first and breadth-first traversals, recursion over subtrees, validating a search tree, lowest common ancestor and SortedSet as a ready-made balanced tree in .NET.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **binary tree** has nodes with up to two children. Nearly every tree question is solved with one of two ideas: **recursion** (a node's answer combines its subtrees' answers) or **breadth-first search** with a `Queue`, level by level. In a **binary search tree** (BST), everything on the left is smaller and everything on the right is larger, which gives lookup in O(height). In day-to-day .NET you do not implement a BST: `SortedSet<T>` and `SortedDictionary<K,V>` are already balanced trees, with guaranteed O(log n).
+</TLDR>
+
+## The problem
+
+A catalog organizes categories as a tree: Electronics has Phones and Laptops, Phones has Android and iPhone. Common questions: how deep does the menu go? Which categories appear at each level? What is the most specific category that contains two given products?
+
+Each question is answered by walking the tree, and how you walk it decides whether the code takes 5 lines or 50.
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: Binary search tree with root 8
+    accDescr: Elements: 8, 3, 10, 1, 6, 14.
+    N8["8"] --> N3["3"]
+    N8 --> N10["10"]
+    N3 --> N1["1"]
+    N3 --> N6["6"]
+    N10 --> N14["14"]
+```
+
+```csharp
+public sealed class TreeNode(int val, TreeNode? left = null, TreeNode? right = null)
+{
+    public int Val = val;
+    public TreeNode? Left = left;
+    public TreeNode? Right = right;
+}
+```
+
+The tree above is a BST; 14 is the right child of 10. Depth-first traversals differ only in when the node itself is visited:
+
+| Traversal | Order | Result on the tree above | Typical use |
+|---|---|---|---|
+| **Pre-order** | node, left, right | 8, 3, 1, 6, 10, 14 | Copying or serializing the tree |
+| **In-order** | left, node, right | 1, 3, 6, 8, 10, 14 | On a BST, comes out sorted |
+| **Post-order** | left, right, node | 1, 6, 3, 14, 10, 8 | Computing something that depends on the children, like height |
+| **Breadth-first** | level by level | 8 / 3, 10 / 1, 6, 14 | Shortest path, per-level view |
+
+## Recursion: the answer comes from the subtrees
+
+A tree's depth is 1 plus the larger depth of its children. In code, it is the literal definition:
+
+```csharp
+static int MaxDepth(TreeNode? root) =>
+    root is null ? 0 : 1 + Math.Max(MaxDepth(root.Left), MaxDepth(root.Right));
+```
+
+For very deep trees, such as a degenerate list with 100,000 nodes, recursion can overflow the call stack. Any depth-first traversal can swap recursion for an explicit `Stack<T>`. The in-order traversal, for example:
+
+```csharp
+static IEnumerable<int> InOrder(TreeNode? root)
+{
+    Stack<TreeNode> stack = new();
+    var node = root;
+    while (node is not null || stack.Count > 0)
+    {
+        while (node is not null) { stack.Push(node); node = node.Left; }  // go down the left
+        node = stack.Pop();
+        yield return node.Val;
+        node = node.Right;
+    }
+}
+```
+
+## Breadth-first: level by level
+
+The `Queue` processes nodes in the order they were discovered. Reading `Count` at the start of each round separates the levels:
+
+```csharp
+static List<List<int>> LevelOrder(TreeNode? root)
+{
+    List<List<int>> levels = [];
+    if (root is null) return levels;
+    Queue<TreeNode> queue = new([root]);
+    while (queue.Count > 0)
+    {
+        List<int> level = [];
+        for (int n = queue.Count; n > 0; n--)   // only this level's nodes
+        {
+            var node = queue.Dequeue();
+            level.Add(node.Val);
+            if (node.Left is not null) queue.Enqueue(node.Left);
+            if (node.Right is not null) queue.Enqueue(node.Right);
+        }
+        levels.Add(level);
+    }
+    return levels;
+}
+```
+
+## Search trees in practice
+
+In a BST, lookup goes down one side at each step: O(height). If the tree is balanced, the height is O(log n); if items arrive already sorted into a plain BST, it turns into a list and everything becomes O(n). That is why real implementations use self-balancing trees, such as red-black trees, which recolor and rotate a few nodes on each insert to keep the height at O(log n).
+
+In .NET, use the built-in ones:
+
+```csharp
+SortedSet<int> prices = [30, 10, 50, 20];
+int cheapest = prices.Min;                          // 10
+var midRange = prices.GetViewBetween(15, 40);       // { 20, 30 }
+
+SortedDictionary<DateOnly, decimal> salesByDay = [];   // keys always in order
+```
+
+## Worked problems
+
+**1. Validate a search tree.** Given a binary tree, report whether it is a valid BST.
+
+<details>
+<summary>Worked answer</summary>
+
+Comparing each node only with its direct children fails: take a root 5 with children 4 and 6, where 6 has children 3 and 7. 3 is smaller than 6, so it passes the local check, but it sits to the right of 5. Each node must fit an **interval** inherited from its ancestors:
+
+```csharp
+static bool IsValidBst(TreeNode? node, long min = long.MinValue, long max = long.MaxValue) =>
+    node is null
+    || (node.Val > min && node.Val < max
+        && IsValidBst(node.Left, min, node.Val)
+        && IsValidBst(node.Right, node.Val, max));
+```
+
+The bounds are `long` so a node holding `int.MaxValue` does not collide with the sentinel. O(n) time and O(height) stack. Another option: the in-order traversal must come out strictly increasing.
+
+</details>
+
+**2. Lowest common ancestor.** Given two nodes of any binary tree, find their deepest common ancestor.
+
+<details>
+<summary>Worked answer</summary>
+
+Assuming both nodes are in the tree, a recursion that returns "what I found in this subtree":
+
+```csharp
+static TreeNode? Lca(TreeNode? root, TreeNode p, TreeNode q)
+{
+    if (root is null || root == p || root == q) return root;
+    var left = Lca(root.Left, p, q);
+    var right = Lca(root.Right, p, q);
+    return left is not null && right is not null ? root : left ?? right;
+}
+```
+
+If each side found one of the nodes, the current one is the ancestor. If only one side found something, the answer is there. O(n) time. On a BST it can be O(height): go down toward the side where both nodes are, and stop when they split.
+
+</details>
+
+**3. Right side view.** List the last node of each level, as someone looking at the tree from the right would see it.
+
+<details>
+<summary>Worked answer</summary>
+
+It is `LevelOrder` keeping only the last node of each round: `levels.Select(l => l[^1])`. Without building every level, record the node when `n == 1` in the inner loop. O(n) time and O(max width) memory in the queue.
+
+</details>
+
+<Pitfall title="Validating a BST by looking only at children">
+Checking `left < node < right` at each node lets invalid trees through, because a grandchild can break a grandparent's rule. Carry the allowed interval from the top down, or check that the in-order traversal is increasing.
+</Pitfall>
+
+<Pitfall title="Recursion on a degenerate tree">
+A tree built from keys that were already sorted becomes a line with n levels, and recursion overflows the stack at a few tens of thousands of nodes. On input you do not control, prefer the iterative version with `Stack<T>` or `Queue<T>`.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Recursion over subtrees keeps most solutions short and easy to reason about.',
+    'Balanced trees guarantee O(log n) with total order, which hashing does not offer.',
+    'SortedSet and SortedDictionary provide that guarantee out of the box, with ranges, minimum and maximum.',
+  ]}
+  cons={[
+    'Unbalanced BSTs degrade to O(n) on sorted input.',
+    'Deep recursion can overflow the call stack.',
+    'Trees use more memory and have worse cache behavior than sorted arrays for data that rarely changes.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Hierarchical data, such as categories, menus and org charts.',
+    'Sets that need order, minimum, maximum and ranges with frequent inserts: SortedSet.',
+    'Path or level problems on trees: breadth-first search with a Queue.',
+  ]}
+  avoid={[
+    'Exact-key lookup only, where a Dictionary gives O(1).',
+    'Data that hardly changes, where a sorted array with binary search is simpler and faster.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does a binary search tree guarantee?', a: 'Every value in the left subtree is smaller than the node and every value in the right is larger. So a lookup goes down only one side at each step.' },
+    { q: 'Why does an in-order traversal of a BST come out sorted?', a: 'Because it visits the whole left subtree (the smaller values), then the node, then the right (the larger ones), recursively at every level.' },
+    { q: 'Depth-first or breadth-first on a tree?', a: 'Breadth-first for per-level answers or the shortest path to a node. Depth-first, recursive, when a node\'s answer depends on its subtrees, such as height or validation.' },
+    { q: 'What happens when you insert 1, 2, 3, ..., n into an unbalanced BST?', a: 'Each item goes to the right of the previous one and the tree becomes a list of height n. Lookup and insert cost O(n), and recursion may overflow the stack.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/graphs', 'algorithms/heaps', 'algorithms/binary-search-sorting', 'databases/btree-lsm']} />
+
+## Further reading
+
+- Microsoft, [*SortedSet&lt;T&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.sortedset-1): a sorted set with `GetViewBetween`, `Min` and `Max`.
+- Microsoft, [*SortedDictionary&lt;TKey,TValue&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.sorteddictionary-2).

@@ -4,6 +4,7 @@
  */
 export const TRACKS: { dir: string; pt: [string, string]; en: [string, string] }[] = [
 	{ dir: 'foundations', pt: ['Fundamentos', 'Rede, armazenamento e concorrência: o chão de tudo.'], en: ['Foundations', 'Networking, storage and concurrency: the ground floor.'] },
+	{ dir: 'algorithms', pt: ['Algoritmos e estruturas de dados', 'Padrões de entrevista em C# moderno, com as coleções do .NET.'], en: ['Algorithms & data structures', 'Interview patterns in modern C#, using the .NET collections.'] },
 	{ dir: 'data', pt: ['Dados', 'Consistência, replicação, particionamento, cache e IDs.'], en: ['Data', 'Consistency, replication, partitioning, caching and IDs.'] },
 	{ dir: 'communication', pt: ['Comunicação', 'APIs síncronas, filas, padrões de mensageria e streaming.'], en: ['Communication', 'Synchronous APIs, queues, messaging patterns and streaming.'] },
 	{ dir: 'protocols', pt: ['Protocolos', 'HTTP/2 e gRPC, QUIC e HTTP/3, MQTT e AMQP por dentro.'], en: ['Protocols', 'HTTP/2 and gRPC, QUIC and HTTP/3, MQTT and AMQP under the hood.'] },

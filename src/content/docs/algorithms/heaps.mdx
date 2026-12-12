@@ -1,0 +1,220 @@
+---
+title: Heaps e top-k
+description: Como a PriorityQueue do .NET resolve top-k, k-ésimo maior, junção de listas ordenadas e mediana em fluxo, e o que ela não faz.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **heap** é uma árvore guardada num array em que cada pai é menor ou igual aos filhos, então o menor fica sempre no topo. Inserir e retirar o menor custam **O(log n)**; ler o menor, O(1). No .NET, o heap pronto é a `PriorityQueue<TElement, TPriority>`, um **min-heap**; para max-heap, passe um comparador invertido. Os padrões: manter um heap de tamanho **k** para o **top-k**, juntar **k listas ordenadas** e usar **dois heaps** para a mediana de um fluxo.
+</TLDR>
+
+## O problema
+
+Uma loja quer mostrar os 10 produtos mais vendidos do dia entre 2 milhões de vendas. Contar as vendas por produto exige um `Dictionary` de qualquer jeito. Depois disso, ordenar os m produtos por contagem custa O(m log m) só para ficar com 10.
+
+Um heap de tamanho 10 faz melhor: cada produto entra, e se passar de 10, sai o menos vendido. O custo cai para O(m log 10), praticamente linear, com só 10 posições extras.
+
+## Como funciona
+
+O heap é uma árvore binária completa guardada num array: os filhos do índice `i` ficam em `2i + 1` e `2i + 2`. Ao inserir, o item sobe enquanto for menor que o pai; ao retirar o topo, o último item ocupa o lugar da raiz e desce trocando com o menor filho. Cada movimento percorre a altura da árvore, O(log n). A `PriorityQueue` do .NET usa a mesma ideia com 4 filhos por nó (um heap quaternário), o que deixa a árvore mais baixa e aproveita melhor o cache; os custos continuam O(log n).
+
+```mermaid
+flowchart TB
+    accTitle: Min-heap com o menor valor, 2, na raiz
+    accDescr: Elementos: 2, 5, 3, 9, 6, 4.
+    A["2"] --> B["5"]
+    A --> C["3"]
+    B --> D["9"]
+    B --> E["6"]
+    C --> F["4"]
+```
+
+Na `PriorityQueue`, elemento e prioridade são separados, o que permite guardar qualquer objeto ordenado por um número:
+
+```csharp
+PriorityQueue<string, int> orders = new();
+orders.Enqueue("pedido-17", 3);
+orders.Enqueue("pedido-42", 1);
+string next = orders.Dequeue();   // "pedido-42", prioridade 1
+
+// Max-heap: comparador invertido
+PriorityQueue<string, int> maxHeap = new(Comparer<int>.Create((a, b) => b.CompareTo(a)));
+```
+
+| Operação | Método | Custo |
+|---|---|---|
+| Inserir | `Enqueue` | O(log n) |
+| Ler o menor | `Peek`, `TryPeek` | O(1) |
+| Retirar o menor | `Dequeue`, `TryDequeue` | O(log n) |
+| Inserir e retirar o menor de uma vez | `EnqueueDequeue` | O(log n), mais barato que os dois separados |
+| Remover um item qualquer | `Remove` (.NET 9) | O(n): percorre a fila |
+| Montar a partir de n itens | construtor que recebe a coleção | O(n), montando o heap de uma vez |
+
+## Top-k com heap de tamanho k
+
+Para os **k maiores**, use um **min-heap** de tamanho k: o topo é o menor dos k melhores, o primeiro a sair quando chega alguém melhor.
+
+```csharp
+static int[] TopKFrequent(int[] nums, int k)
+{
+    PriorityQueue<int, int> heap = new();   // min-heap por frequência, tamanho k
+    foreach (var (num, freq) in nums.CountBy(x => x))
+    {
+        if (heap.Count < k) heap.Enqueue(num, freq);
+        else heap.EnqueueDequeue(num, freq);   // entra e sai o menos frequente
+    }
+    return [.. heap.UnorderedItems.Select(e => e.Element)];
+}
+```
+
+O `CountBy` conta as frequências em O(n), e o heap mantém só k itens: O(n log k) no total.
+
+## Juntar k listas ordenadas
+
+Com k listas ordenadas, o próximo menor é sempre a cabeça de alguma delas. Um heap com uma cabeça por lista entrega o próximo em O(log k):
+
+```csharp
+static List<int> MergeSorted(int[][] lists)
+{
+    PriorityQueue<(int List, int Index), int> heap = new();
+    for (int i = 0; i < lists.Length; i++)
+        if (lists[i].Length > 0) heap.Enqueue((i, 0), lists[i][0]);
+
+    List<int> merged = [];
+    while (heap.TryDequeue(out var pos, out int value))
+    {
+        merged.Add(value);
+        int next = pos.Index + 1;
+        if (next < lists[pos.List].Length)
+            heap.Enqueue((pos.List, next), lists[pos.List][next]);
+    }
+    return merged;
+}
+```
+
+Com N itens no total, o custo é O(N log k). É o mesmo princípio da compactação de [árvores LSM](../../databases/btree-lsm/), que junta arquivos ordenados.
+
+## Problemas resolvidos
+
+**1. O k-ésimo maior.** Ache o k-ésimo maior valor de um array sem ordená-lo por inteiro.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Min-heap de tamanho k: depois de passar por todos, o topo é o menor dos k maiores, ou seja, o k-ésimo maior.
+
+```csharp
+static int KthLargest(int[] nums, int k)
+{
+    PriorityQueue<int, int> heap = new();
+    foreach (int x in nums)
+    {
+        if (heap.Count < k) heap.Enqueue(x, x);
+        else heap.EnqueueDequeue(x, x);
+    }
+    return heap.Peek();
+}
+```
+
+O(n log k) de tempo e O(k) de memória. `nums.Order().ElementAt(nums.Length - k)` também funciona, e o LINQ até usa um algoritmo de seleção por dentro, mas copia a entrada inteira: O(n) de memória, e não serve para um fluxo.
+
+</details>
+
+**2. Mediana de um fluxo de preços.** Preços chegam um a um; a qualquer momento, informe a mediana.
+
+<details>
+<summary>Resposta comentada</summary>
+
+Dois heaps: um max-heap com a metade menor e um min-heap com a metade maior. A mediana está nos topos.
+
+```csharp
+public sealed class MedianFinder
+{
+    private readonly PriorityQueue<int, int> _low = new(Comparer<int>.Create((a, b) => b.CompareTo(a)));
+    private readonly PriorityQueue<int, int> _high = new();
+
+    public void Add(int x)
+    {
+        _low.Enqueue(x, x);
+        int top = _low.Dequeue();      // o maior da metade menor sobe
+        _high.Enqueue(top, top);
+        if (_high.Count > _low.Count)  // _low fica com o elemento a mais
+        {
+            int min = _high.Dequeue();
+            _low.Enqueue(min, min);
+        }
+    }
+
+    public double Median => _low.Count > _high.Count
+        ? _low.Peek()
+        : (_low.Peek() + (long)_high.Peek()) / 2.0;
+}
+```
+
+Inserir custa O(log n) e a mediana, O(1). O `(long)` evita estouro ao somar dois valores grandes.
+
+</details>
+
+**3. Agendar entregas pelo prazo.** Pedidos chegam com prazo; o despachante sempre pega o de prazo mais próximo, mas às vezes um pedido é cancelado.
+
+<details>
+<summary>Resposta comentada</summary>
+
+`PriorityQueue` com o prazo como prioridade resolve chegada e despacho em O(log n). O cancelamento é o problema: `Remove` percorre a fila, O(n). Duas saídas: **remoção preguiçosa**, guardando os ids cancelados num `HashSet` e descartando-os quando chegarem ao topo; ou um `SortedSet<(DateTime Prazo, int Id)>`, que remove qualquer item em O(log n). Com muitos cancelamentos, o `SortedSet` evita que a fila acumule lixo.
+
+</details>
+
+<Pitfall title="Max-heap quando precisava de min-heap">
+Para os k maiores, o reflexo é usar um max-heap com todos os itens e retirar k vezes: O(n) de memória e O(n + k log n) de tempo. O min-heap de tamanho k ganha em memória, O(k) em vez de O(n), e funciona num fluxo que nunca termina. O topo é exatamente quem deve sair quando chega um item melhor.
+</Pitfall>
+
+<Pitfall title="Esperar ordem entre prioridades iguais">
+A `PriorityQueue` não garante a ordem de saída entre itens com a mesma prioridade, nem que `UnorderedItems` venha ordenado. Se a ordem de chegada importa no empate, inclua um número de sequência na prioridade, como uma tupla `(prazo, sequencia)`.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Inserir e retirar o menor em O(log n), com leitura do menor em O(1).',
+    'Top-k em O(n log k) e memória O(k), sem ordenar a entrada inteira.',
+    'A PriorityQueue do .NET separa elemento e prioridade e aceita comparador próprio.',
+  ]}
+  cons={[
+    'Não há busca nem atualização de prioridade eficientes: Remove é O(n).',
+    'A ordem entre prioridades iguais não é garantida.',
+    'Só o topo é acessível; para intervalos ou máximo e mínimo juntos, use SortedSet.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Os k maiores, menores ou mais frequentes de uma coleção ou fluxo.',
+    'Processar tarefas sempre pela menor prioridade, como prazos e custos.',
+    'Juntar várias sequências já ordenadas.',
+  ]}
+  avoid={[
+    'Quando é preciso remover ou atualizar itens arbitrários com frequência: prefira SortedSet.',
+    'Quando k é quase n: ordenar uma vez é mais simples.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um heap?', a: 'Uma árvore binária completa guardada num array em que cada pai é menor ou igual aos filhos (min-heap), o que mantém o menor sempre no topo.' },
+    { q: 'Por que usar um min-heap de tamanho k para achar os k maiores?', a: 'Porque o topo é o menor dos k melhores, exatamente quem deve sair quando chega um item maior. Custa O(n log k) e memória O(k).' },
+    { q: 'PriorityQueue ou SortedSet para uma fila com cancelamentos frequentes?', a: 'SortedSet, que remove qualquer item em O(log n). Na PriorityQueue, Remove percorre a fila em O(n), ou é preciso remoção preguiçosa.' },
+    { q: 'O que acontece com dois pedidos de mesma prioridade na PriorityQueue?', a: 'A ordem de saída entre eles não é garantida. Para desempatar pela ordem de chegada, inclua um número de sequência na prioridade.' },
+  ]}
+/>
+
+<Related slugs={['algorithms/graphs', 'algorithms/trees', 'algorithms/arrays-hashing', 'case-studies/job-scheduler']} />
+
+## Para aprofundar
+
+- Microsoft, [*PriorityQueue&lt;TElement,TPriority&gt;*](https://learn.microsoft.com/dotnet/api/system.collections.generic.priorityqueue-2): métodos, custos e comportamento com prioridades iguais.
+- Microsoft, [*What's new in .NET 9 libraries*](https://learn.microsoft.com/dotnet/core/whats-new/dotnet-9/libraries): `CountBy`, `AggregateBy` e `PriorityQueue.Remove`.
