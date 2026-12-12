@@ -1,0 +1,116 @@
+---
+title: Message routing
+description: How to decide where each message goes without coupling the sender, with content-based router, filter, recipient list, splitter, aggregator and resequencer.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Routers decide where each message goes without the producer knowing the consumers. The **content-based router** looks at a field and picks a channel; the **filter** drops what is not of interest; the **recipient list** sends copies to several channels chosen per message. For composite messages, the **splitter** breaks an order into items and the **aggregator** puts the replies back together, which requires **correlation**, a **completeness condition** and a **timeout**. The **resequencer** puts back in order what arrived out of order.
+</TLDR>
+
+## The problem
+
+A marketplace order has items from three sellers. Seller A's item ships from the marketplace's own warehouse, seller B's goes to their ERP and seller C can only be reached through a file exchange. The store wants to confirm the order to the customer when all three answer, or report what failed.
+
+If the store knows the three integrations, every new seller means changing the store. Routing has to live in its own component, which knows the destinations and returns a single answer.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Store, Splitter one item per message, Content-based router seller type, own stock, Marketplace warehouse, ERP, ERP integration, file, File integration, Aggregator by orderId, Order confirmation.
+    LJ["Store"] --> SP["Splitter<br/>one item per message"]
+    SP --> RT{"Content-based router<br/>seller type"}
+    RT -->|"own stock"| EP["Marketplace<br/>warehouse"]
+    RT -->|"ERP"| ER["ERP integration"]
+    RT -->|"file"| AQ["File<br/>integration"]
+    EP --> AG["Aggregator<br/>by orderId"]
+    ER --> AG
+    AQ --> AG
+    AG --> CF["Order<br/>confirmation"]
+```
+
+1. The **splitter** receives the order and publishes one message per item, all with the same `correlationId` (the `orderId`) and the total item count.
+2. The **content-based router** reads the seller's integration type and sends each item to the right channel. Only it knows the destinations.
+3. Each integration reserves the item and publishes the result.
+4. The **aggregator** keeps the replies by `orderId` and, once all have arrived, publishes a single confirmation.
+
+## The routing patterns
+
+| Pattern | Decides based on | Example |
+|---|---|---|
+| **Content-based router** | A message field, for a single destination | Item with `sellerType = ERP` goes to the ERP integration |
+| **Filter** | A condition; what fails it is dropped | Fraud only wants orders above $1,000 |
+| **Recipient list** | A list computed per message, with a copy for each | An international order goes to tax, currency exchange and logistics |
+| **Dynamic router** | Rules that destinations register at runtime | Each new seller signs up without a router deploy |
+| **Splitter** | The message structure, which becomes several | One order becomes one message per item |
+| **Aggregator** | The correlation, joining several into one | Item replies become the order confirmation |
+| **Resequencer** | A sequence number, restoring order | Tracking updates re-emitted in order |
+
+Filters and publish/subscribe complement each other. On an unfiltered topic, every subscriber receives everything and discards what it does not want in its own code. With a filter in front of it, or a subscription rule in the broker, it only receives what matters. The resequencer, like the aggregator, keeps state: it holds messages until the gap closes and needs a deadline so it does not wait forever for a lost sequence number.
+
+## Inside the aggregator
+
+The aggregator is the hardest pattern, because it keeps state. It has to answer three questions:
+
+- **Correlation**: which messages form a group? The `correlationId` the splitter set.
+- **Completeness**: when is the group ready? When every expected reply has arrived, when the first of several quotes arrives, or when time runs out.
+- **Timeout**: what if a reply never comes? After 30 s, publish the partial result, with the pending item marked "waiting for seller". That is the normal case for seller C, whose file is only processed hourly: the order is confirmed with that item pending, and a second message updates its status when the file comes back.
+
+The state of open groups has to survive restarts: if it lives only in memory, an aggregator crash loses the replies already received. Keep it in a database or a key-value store with expiry (TTL), such as Redis, and treat replies that arrive after the timeout as late, not as a new group.
+
+<Pitfall title="Aggregator without a timeout">
+If a seller never answers, the order's group stays open forever, holding memory and leaving the customer without a confirmation. Every aggregator needs an expiry rule and a decision about the partial result.
+</Pitfall>
+
+<Pitfall title="A router that becomes business logic">
+Routing rules grow until they hold shipping calculations, discounts and per-customer exceptions. The router becomes impossible to test and every team has to touch it. Keep only the destination decision in the router, based on explicit fields, and leave business rules in the services.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'The producer does not know the destinations: new sellers and integrations come in without changing the store.',
+    'Splitter and aggregator let parts be processed in parallel and return a single answer.',
+    'Each pattern is small and testable, and they combine into larger flows.',
+  ]}
+  cons={[
+    'The aggregator keeps state and needs persistence, expiry and handling of late replies.',
+    'Chains of routers hide the message path and call for distributed tracing.',
+    'A central router can become a bottleneck and a coupling point between teams.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Destinations that vary by content and change often, such as per-seller integrations.',
+    'Composite messages whose parts are processed by different systems.',
+    'Replies that must be gathered before moving on, such as reservations for several items.',
+  ]}
+  avoid={[
+    'A single fixed destination, where a direct channel is enough.',
+    'Decisions that depend on complex business rules, which belong in a service.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a content-based router?', a: 'A component that reads a message field and sends the message to the right channel, so the producer does not need to know the destinations.' },
+    { q: 'Why does the aggregator need a timeout?', a: 'Because a reply may never arrive. Without expiry, the group stays open forever and the customer never gets a confirmation, not even a partial one.' },
+    { q: 'Recipient list or publish/subscribe?', a: 'Recipient list when the sender computes, message by message, who should receive it. Publish/subscribe when subscribers decide for themselves what they want and the sender does not need to know who they are.' },
+    { q: 'What happens if the aggregator restarts with its state only in memory?', a: 'Replies already acknowledged to the broker but held only in memory are lost, and those orders never complete. The state has to reach a persistent store before the acknowledgement.' },
+  ]}
+/>
+
+<Related slugs={['integration/messages-channels', 'integration/composition', 'protocols/amqp', 'communication/messaging']} />
+
+## Further reading
+
+- Gregor Hohpe and Bobby Woolf, [*Message Routing*](https://www.enterpriseintegrationpatterns.com/patterns/messaging/MessageRoutingIntro.html): the routing patterns on the authors' site.
+- Apache Camel, [*Aggregate*](https://camel.apache.org/components/latest/eips/aggregate-eip.html): correlation, completeness and state repositories in a real framework.

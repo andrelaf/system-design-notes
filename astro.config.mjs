@@ -19,6 +19,7 @@ const TRACKS = [
 	{ dir: 'data', pt: 'Dados', en: 'Data' },
 	{ dir: 'communication', pt: 'Comunicação', en: 'Communication' },
 	{ dir: 'protocols', pt: 'Protocolos', en: 'Protocols' },
+	{ dir: 'integration', pt: 'Padrões de integração', en: 'Integration patterns' },
 	{ dir: 'architecture', pt: 'Arquitetura e borda', en: 'Architecture & edge' },
 	{ dir: 'distributed-patterns', pt: 'Padrões distribuídos', en: 'Distributed patterns' },
 	{ dir: 'data-advanced', pt: 'Dados avançados', en: 'Advanced data' },

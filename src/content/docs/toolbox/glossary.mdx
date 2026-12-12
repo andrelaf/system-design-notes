@@ -183,5 +183,11 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Last will', def: 'No MQTT, mensagem registrada na conexão que o broker publica se o dispositivo cair sem se desconectar normalmente.', see: 'protocols/mqtt' },
     { term: 'Exchange', def: 'No AMQP 0-9-1, o ponto onde o produtor publica e que distribui cada mensagem às filas conforme os bindings.', see: 'protocols/amqp' },
     { term: 'Prefetch', def: 'Limite de mensagens sem confirmação que um consumidor pode segurar ao mesmo tempo.', see: 'protocols/amqp' },
+    { term: 'Envelope de mensagem', def: 'Cabeçalhos que a infraestrutura lê sem abrir o corpo, como identificador, tipo, correlação e validade.', see: 'integration/messages-channels' },
+    { term: 'Router por conteúdo', def: 'Componente que lê um campo da mensagem e a envia ao canal certo, sem que o produtor conheça os destinos.', see: 'integration/routing' },
+    { term: 'Aggregator', def: 'Componente com estado que junta mensagens correlacionadas numa só, com regra de completude e tempo limite.', see: 'integration/routing' },
+    { term: 'Modelo canônico', def: 'Formato comum de um domínio para o qual todas as origens traduzem e do qual todos os destinos leem.', see: 'integration/transformation' },
+    { term: 'Process manager', def: 'Coordenador com estado por instância que recebe cada resultado de um fluxo e decide o próximo passo.', see: 'integration/composition' },
+    { term: 'Wire tap', def: 'Ponto que copia cada mensagem para um canal secundário, como auditoria, sem alterar o fluxo principal.', see: 'integration/endpoints-operations' },
   ]}
 />

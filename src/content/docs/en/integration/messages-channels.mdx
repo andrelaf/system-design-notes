@@ -1,0 +1,124 @@
+---
+title: Messages and channels
+description: The four integration styles between systems and the building blocks of messaging, with channel types, message types and the envelope that travels with each message.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Systems integrate in four ways: **file transfer**, **shared database**, **remote call** and **messaging**. Messaging decouples in time: the sender does not wait for the receiver to be up. The pieces are the **channel** and the **message**. The channel can be **point-to-point** (one consumer per message) or **publish/subscribe** (a copy for each subscriber). The message is a **command**, an **event** or a **document**. Each message carries an **envelope** of headers with an identifier, correlation and expiry.
+</TLDR>
+
+## The problem
+
+A marketplace has to tell each seller's ERP when an order is paid, request a pickup from the carrier and reconcile with the payment gateway. The seller's ERP goes offline overnight, the carrier accepts ~5 requests per second and the gateway takes up to 8 s to answer on peak days.
+
+If the store calls each system directly and waits, a maintenance window on the ERP brings checkout down. If it writes everything to a table the others read, any column change breaks three teams. Integration needs a middle ground between "call and wait" and "share everything".
+
+## The four integration styles
+
+| Style | How it works | Coupling | When it makes sense |
+|---|---|---|---|
+| **File transfer** | One system produces a file, the other imports it in batch | Low in time, high in format | Daily reconciliation, partners that only accept CSV or EDI (a standard for exchanging business documents electronically) |
+| **Shared database** | Both read and write the same tables | Very high: the schema becomes the contract | Almost never between different teams |
+| **Remote call** | One system calls the other's API and waits for the answer | High in time: both must be up | Queries that need an immediate answer |
+| **Messaging** | One system publishes to a channel on a broker (the server that stores and delivers messages, such as RabbitMQ or Kafka) and moves on; the other consumes when it can | Low in time, medium in format | Notifying, requesting work, absorbing peaks and downtime |
+
+In practice a system uses several styles: a remote call to quote shipping on screen, messaging to notify the ERP, a file for end-of-day reconciliation.
+
+## Channels
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Channels
+    accDescr: Elements: Store, command BookPickup, Point-to-point channel pickups, Carrier integration, event OrderPaid, Publish/subscribe channel orders, Seller ERP integration, Invoice issuer, Analytics.
+    LJ["Store"] -->|"command BookPickup"| CP[["Point-to-point channel<br/>pickups"]]
+    CP --> TR["Carrier<br/>integration"]
+    LJ -->|"event OrderPaid"| PS[["Publish/subscribe channel<br/>orders"]]
+    PS --> ERP["Seller ERP<br/>integration"]
+    PS --> NF["Invoice<br/>issuer"]
+    PS --> AN["Analytics"]
+```
+
+- **Point-to-point**: each message is consumed by a single receiver. Several instances may read the same channel to share the load, but each pickup is requested only once.
+- **Publish/subscribe**: each subscriber gets its own copy. Adding analytics does not change the store.
+- **One channel per data type**: mixing orders and returns on one channel forces every consumer to inspect and discard what it does not understand.
+- **Invalid message channel**: messages that cannot be read (broken JSON, a missing required field) go to a separate channel instead of blocking the consumer. This differs from the [dead letter queue](../../communication/messaging-patterns/), which keeps valid messages whose processing failed several times.
+- **Channel adapter**: a component that connects a system that does not speak messaging (a legacy ERP, an FTP server) to the channel, translating in and out.
+
+## Message types and the envelope
+
+The same order can travel with three different intentions:
+
+- **Command**: asks someone to do something and has one recipient. `BookPickup`. It can be refused.
+- **Event**: announces that something happened and does not know who will listen. `OrderPaid`. A fact cannot be refused.
+- **Document**: hands over data without saying what to do with it, often in reply to a query. Today's price list.
+
+The **envelope** is the set of headers the infrastructure reads without opening the body:
+
+```json
+{
+  "id": "msg-7f3a",
+  "type": "BookPickup",
+  "correlationId": "order-48213",
+  "replyTo": "store.replies",
+  "expiresAt": "2026-12-12T18:30:00Z",
+  "data": { "orderId": "48213", "zipCode": "10001" }
+}
+```
+
+The `id` lets consumers drop duplicates, the `correlationId` ties together every message of the same order, the `replyTo` says where to deliver the reply to a command and the `expiresAt` keeps a consumer from booking a pickup for an order that has already been cancelled. [CloudEvents](../../open-specs/cloudevents/) standardizes some of these fields (`id`, `type`, `source`, `time`) in an interoperable way; correlation, reply address and expiry come from extensions or from the protocol, such as `correlation-id`, `reply-to` and `expiration` in AMQP.
+
+<Pitfall title="A command disguised as an event">
+An event called `SendWelcomeEmail` tells one specific consumer what to do, and the producer comes to depend on that consumer existing. When an event has an imperative name and only one possible consumer, it is a command: model it as one, on a point-to-point channel, with a reply or an error.
+</Pitfall>
+
+<Pitfall title="Shared database as integration">
+Reading another team's orders table looks quick, but it turns every column into a public contract. A schema migration then needs coordination with every reader. Publish events or expose an API, and keep the database an internal detail.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'The sender does not depend on the receiver being up at the same moment.',
+    'Publish/subscribe channels allow new consumers without changing the producer.',
+    'Queues absorb peaks and protect slow systems, such as an ERP or a carrier.',
+  ]}
+  cons={[
+    'The flow becomes asynchronous and scattered, harder to follow and debug than a call.',
+    'The message format becomes a contract and has to evolve without breaking consumers.',
+    'It needs broker infrastructure and care with duplicates, ordering and invalid messages.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Telling other systems about business facts without waiting for them.',
+    'Requesting work from slow or unstable systems, absorbing peaks in a queue.',
+    'Integrating systems from different teams or companies with independent deploy cycles.',
+  ]}
+  avoid={[
+    'Queries where the user waits for the answer on screen, such as a shipping quote.',
+    'Two modules of the same service, which can simply call each other.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a message envelope?', a: 'The headers the infrastructure reads without opening the body, such as identifier, type, correlation, reply address and expiry.' },
+    { q: 'Why use one channel per data type?', a: 'So each consumer only receives what it understands. On a mixed channel, everyone has to inspect and discard messages that are not theirs.' },
+    { q: 'Point-to-point or publish/subscribe channel?', a: 'Point-to-point when each message should be handled once by one receiver, such as requesting a pickup. Publish/subscribe when several parties should each get a copy, such as the order paid event.' },
+    { q: 'What happens if a message with broken JSON reaches the consumer?', a: 'Without an invalid message channel, it is redelivered and fails on every attempt, wasting the consumer; on an ordered queue or partition, it blocks every message behind it. With one, the message is diverted for analysis and consumption carries on.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'communication/messaging-patterns', 'open-specs/cloudevents', 'decisions/sync-or-async']} />
+
+## Further reading
+
+- Gregor Hohpe and Bobby Woolf, [*Enterprise Integration Patterns*](https://www.enterpriseintegrationpatterns.com/patterns/messaging/): the pattern catalog on the authors' site.
+- Apache Camel, [*Enterprise Integration Patterns*](https://camel.apache.org/components/latest/eips/enterprise-integration-patterns.html): the patterns implemented in an integration framework.

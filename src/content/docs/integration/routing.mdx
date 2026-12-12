@@ -1,0 +1,116 @@
+---
+title: Roteamento de mensagens
+description: Como decidir para onde cada mensagem vai sem acoplar quem envia, com router por conteúdo, filtro, lista de destinatários, splitter, aggregator e resequencer.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Roteadores decidem o destino de cada mensagem sem que o produtor conheça os consumidores. O **router por conteúdo** olha um campo e escolhe um canal; o **filtro** descarta o que não interessa; a **lista de destinatários** envia cópias para vários canais escolhidos por mensagem. Para mensagens compostas, o **splitter** quebra um pedido em itens e o **aggregator** junta as respostas de volta, o que exige **correlação**, uma **condição de completude** e um **tempo limite**. O **resequencer** reordena o que chegou fora de ordem.
+</TLDR>
+
+## O problema
+
+Um pedido do marketplace tem itens de três vendedores. O item do vendedor A sai do estoque próprio do marketplace, o do vendedor B vai para o ERP dele e o vendedor C só aceita integração por arquivo. A loja quer confirmar o pedido ao cliente quando os três responderem, ou avisar o que falhou.
+
+Se a loja souber das três integrações, cada vendedor novo exige mudar a loja. O roteamento precisa ficar num componente próprio, que conheça os destinos e devolva uma resposta única.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Loja, Splitter um item por mensagem, Router por conteúdo tipo de vendedor, estoque próprio, Estoque do marketplace, ERP, Integração ERP, arquivo, Integração por arquivo, Aggregator por pedidoId, Confirmação do pedido.
+    LJ["Loja"] --> SP["Splitter<br/>um item por mensagem"]
+    SP --> RT{"Router por conteúdo<br/>tipo de vendedor"}
+    RT -->|"estoque próprio"| EP["Estoque do<br/>marketplace"]
+    RT -->|"ERP"| ER["Integração ERP"]
+    RT -->|"arquivo"| AQ["Integração<br/>por arquivo"]
+    EP --> AG["Aggregator<br/>por pedidoId"]
+    ER --> AG
+    AQ --> AG
+    AG --> CF["Confirmação<br/>do pedido"]
+```
+
+1. O **splitter** recebe o pedido e publica uma mensagem por item, todas com o mesmo `correlacaoId` (o `pedidoId`) e o total de itens.
+2. O **router por conteúdo** lê o tipo de integração do vendedor e envia cada item ao canal certo. Só ele conhece os destinos.
+3. Cada integração reserva o item e publica o resultado.
+4. O **aggregator** guarda as respostas por `pedidoId` e, quando chegam todas, publica uma confirmação única.
+
+## Os padrões de roteamento
+
+| Padrão | Decide com base em | Exemplo |
+|---|---|---|
+| **Router por conteúdo** | Um campo da mensagem, para um único destino | Item com `tipoVendedor = ERP` vai para a integração ERP |
+| **Filtro** | Uma condição; quem não atende é descartado | O antifraude só quer pedidos acima de R$ 1.000 |
+| **Lista de destinatários** | Uma lista calculada por mensagem, com cópias para cada um | Pedido internacional vai para fiscal, câmbio e logística |
+| **Router dinâmico** | Regras que os destinos registram em tempo de execução | Cada vendedor novo se cadastra sem deploy do router |
+| **Splitter** | A estrutura da mensagem, que vira várias | Um pedido vira uma mensagem por item |
+| **Aggregator** | A correlação, juntando várias em uma | Respostas dos itens viram a confirmação do pedido |
+| **Resequencer** | Um número de sequência, reordenando | Atualizações de rastreio reemitidas em ordem |
+
+Filtro e publish/subscribe se complementam. Num tópico sem filtro, cada assinante recebe tudo e descarta no próprio código o que não quer. Com um filtro antes dele, ou uma regra de assinatura no broker, ele só recebe o que interessa. O resequencer, assim como o aggregator, guarda estado: segura as mensagens até a lacuna fechar e precisa de um prazo para não esperar para sempre por uma sequência perdida.
+
+## O aggregator por dentro
+
+O aggregator é o padrão mais difícil, porque guarda estado. Ele precisa responder a três perguntas:
+
+- **Correlação**: quais mensagens formam um grupo? O `correlacaoId` que o splitter colocou.
+- **Completude**: quando o grupo está pronto? Quando chegaram todas as respostas esperadas, quando chegou a primeira de várias cotações, ou quando acabou o tempo.
+- **Tempo limite**: o que fazer se uma resposta nunca chega? Depois de 30 s, publicar o resultado parcial, com o item pendente marcado como "aguardando vendedor". É o caso normal do vendedor C, cujo arquivo só é processado de hora em hora: o pedido é confirmado com o item dele pendente, e uma segunda mensagem atualiza o status quando o arquivo voltar.
+
+O estado dos grupos abertos precisa sobreviver a reinícios: se ficar só na memória, uma queda do aggregator perde as respostas já recebidas. Guarde-o num banco ou num store chave-valor com expiração (TTL), como o Redis, e trate respostas que chegam depois do tempo limite como atrasadas, não como um grupo novo.
+
+<Pitfall title="Aggregator sem tempo limite">
+Se um vendedor nunca responde, o grupo do pedido fica aberto para sempre, ocupando memória e deixando o cliente sem confirmação. Todo aggregator precisa de uma regra de expiração e de uma decisão sobre o resultado parcial.
+</Pitfall>
+
+<Pitfall title="Router que vira lógica de negócio">
+Regras de roteamento crescem até conterem cálculo de frete, desconto e exceções por cliente. O router fica impossível de testar e todo time precisa mexer nele. Mantenha no router só a decisão de destino, a partir de campos explícitos, e deixe as regras de negócio nos serviços.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'O produtor não conhece os destinos: vendedores e integrações novos entram sem mudar a loja.',
+    'Splitter e aggregator permitem processar partes em paralelo e devolver uma resposta única.',
+    'Cada padrão é pequeno e testável, e eles se combinam em fluxos maiores.',
+  ]}
+  cons={[
+    'O aggregator guarda estado e precisa de persistência, expiração e tratamento de atrasados.',
+    'Cadeias de roteadores escondem o caminho da mensagem e pedem rastreamento distribuído.',
+    'Um router central pode virar gargalo e ponto de acoplamento entre times.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Destinos que variam por conteúdo e mudam com frequência, como integrações por vendedor.',
+    'Mensagens compostas cujas partes são processadas por sistemas diferentes.',
+    'Respostas que precisam ser reunidas antes de seguir, como reservas de vários itens.',
+  ]}
+  avoid={[
+    'Um único destino fixo, em que um canal direto basta.',
+    'Decisões que dependem de regras de negócio complexas, que pertencem a um serviço.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um router por conteúdo?', a: 'Um componente que lê um campo da mensagem e a envia ao canal certo, para que o produtor não precise conhecer os destinos.' },
+    { q: 'Por que o aggregator precisa de um tempo limite?', a: 'Porque uma resposta pode nunca chegar. Sem expiração, o grupo fica aberto para sempre e o cliente nunca recebe a confirmação, nem parcial.' },
+    { q: 'Lista de destinatários ou publish/subscribe?', a: 'Lista de destinatários quando o remetente calcula, mensagem a mensagem, quem deve receber. Publish/subscribe quando os assinantes decidem sozinhos o que querem e o remetente não precisa saber quem são.' },
+    { q: 'O que acontece se o aggregator reinicia com o estado só em memória?', a: 'As respostas já confirmadas ao broker, mas guardadas só em memória, se perdem, e esses pedidos nunca completam. O estado precisa ficar num store persistente antes da confirmação.' },
+  ]}
+/>
+
+<Related slugs={['integration/messages-channels', 'integration/composition', 'protocols/amqp', 'communication/messaging']} />
+
+## Para aprofundar
+
+- Gregor Hohpe e Bobby Woolf, [*Message Routing*](https://www.enterpriseintegrationpatterns.com/patterns/messaging/MessageRoutingIntro.html): os padrões de roteamento no site dos autores.
+- Apache Camel, [*Aggregate*](https://camel.apache.org/components/latest/eips/aggregate-eip.html): correlação, completude e repositórios de estado num framework real.

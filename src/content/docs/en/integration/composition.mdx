@@ -1,0 +1,129 @@
+---
+title: Composing flows
+description: How to chain several integration steps with routing slip, scatter-gather and process manager, and how each compares with an orchestrated saga.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+When a flow has several steps, someone has to decide the order. With a **routing slip**, the message itself carries the list of steps, and each stage passes it to the next. With **scatter-gather**, the same question goes to several destinations at once and an aggregator picks or merges the answers. With a **process manager**, a stateful component tracks each instance of the flow and decides the next step based on the results. An orchestrated saga is a process manager with compensations (actions that undo earlier steps, such as refunding a payment).
+</TLDR>
+
+## The problem
+
+At checkout, the marketplace has to quote shipping with several carriers and pick the best one within 2 seconds. After payment, the order goes through fraud checks, stock reservation, invoice issuing and pickup booking. Orders from international sellers skip the invoice and go through currency exchange.
+
+If each step knows the next one, changing the order means changing several services. If the quote waits for the slowest carrier, checkout stalls. Each of these flows calls for a different kind of composition.
+
+## Scatter-gather: ask many and pick
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Scatter-gather: ask many and pick
+    accDescr: Elements: Store, Scatter quote shipping, Carrier A, Carrier B, Carrier C, Aggregator lowest price within 2 s.
+    LJ["Store"] --> SG["Scatter<br/>quote shipping"]
+    SG --> T1["Carrier A"]
+    SG --> T2["Carrier B"]
+    SG --> T3["Carrier C"]
+    T1 --> AG["Aggregator<br/>lowest price within 2 s"]
+    T2 --> AG
+    T3 --> AG
+    AG --> LJ
+```
+
+The quote request is published to every carrier at once. The aggregator waits up to 2 s or until all have answered and picks the cheapest. A carrier that answers in 5 s is left out of that purchase without delaying it. The completeness rule is a business decision: the first answer, all of them, or the best within the deadline.
+
+The pattern does not require a broker: at checkout, with the customer waiting, the store usually makes the three HTTP calls in parallel with the same 2 s deadline. The channel-based version fits when quotes can arrive later, such as quoting shipping for a batch of orders.
+
+## Routing slip: the route travels with the message
+
+For linear flows whose sequence varies per message, the route can travel along:
+
+```json
+{
+  "orderId": "48213",
+  "route": ["fraud", "stock", "currency", "pickup"],
+  "currentStep": 1
+}
+```
+
+`currentStep` is the index of the next step, starting at 0: fraud is done and stock is next. Whoever builds the message decides the route once, from the order type. Each stage does its work, advances `currentStep` and publishes to the next step's channel. There is no central coordinator, but there is also nobody to change the route midway based on a result: if fraud rejects the order, the message simply does not move on.
+
+## Process manager: a stateful coordinator
+
+When the next step depends on the previous result, the flow needs memory. The **process manager** keeps one instance per order, receives each reply and decides what to do:
+
+| Instance state | Event received | Next action |
+|---|---|---|
+| Waiting for fraud | Approved | Request stock reservation |
+| Waiting for fraud | Manual review | Wait up to 4 h for the analyst's decision |
+| Waiting for stock | Out of stock | Refund the payment and notify the customer |
+| Waiting for stock | Reserved | Request the invoice or currency exchange, depending on the seller |
+| Waiting for invoice | Timed out | Retry and raise an alert |
+
+An [orchestrated saga](../../distributed-patterns/saga/) is a process manager whose failure actions are **compensations**: release the reservation and refund the payment. Durable execution tools such as Temporal or AWS Step Functions record each instance's progress and resume it after a crash: they provide the persisted state, the deadlines and the retries out of the box.
+
+With **choreography**, there is no coordinator: each service reacts to the others' events and publishes its own, and the flow exists only as the sum of those reactions.
+
+## Comparison
+
+| Pattern | Who decides the next step | State | Good for |
+|---|---|---|---|
+| **Routing slip** | The route stored in the message | In the message itself | Linear sequences that vary by message type |
+| **Scatter-gather** | The aggregator, through the completeness rule | Only while collecting | Parallel quotes and queries with a deadline |
+| **Process manager** | A coordinator, after each result | Persisted per instance | Flows with branches, long waits and compensations |
+| **Choreography** | Each service, reacting to events | Spread across services | Few steps, independent teams |
+
+<Pitfall title="A process manager that does the work">
+The coordinator starts by deciding the order and soon calculates shipping, validates documents and formats the invoice. It becomes a giant service every team has to change. It should only decide and send commands; the work stays in the services that receive them.
+</Pitfall>
+
+<Pitfall title="Orphaned instances">
+An event that never arrives leaves the order's instance waiting forever, and nobody notices until the customer complains. Every waiting state needs a deadline with a defined action, and the number of long-stalled instances needs an alert.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'The flow becomes explicit in one place: route, deadlines and branches are visible and testable.',
+    'Scatter-gather with a deadline keeps the slowest participant from setting the flow\'s latency.',
+    'The process manager supports long waits, branches and compensations that choreography would scatter.',
+  ]}
+  cons={[
+    'The process manager keeps state per instance and needs persistence and recovery.',
+    'A central coordinator concentrates knowledge about the flow and can become a bottleneck between teams.',
+    'A routing slip cannot react to intermediate results without turning into a process manager.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Parallel queries to several suppliers with a deadline, such as shipping quotes.',
+    'Business flows with result-based branches, human waits and compensations.',
+    'Sequences that vary by message type and do not depend on intermediate results.',
+  ]}
+  avoid={[
+    'Two or three step flows without branches, which choreography handles with fewer pieces.',
+    'Calls that need an immediate answer through a broker; for those, run scatter-gather over parallel API calls.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a routing slip?', a: 'A list of steps stored in the message itself. Each stage does its work and passes the message to the next step on the list, with no central coordinator.' },
+    { q: 'Why does scatter-gather need a completeness rule with a deadline?', a: 'So the slowest participant does not set the flow\'s latency. After the deadline, the aggregator decides with whatever answers it has.' },
+    { q: 'Process manager or choreography?', a: 'Process manager when the flow has result-based branches, long waits or compensations and needs to be visible in one place. Choreography when there are few steps and teams want to evolve independently.' },
+    { q: 'What happens if the invoice issued event never arrives?', a: 'Without a deadline, the instance stalls forever. With one, the process manager retries, raises an alert or takes an alternative path, according to the defined rule.' },
+  ]}
+/>
+
+<Related slugs={['integration/routing', 'distributed-patterns/saga', 'decisions/cross-service-consistency', 'case-studies/job-scheduler']} />
+
+## Further reading
+
+- Gregor Hohpe and Bobby Woolf, [*Process Manager*](https://www.enterpriseintegrationpatterns.com/patterns/messaging/ProcessManager.html): the pattern on the authors' site.
+- Apache Camel, [*Routing Slip*](https://camel.apache.org/components/latest/eips/routingSlip-eip.html) and [*Scatter-Gather*](https://camel.apache.org/components/latest/eips/scatter-gather.html): implementations in a framework.

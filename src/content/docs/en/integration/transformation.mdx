@@ -1,0 +1,109 @@
+---
+title: Message transformation
+description: Integrating systems that speak different formats with translator, enricher, content filter, normalizer and canonical model, and where a canonical model hurts.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Every system has its own format: one carrier answers in XML, another in JSON, another drops a CSV on FTP. The **translator** converts one format into another; the **enricher** fetches missing data; the **content filter** removes what the destination should not see; the **normalizer** takes many input formats and delivers one. A **canonical model** cuts the number of translators from N × M to N + M, (N sources, M consumers), but it costs dearly if it becomes a single model for the whole company: it works within a domain, not across all of them.
+</TLDR>
+
+## The problem
+
+The marketplace works with 6 carriers. Each returns tracking in its own format: one sends XML with `<cdStatus>07</cdStatus>`, another JSON with `"status": "IN_TRANSIT"`, another a CSV every hour. Tracking has 4 consumers: the customer app, customer service, finance and analytics.
+
+If each consumer translates each carrier, that is 6 × 4 = 24 translators, and a change in one carrier's XML breaks 4 teams. Transformation has to live in one place, with a common format on the inside.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Carrier A XML, Normalizer one translator per source, Carrier B JSON, Carrier C CSV over FTP, Tracking channel canonical format, Customer app, Customer service, Finance, Analytics.
+    T1["Carrier A<br/>XML"] --> NZ["Normalizer<br/>one translator per source"]
+    T2["Carrier B<br/>JSON"] --> NZ
+    T3["Carrier C<br/>CSV over FTP"] --> NZ
+    NZ --> CN[["Tracking channel<br/>canonical format"]]
+    CN --> AP["Customer app"]
+    CN --> AT["Customer service"]
+    CN --> FI["Finance"]
+    CN --> AN["Analytics"]
+```
+
+1. The **normalizer** uses a router to identify the source of each message and applies that carrier's translator.
+2. Everything comes out in the **canonical** format of the delivery domain, for example `{ "shipmentId", "status": "IN_TRANSIT", "occurredAt" }`, with a table that maps `07` and the other carriers' codes to `IN_TRANSIT`.
+3. Consumers read only the canonical format. A new carrier is one new translator, not 4.
+
+With the canonical model, the count drops from 6 × 4 = 24 translators to at most 6 + 4 = 10: one from each carrier into the canonical format and one from the canonical format into each consumer's. Here the 4 consumers read the canonical format directly, so 6 are enough.
+
+## The transformation patterns
+
+| Pattern | What it does | Example |
+|---|---|---|
+| **Translator** | Converts structure and vocabulary from one format to another | Carrier A's XML into the internal JSON |
+| **Enricher** | Fetches missing data from another source and adds it | The message only has a `zipCode`; the enricher adds city and region |
+| **Content filter** | Removes fields the destination does not need or must not see | Strip tax ID and address before sending to analytics |
+| **Envelope wrapper** | Wraps the whole message, headers and body, inside another to cross an intermediate system and unwraps it on the way out; not to be confused with the header envelope in the [messages note](../messages-channels/) | Security headers required by the partner's network |
+| **Claim check** | Swaps a large attachment for a reference | The proof-of-delivery photo goes to object storage ([see the note](../../communication/messaging-patterns/)) |
+| **Normalizer** | Combines a router with several translators to reach one format | The 6 carriers become one tracking format |
+
+## How far the canonical model goes
+
+A canonical model works well **within a domain**: delivery tracking, for example. The trouble starts when the company tries a single "Customer" or "Order" model for every system. Sales, finance and logistics understand "order" differently, and the model becomes the union of everyone's fields, which nobody understands in full and everyone must approve to change.
+
+The way out proposed by [strategic DDD](../../domains-teams/strategic-ddd/) is one model per context, with translation at the boundaries: the **anti-corruption layer** is, at its core, a translator that protects the internal model from the outside format.
+
+<Pitfall title="A company-wide canonical model">
+A single "Order" model for every team grows with each team's fields and ends up needing everyone's approval for any change. Teams work around it with generic fields such as `extra1` and the model loses its meaning. Define canonical models per domain and translate at the boundaries.
+</Pitfall>
+
+<Pitfall title="An enricher that takes down its source">
+An enricher that queries the zip code service for every message multiplies the load on that service at the first tracking peak. Cache data that rarely changes, cap the query rate and decide what to do when the source does not answer: move on without the data or wait.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Changes in a partner\'s format stay isolated in one translator, without reaching consumers.',
+    'A domain\'s canonical model cuts the number of translators from N × M to N + M, with N sources and M consumers.',
+    'Content filters ensure sensitive data does not reach those who should not see it.',
+  ]}
+  cons={[
+    'Each translation can lose information the target format cannot represent.',
+    'A canonical model that is too broad becomes a governance bottleneck between teams.',
+    'Enrichers add read dependencies on other systems in the message path.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Several external partners sending the same kind of information in different formats.',
+    'Protecting a service\'s internal model from the format of legacy or third-party systems.',
+    'Removing personal data before sending messages to analytics or partners.',
+  ]}
+  avoid={[
+    'Forcing together concepts that mean different things to each team.',
+    'Transformations that need business rules, which belong to the service that owns the data.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a normalizer?', a: 'A router followed by one translator per source: it identifies where each message came from and converts it, so different formats come out as one.' },
+    { q: 'Why does a canonical model reduce the number of translators?', a: 'With N sources and M consumers, each source translates once into the common format and each consumer reads from it: at most N + M translators instead of one per pair, N × M.' },
+    { q: 'Company-wide canonical model or one model per context?', a: 'One per context, with translation at the boundaries. A company-wide model mixes different meanings of the same term and needs every team to approve each change.' },
+    { q: 'What happens if a carrier changes the status code in its XML?', a: 'Only that carrier\'s translator changes. Consumers keep reading the canonical format and never notice the change.' },
+  ]}
+/>
+
+<Related slugs={['integration/messages-channels', 'integration/routing', 'domains-teams/strategic-ddd', 'open-specs/schema-evolution']} />
+
+## Further reading
+
+- Gregor Hohpe and Bobby Woolf, [*Message Transformation*](https://www.enterpriseintegrationpatterns.com/patterns/messaging/MessageTransformationIntro.html): the transformation patterns on the authors' site.
+- Apache Camel, [*Content Enricher*](https://camel.apache.org/components/latest/eips/content-enricher.html): enrichment in an integration framework.

@@ -1,0 +1,129 @@
+---
+title: Composição de fluxos
+description: Como encadear vários passos de integração com routing slip, scatter-gather e process manager, e como cada um se compara a uma saga orquestrada.
+level: advanced
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quando um fluxo tem vários passos, alguém precisa decidir a ordem. No **routing slip**, a própria mensagem carrega a lista de passos, e cada etapa a repassa para a seguinte. No **scatter-gather**, a mesma pergunta vai para vários destinos ao mesmo tempo e um aggregator escolhe ou junta as respostas. No **process manager**, um componente com estado acompanha cada instância do fluxo e decide o próximo passo conforme os resultados. Uma saga orquestrada é um process manager com compensações (ações que desfazem passos anteriores, como estornar um pagamento).
+</TLDR>
+
+## O problema
+
+Na finalização de compra, o marketplace precisa cotar o frete com várias transportadoras e escolher a melhor em até 2 segundos. Depois do pagamento, o pedido passa por antifraude, reserva de estoque, emissão de nota fiscal e pedido de coleta. Pedidos de vendedores internacionais pulam a nota e passam por câmbio.
+
+Se cada passo souber qual é o próximo, mudar a ordem exige mudar vários serviços. Se a cotação esperar a transportadora mais lenta, a compra trava. Cada um desses fluxos pede uma forma diferente de composição.
+
+## Scatter-gather: perguntar a vários e escolher
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Scatter-gather: perguntar a vários e escolher
+    accDescr: Elementos: Loja, Scatter cotar frete, Transportadora A, Transportadora B, Transportadora C, Aggregator menor preço em 2 s.
+    LJ["Loja"] --> SG["Scatter<br/>cotar frete"]
+    SG --> T1["Transportadora A"]
+    SG --> T2["Transportadora B"]
+    SG --> T3["Transportadora C"]
+    T1 --> AG["Aggregator<br/>menor preço em 2 s"]
+    T2 --> AG
+    T3 --> AG
+    AG --> LJ
+```
+
+A cotação é publicada para todas as transportadoras ao mesmo tempo. O aggregator espera até 2 s ou até todas responderem e escolhe a mais barata. Uma transportadora que responde em 5 s fica de fora daquela compra, sem atrasá-la. A regra de completude é decisão de negócio: a primeira resposta, todas, ou a melhor dentro do prazo.
+
+O padrão não exige broker: na tela de compra, com o cliente esperando, a loja costuma fazer as três chamadas HTTP em paralelo com o mesmo prazo de 2 s. A versão com canais serve quando as cotações podem chegar depois, como ao cotar o frete de um lote de pedidos.
+
+## Routing slip: a rota viaja com a mensagem
+
+Para fluxos lineares cuja sequência varia por mensagem, a rota pode ir junto:
+
+```json
+{
+  "pedidoId": "48213",
+  "rota": ["antifraude", "estoque", "cambio", "coleta"],
+  "passoAtual": 1
+}
+```
+
+O `passoAtual` é o índice do próximo passo, começando em 0: o antifraude já terminou e o estoque é o próximo. Quem monta a mensagem decide a rota uma vez, a partir do tipo de pedido. Cada etapa faz seu trabalho, avança o `passoAtual` e publica no canal do próximo passo. Não há um coordenador central, mas também não há quem mude a rota no meio com base num resultado: se o antifraude reprovar, a mensagem simplesmente não segue.
+
+## Process manager: um coordenador com estado
+
+Quando o próximo passo depende do resultado do anterior, o fluxo precisa de memória. O **process manager** guarda uma instância por pedido, recebe cada resposta e decide o que fazer:
+
+| Estado da instância | Evento recebido | Próxima ação |
+|---|---|---|
+| Aguardando antifraude | Aprovado | Pedir reserva de estoque |
+| Aguardando antifraude | Revisão manual | Esperar até 4 h pela decisão do analista |
+| Aguardando estoque | Sem estoque | Estornar pagamento e avisar o cliente |
+| Aguardando estoque | Reservado | Pedir nota fiscal ou câmbio, conforme o vendedor |
+| Aguardando nota | Tempo esgotado | Tentar de novo e abrir alerta |
+
+Uma [saga orquestrada](../../distributed-patterns/saga/) é um process manager cujas ações de falha são **compensações**: desfazer a reserva e estornar o pagamento. Ferramentas de execução durável, como Temporal ou AWS Step Functions, gravam o progresso de cada instância e a retomam depois de uma queda: entregam prontos o estado persistido, os prazos e as retentativas.
+
+Na **coreografia**, não há coordenador: cada serviço reage aos eventos dos outros e publica os seus, e o fluxo existe só como a soma dessas reações.
+
+## Comparação
+
+| Padrão | Quem decide o próximo passo | Estado | Bom para |
+|---|---|---|---|
+| **Routing slip** | A rota gravada na mensagem | Na própria mensagem | Sequências lineares que variam por tipo de mensagem |
+| **Scatter-gather** | O aggregator, pela regra de completude | Só durante a coleta | Cotações e consultas paralelas com prazo |
+| **Process manager** | Um coordenador, a cada resultado | Persistido por instância | Fluxos com desvios, esperas longas e compensações |
+| **Coreografia** | Cada serviço, reagindo a eventos | Espalhado pelos serviços | Poucos passos, times independentes |
+
+<Pitfall title="Process manager que faz o trabalho">
+O coordenador começa decidindo a ordem e logo passa a calcular frete, validar documento e formatar a nota. Vira um serviço gigante que todo time precisa alterar. Ele deve só decidir e enviar comandos; o trabalho fica nos serviços que recebem esses comandos.
+</Pitfall>
+
+<Pitfall title="Instâncias órfãs">
+Um evento que nunca chega deixa a instância do pedido esperando para sempre, e ninguém percebe até o cliente reclamar. Todo estado de espera precisa de um prazo com ação definida, e o número de instâncias paradas há muito tempo precisa de um alerta.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'O fluxo fica explícito num lugar: rota, prazos e desvios são visíveis e testáveis.',
+    'Scatter-gather com prazo evita que o participante mais lento defina a latência do fluxo.',
+    'O process manager suporta esperas longas, desvios e compensações que a coreografia espalharia.',
+  ]}
+  cons={[
+    'O process manager guarda estado por instância e precisa de persistência e recuperação.',
+    'Um coordenador central concentra conhecimento sobre o fluxo e pode virar gargalo entre times.',
+    'O routing slip não reage a resultados intermediários sem virar um process manager.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Consultas paralelas a vários fornecedores com prazo, como cotação de frete.',
+    'Fluxos de negócio com desvios por resultado, esperas humanas e compensações.',
+    'Sequências que variam por tipo de mensagem e não dependem de resultados intermediários.',
+  ]}
+  avoid={[
+    'Fluxos de dois ou três passos sem desvios, que a coreografia resolve com menos peças.',
+    'Chamadas que precisam de resposta imediata por um broker; nesse caso, faça o scatter-gather com chamadas de API em paralelo.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um routing slip?', a: 'Uma lista de passos gravada na própria mensagem. Cada etapa faz seu trabalho e repassa a mensagem para o próximo passo da lista, sem um coordenador central.' },
+    { q: 'Por que o scatter-gather precisa de uma regra de completude com prazo?', a: 'Para que o participante mais lento não defina a latência do fluxo. Depois do prazo, o aggregator decide com as respostas que tiver.' },
+    { q: 'Process manager ou coreografia?', a: 'Process manager quando o fluxo tem desvios por resultado, esperas longas ou compensações e precisa ficar visível num lugar. Coreografia quando são poucos passos e os times querem evoluir de forma independente.' },
+    { q: 'O que acontece se o evento de nota fiscal emitida nunca chega?', a: 'Sem prazo, a instância fica parada para sempre. Com prazo, o process manager tenta de novo, abre um alerta ou segue por um caminho alternativo, conforme a regra definida.' },
+  ]}
+/>
+
+<Related slugs={['integration/routing', 'distributed-patterns/saga', 'decisions/cross-service-consistency', 'case-studies/job-scheduler']} />
+
+## Para aprofundar
+
+- Gregor Hohpe e Bobby Woolf, [*Process Manager*](https://www.enterpriseintegrationpatterns.com/patterns/messaging/ProcessManager.html): o padrão no site dos autores.
+- Apache Camel, [*Routing Slip*](https://camel.apache.org/components/latest/eips/routingSlip-eip.html) e [*Scatter-Gather*](https://camel.apache.org/components/latest/eips/scatter-gather.html): implementações num framework.

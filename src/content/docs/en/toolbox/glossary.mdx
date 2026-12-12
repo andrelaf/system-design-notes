@@ -183,5 +183,11 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Last will', def: 'In MQTT, a message registered at connection time that the broker publishes if the device drops without a normal disconnect.', see: 'protocols/mqtt' },
     { term: 'Exchange', def: 'In AMQP 0-9-1, the point where the producer publishes and that distributes each message to queues according to the bindings.', see: 'protocols/amqp' },
     { term: 'Prefetch', def: 'The cap on unacknowledged messages a consumer may hold at the same time.', see: 'protocols/amqp' },
+    { term: 'Message envelope', def: 'The headers the infrastructure reads without opening the body, such as identifier, type, correlation and expiry.', see: 'integration/messages-channels' },
+    { term: 'Content-based router', def: 'A component that reads a message field and sends the message to the right channel, without the producer knowing the destinations.', see: 'integration/routing' },
+    { term: 'Aggregator', def: 'A stateful component that joins correlated messages into one, with a completeness rule and a timeout.', see: 'integration/routing' },
+    { term: 'Canonical model', def: 'A domain\'s common format that every source translates into and every destination reads from.', see: 'integration/transformation' },
+    { term: 'Process manager', def: 'A coordinator with per-instance state that receives each result of a flow and decides the next step.', see: 'integration/composition' },
+    { term: 'Wire tap', def: 'A point that copies every message to a secondary channel, such as auditing, without changing the main flow.', see: 'integration/endpoints-operations' },
   ]}
 />

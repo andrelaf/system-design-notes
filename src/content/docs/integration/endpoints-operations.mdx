@@ -1,0 +1,103 @@
+---
+title: Endpoints e operação
+description: Como o código da aplicação se liga à mensageria com gateways e consumidores transacionais, e como operar os fluxos com wire tap, histórico, message store e control bus.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Os **endpoints** são onde o código de negócio encontra a mensageria. Um **gateway** esconde o broker atrás de uma interface do domínio; um **consumidor transacional** só confirma a mensagem depois de gravar o efeito; consumidores podem **buscar** mensagens no próprio ritmo ou **receber** quando chegam. Para operar, o **wire tap** copia mensagens para inspeção sem mudar o fluxo, o **histórico da mensagem** registra por onde ela passou, o **message store** guarda cópias para consulta e o **control bus** liga, desliga e reconfigura componentes em produção.
+</TLDR>
+
+## O problema
+
+O time de integração com ERPs recebe um chamado: "o pedido 48213 não chegou ao vendedor". O pedido passou pelo splitter, pelo router e pelo tradutor, mas ninguém sabe em qual etapa parou. O código de negócio está cheio de chamadas diretas ao cliente do broker, os testes precisam de um broker de verdade, e desligar a integração de um vendedor com problema exige um deploy.
+
+Integração sem endpoints bem desenhados fica presa ao broker. Sem ferramentas de operação, um fluxo assíncrono vira uma caixa-preta.
+
+## Endpoints: ligando o código ao canal
+
+- **Gateway de mensageria**: o código de negócio chama `notificarVendedor(pedido)`, e o gateway monta a mensagem, escolhe o canal e publica. Trocar de broker ou testar sem broker passa a ser trocar a implementação do gateway.
+- **Consumidor transacional**: o consumidor grava o efeito e só depois confirma a mensagem ao broker (o ack, que a remove da fila). Se cair entre gravar e confirmar, o broker entrega a mensagem de novo. Junto com um [consumidor idempotente](../../distributed-patterns/idempotent-consumer/), a reentrega não duplica o efeito.
+- **Busca ou recebimento**: um consumidor que **busca** pede a próxima mensagem quando está livre e controla o próprio ritmo; um que **recebe** é chamado pelo broker assim que a mensagem chega e precisa de um limite de mensagens em voo, como o prefetch do [AMQP](../../protocols/amqp/) (o máximo de mensagens sem confirmação que o broker empurra para um consumidor).
+- **Consumidores concorrentes**: várias instâncias leem o mesmo canal para dividir a carga ([veja a nota](../../communication/messaging-patterns/)).
+- **Assinante durável**: o broker guarda as mensagens de um assinante desconectado e as entrega quando ele volta, em vez de descartá-las.
+
+## Operação: enxergar e controlar o fluxo
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Operação: enxergar e controlar o fluxo
+    accDescr: Elementos: Router, Wire tap, Tradutor ERP um consumidor por vendedor, cópia, Message store, Integração ERP, Control bus, pausar vendedor 17, Painel de rastreio por pedidoId.
+    RT["Router"] --> WT["Wire tap"]
+    WT --> TD["Tradutor ERP<br/>um consumidor por vendedor"]
+    WT -.->|"cópia"| MS[("Message store")]
+    TD --> ERP["Integração ERP"]
+    CB["Control bus"] -.->|"pausar vendedor 17"| TD
+    MS --> PN["Painel de rastreio<br/>por pedidoId"]
+```
+
+| Padrão | O que faz | Exemplo |
+|---|---|---|
+| **Wire tap** | Copia cada mensagem para um canal secundário sem alterar o fluxo principal | Copiar tudo que entra no tradutor para auditoria |
+| **Histórico da mensagem** | Cada etapa acrescenta seu nome e horário a um cabeçalho | Na cópia guardada no message store, ver que o pedido 48213 passou pelo router e não chegou ao tradutor |
+| **Message store** | Guarda cópias das mensagens para consulta e reprocessamento | Buscar todas as mensagens de um `pedidoId` |
+| **Control bus** | Canal de comandos administrativos para os componentes | Pausar a integração do vendedor 17 sem deploy |
+| **Desvio** | Liga ou desliga, pelo control bus, um caminho extra de validação ou depuração | Passar as mensagens de um vendedor por um validador durante um incidente |
+| **Mensagem de teste** | Injeta mensagens sintéticas e confere se chegam do outro lado | Um pedido falso marcado como teste a cada minuto, retirado antes do ERP do vendedor, com alerta se não chegar |
+
+Hoje boa parte disso vem do [rastreamento distribuído](../../open-specs/opentelemetry/): o contexto de trace viaja nos cabeçalhos da mensagem, e o backend de traces reconstrói o caminho a partir dos registros de cada etapa, fazendo o papel do histórico. O message store e o control bus continuam sendo decisões de desenho da integração.
+
+<Pitfall title="Confirmar antes de gravar">
+Um consumidor que confirma a mensagem assim que a recebe e só depois grava no banco perde a mensagem se cair entre os dois passos. Confirme depois do efeito gravado e torne o processamento idempotente para tolerar a reentrega.
+</Pitfall>
+
+<Pitfall title="Message store com dados pessoais sem prazo">
+Guardar cópias de todas as mensagens ajuda a investigar, mas acumula CPF, endereço e dados de pagamento por tempo indeterminado. Defina retenção, mascare campos sensíveis antes de guardar e controle quem consulta o store.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Gateways isolam o código de negócio do broker e permitem testar sem infraestrutura.',
+    'Wire tap, histórico e message store tornam um fluxo assíncrono investigável.',
+    'O control bus permite reagir a incidentes em produção sem deploy.',
+  ]}
+  cons={[
+    'Cópias e históricos aumentam o volume de dados e o custo de armazenamento.',
+    'O control bus é um canal poderoso que precisa de autenticação e auditoria.',
+    'Mais componentes no caminho da mensagem acrescentam latência e pontos de falha.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Integrações críticas em que é preciso responder "onde está a mensagem X".',
+    'Fluxos com parceiros externos que às vezes precisam ser pausados ou desviados.',
+    'Código de negócio que precisa ser testado sem depender de um broker real.',
+  ]}
+  avoid={[
+    'Um único consumidor simples, em que logs e métricas do broker já bastam.',
+    'Guardar todas as mensagens para sempre só por precaução, sem necessidade de consulta.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um wire tap?', a: 'Um ponto no fluxo que copia cada mensagem para um canal secundário, para auditoria ou depuração, sem alterar o caminho principal.' },
+    { q: 'Por que usar um gateway de mensageria no código de negócio?', a: 'Para que o código chame uma interface do domínio em vez do cliente do broker. Trocar de broker ou testar sem broker vira trocar a implementação do gateway.' },
+    { q: 'Consumidor que busca ou que recebe?', a: 'Que busca quando o consumidor precisa controlar o próprio ritmo, como um ERP lento. Que recebe quando a latência importa, com um limite de mensagens em voo para não ser sobrecarregado.' },
+    { q: 'O que acontece se a integração de um vendedor começa a falhar em massa?', a: 'Com uma fila e um consumidor por vendedor, a operação manda pelo control bus um comando que pausa só o consumidor daquele vendedor. As mensagens dele se acumulam na fila e os outros seguem normalmente, sem deploy.' },
+  ]}
+/>
+
+<Related slugs={['integration/messages-channels', 'distributed-patterns/idempotent-consumer', 'reliability/observability', 'open-specs/opentelemetry']} />
+
+## Para aprofundar
+
+- Gregor Hohpe e Bobby Woolf, [*System Management*](https://www.enterpriseintegrationpatterns.com/patterns/messaging/SystemManagementIntro.html): wire tap, control bus e message store no site dos autores.
+- Apache Camel, [*Wire Tap*](https://camel.apache.org/components/latest/eips/wireTap-eip.html): o padrão num framework de integração.

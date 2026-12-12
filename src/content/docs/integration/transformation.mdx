@@ -1,0 +1,109 @@
+---
+title: Transformação de mensagens
+description: Como integrar sistemas que falam formatos diferentes com tradutor, enriquecedor, filtro de conteúdo, normalizador e modelo canônico, e quando o modelo canônico atrapalha.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Cada sistema tem seu formato: uma transportadora responde XML, outra JSON, outra um CSV por FTP. O **tradutor** converte de um formato para outro; o **enriquecedor** busca dados que faltam; o **filtro de conteúdo** remove o que o destino não deve ver; o **normalizador** recebe vários formatos de entrada e entrega um só. Um **modelo canônico** reduz o número de tradutores de N × M para N + M, (N origens, M consumidores), mas cobra caro se virar um modelo único da empresa inteira: ele vale dentro de um domínio, não entre todos.
+</TLDR>
+
+## O problema
+
+O marketplace trabalha com 6 transportadoras. Cada uma devolve o rastreio num formato: uma manda XML com `<cdStatus>07</cdStatus>`, outra JSON com `"status": "IN_TRANSIT"`, outra um CSV a cada hora. Os sistemas que consomem rastreio são 4: app do cliente, atendimento, financeiro e analytics.
+
+Se cada consumidor traduzir cada transportadora, são 6 × 4 = 24 tradutores, e uma mudança no XML de uma transportadora quebra 4 times. A transformação precisa ficar num lugar só, com um formato comum do lado de dentro.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Transportadora A XML, Normalizador um tradutor por origem, Transportadora B JSON, Transportadora C CSV via FTP, Canal de rastreio formato canônico, App do cliente, Atendimento, Financeiro, Analytics.
+    T1["Transportadora A<br/>XML"] --> NZ["Normalizador<br/>um tradutor por origem"]
+    T2["Transportadora B<br/>JSON"] --> NZ
+    T3["Transportadora C<br/>CSV via FTP"] --> NZ
+    NZ --> CN[["Canal de rastreio<br/>formato canônico"]]
+    CN --> AP["App do cliente"]
+    CN --> AT["Atendimento"]
+    CN --> FI["Financeiro"]
+    CN --> AN["Analytics"]
+```
+
+1. O **normalizador** usa um router para identificar a origem de cada mensagem e aplica o tradutor daquela transportadora.
+2. Todas saem num formato **canônico** do domínio de entregas, por exemplo `{ "remessaId", "status": "EM_TRANSITO", "ocorridoEm" }`, com uma tabela que mapeia `07` e `IN_TRANSIT` para `EM_TRANSITO`.
+3. Os consumidores leem só o formato canônico. Uma transportadora nova é um tradutor novo, não 4.
+
+Com o modelo canônico, a conta cai de 6 × 4 = 24 tradutores para no máximo 6 + 4 = 10: um de cada transportadora para o formato canônico e um do canônico para o formato de cada consumidor. Aqui os 4 consumidores leem o canônico direto, então bastam 6.
+
+## Os padrões de transformação
+
+| Padrão | O que faz | Exemplo |
+|---|---|---|
+| **Tradutor** | Converte estrutura e vocabulário de um formato para outro | XML da transportadora A para o JSON interno |
+| **Enriquecedor** | Busca dados que faltam em outra fonte e os acrescenta | A mensagem traz só `cep`; o enriquecedor acrescenta cidade e região |
+| **Filtro de conteúdo** | Remove campos que o destino não precisa ou não pode ver | Tirar CPF e endereço antes de mandar ao analytics |
+| **Envelope wrapper** | Embrulha a mensagem inteira, cabeçalhos e corpo, dentro de outra para atravessar um sistema intermediário e a desembrulha na saída; não confundir com o envelope de cabeçalhos da [nota de mensagens](../messages-channels/) | Cabeçalhos de segurança exigidos pela rede do parceiro |
+| **Claim check** | Troca um anexo grande por uma referência | Foto do comprovante de entrega vai para o object storage ([veja a nota](../../communication/messaging-patterns/)) |
+| **Normalizador** | Combina um router com vários tradutores para chegar a um formato | As 6 transportadoras viram um formato de rastreio |
+
+## Até onde vai o modelo canônico
+
+O modelo canônico funciona bem **dentro de um domínio**: rastreio de entregas, por exemplo. O problema aparece quando a empresa tenta um modelo único de "Cliente" ou "Pedido" para todos os sistemas. Vendas, financeiro e logística entendem "pedido" de formas diferentes, e o modelo vira a união de todos os campos, que ninguém entende inteiro e todos precisam aprovar para mudar.
+
+A saída que o [DDD estratégico](../../domains-teams/strategic-ddd/) propõe é um modelo por contexto, com tradução nas fronteiras: a **camada anticorrupção** é, no fundo, um tradutor que protege o modelo interno do formato de fora.
+
+<Pitfall title="Modelo canônico da empresa inteira">
+Um modelo único de "Pedido" para todos os times cresce com os campos de cada um e passa a exigir aprovação de todos para qualquer mudança. Os times contornam com campos genéricos como `extra1` e o modelo perde o sentido. Defina modelos canônicos por domínio e traduza nas fronteiras.
+</Pitfall>
+
+<Pitfall title="Enriquecedor que derruba a fonte">
+Um enriquecedor que consulta o cadastro de CEP para cada mensagem multiplica a carga sobre esse serviço no primeiro pico de rastreio. Use cache para dados que mudam pouco, limite a vazão das consultas e decida o que fazer quando a fonte não responde: seguir sem o dado ou esperar.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Mudanças no formato de um parceiro ficam isoladas num tradutor, sem atingir os consumidores.',
+    'O modelo canônico de um domínio reduz o número de tradutores de N × M para N + M, com N origens e M consumidores.',
+    'Filtros de conteúdo garantem que dados sensíveis não cheguem a quem não deve vê-los.',
+  ]}
+  cons={[
+    'Cada tradução pode perder informação que o formato de destino não representa.',
+    'Um modelo canônico amplo demais vira gargalo de governança entre times.',
+    'Enriquecedores criam dependências de leitura em outros sistemas no caminho da mensagem.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Vários parceiros externos que enviam o mesmo tipo de informação em formatos diferentes.',
+    'Proteger o modelo interno de um serviço do formato de sistemas legados ou de terceiros.',
+    'Remover dados pessoais antes de enviar mensagens para analytics ou parceiros.',
+  ]}
+  avoid={[
+    'Unificar à força conceitos que significam coisas diferentes para cada time.',
+    'Transformações que precisam de regra de negócio, que pertencem ao serviço dono do dado.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um normalizador?', a: 'Um router seguido de um tradutor por origem: identifica de onde veio cada mensagem e a converte, para que formatos diferentes saiam num formato único.' },
+    { q: 'Por que um modelo canônico reduz o número de tradutores?', a: 'Com N origens e M consumidores, cada origem traduz uma vez para o formato comum e cada consumidor lê dele: no máximo N + M tradutores em vez de um para cada par, N × M.' },
+    { q: 'Modelo canônico da empresa ou modelo por contexto?', a: 'Modelo por contexto, com tradução nas fronteiras. Um modelo único da empresa mistura significados diferentes do mesmo termo e exige que todos os times aprovem cada mudança.' },
+    { q: 'O que acontece se uma transportadora muda o código de status no XML?', a: 'Só o tradutor daquela transportadora muda. Os consumidores continuam lendo o formato canônico e nem percebem a mudança.' },
+  ]}
+/>
+
+<Related slugs={['integration/messages-channels', 'integration/routing', 'domains-teams/strategic-ddd', 'open-specs/schema-evolution']} />
+
+## Para aprofundar
+
+- Gregor Hohpe e Bobby Woolf, [*Message Transformation*](https://www.enterpriseintegrationpatterns.com/patterns/messaging/MessageTransformationIntro.html): os padrões de transformação no site dos autores.
+- Apache Camel, [*Content Enricher*](https://camel.apache.org/components/latest/eips/content-enricher.html): enriquecimento num framework de integração.

@@ -1,0 +1,124 @@
+---
+title: Mensagens e canais
+description: Os quatro estilos de integração entre sistemas e as peças básicas da mensageria, com tipos de canal, tipos de mensagem e o envelope que acompanha cada uma.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Sistemas se integram de quatro formas: **troca de arquivos**, **banco compartilhado**, **chamada remota** e **mensageria**. A mensageria desacopla no tempo: quem envia não espera quem recebe estar no ar. As peças são o **canal** e a **mensagem**. O canal pode ser **ponto a ponto** (um consumidor por mensagem) ou **publish/subscribe** (uma cópia para cada assinante). A mensagem é um **comando**, um **evento** ou um **documento**. Cada mensagem leva um **envelope** de cabeçalhos com identificador, correlação e validade.
+</TLDR>
+
+## O problema
+
+Um marketplace precisa avisar o ERP de cada vendedor quando um pedido é pago, pedir coleta à transportadora e conciliar com o gateway de pagamento. O ERP do vendedor fica fora do ar de madrugada, a transportadora aceita ~5 pedidos por segundo e o gateway leva até 8 s para responder nos dias de pico.
+
+Se a loja chamar cada sistema diretamente e esperar, uma janela de manutenção no ERP derruba a finalização de compra. Se gravar tudo numa tabela que os outros leem, qualquer mudança de coluna quebra três times. A integração precisa de um meio-termo entre "chamar e esperar" e "compartilhar tudo".
+
+## Os quatro estilos de integração
+
+| Estilo | Como funciona | Acoplamento | Quando faz sentido |
+|---|---|---|---|
+| **Troca de arquivos** | Um sistema gera um arquivo, o outro importa em lote | Baixo no tempo, alto no formato | Conciliação diária, parceiros que só aceitam CSV ou EDI (padrão de troca eletrônica de documentos entre empresas) |
+| **Banco compartilhado** | Os dois leem e escrevem nas mesmas tabelas | Muito alto: o esquema vira contrato | Quase nunca entre times diferentes |
+| **Chamada remota** | Um sistema chama a API do outro e espera a resposta | Alto no tempo: os dois precisam estar no ar | Consultas que precisam de resposta imediata |
+| **Mensageria** | Um sistema publica num canal de um broker (o servidor que guarda e entrega as mensagens, como RabbitMQ ou Kafka) e segue; o outro consome quando puder | Baixo no tempo, médio no formato | Notificar, pedir trabalho, absorver picos e indisponibilidade |
+
+Na prática, um sistema usa vários estilos: chamada remota para consultar o frete na tela, mensageria para avisar o ERP, arquivo para a conciliação do fim do dia.
+
+## Canais
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Canais
+    accDescr: Elementos: Loja, comando ReservarColeta, Canal ponto a ponto coletas, Integração com transportadora, evento PedidoPago, Canal publish/subscribe pedidos, Integração com ERP do vendedor, Emissor de nota fiscal, Analytics.
+    LJ["Loja"] -->|"comando ReservarColeta"| CP[["Canal ponto a ponto<br/>coletas"]]
+    CP --> TR["Integração com<br/>transportadora"]
+    LJ -->|"evento PedidoPago"| PS[["Canal publish/subscribe<br/>pedidos"]]
+    PS --> ERP["Integração com<br/>ERP do vendedor"]
+    PS --> NF["Emissor de<br/>nota fiscal"]
+    PS --> AN["Analytics"]
+```
+
+- **Ponto a ponto**: cada mensagem é consumida por um único receptor. Várias instâncias podem ler o mesmo canal para dividir a carga, mas cada coleta é pedida uma vez só.
+- **Publish/subscribe**: cada assinante recebe sua cópia. Adicionar o analytics não muda a loja.
+- **Um canal por tipo de dado**: misturar pedidos e devoluções no mesmo canal obriga todo consumidor a inspecionar e descartar o que não entende.
+- **Canal de mensagens inválidas**: mensagens que não podem ser lidas (JSON quebrado, campo obrigatório ausente) vão para um canal à parte, em vez de travar o consumidor. É diferente da [dead letter queue](../../communication/messaging-patterns/), que guarda mensagens válidas cujo processamento falhou várias vezes.
+- **Adaptador de canal**: um componente que liga um sistema que não fala mensageria (um ERP antigo, um FTP) ao canal, traduzindo para dentro e para fora.
+
+## Tipos de mensagem e o envelope
+
+O mesmo pedido pode viajar com três intenções diferentes:
+
+- **Comando**: pede que alguém faça algo e tem um destinatário. `ReservarColeta`. Pode ser recusado.
+- **Evento**: avisa que algo aconteceu e não sabe quem vai ouvir. `PedidoPago`. Não se recusa um fato.
+- **Documento**: transfere dados sem dizer o que fazer com eles, muitas vezes como resposta a uma consulta. A lista de preços do dia.
+
+O **envelope** são os cabeçalhos que a infraestrutura lê sem abrir o corpo:
+
+```json
+{
+  "id": "msg-7f3a",
+  "tipo": "ReservarColeta",
+  "correlacaoId": "pedido-48213",
+  "respostaPara": "loja.respostas",
+  "expiraEm": "2026-12-12T18:30:00Z",
+  "dados": { "pedidoId": "48213", "cep": "01310-100" }
+}
+```
+
+O `id` permite descartar duplicatas, o `correlacaoId` liga todas as mensagens de um mesmo pedido, o `respostaPara` diz onde entregar a resposta de um comando e o `expiraEm` evita pedir uma coleta para um pedido que já foi cancelado. O [CloudEvents](../../open-specs/cloudevents/) padroniza parte desses campos (`id`, `type`, `source`, `time`) de forma interoperável; correlação, endereço de resposta e validade vêm de extensões ou do protocolo, como `correlation-id`, `reply-to` e `expiration` no AMQP.
+
+<Pitfall title="Comando disfarçado de evento">
+Um evento chamado `EnviarEmailDeBoasVindas` diz a um consumidor específico o que fazer, e o produtor passa a depender de que ele exista. Quando um evento tem nome no imperativo e um único consumidor possível, ele é um comando: modele-o como tal, num canal ponto a ponto, com resposta ou erro.
+</Pitfall>
+
+<Pitfall title="Banco compartilhado como integração">
+Ler a tabela de pedidos de outro time parece rápido, mas transforma cada coluna num contrato público. Uma migração de esquema passa a exigir coordenação entre todos os leitores. Publique eventos ou exponha uma API, e deixe o banco como detalhe interno.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Quem envia não depende de quem recebe estar no ar no mesmo momento.',
+    'Canais publish/subscribe permitem novos consumidores sem mudar o produtor.',
+    'Filas absorvem picos e protegem sistemas lentos, como um ERP ou uma transportadora.',
+  ]}
+  cons={[
+    'O fluxo fica assíncrono e espalhado, mais difícil de seguir e de depurar do que uma chamada.',
+    'O formato da mensagem vira contrato e precisa evoluir sem quebrar consumidores.',
+    'Exige infraestrutura de broker e cuidado com duplicatas, ordem e mensagens inválidas.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Avisar outros sistemas de fatos do negócio sem esperar por eles.',
+    'Pedir trabalho a sistemas lentos ou instáveis, absorvendo picos numa fila.',
+    'Integrar sistemas de times ou empresas diferentes com ciclos de deploy independentes.',
+  ]}
+  avoid={[
+    'Consultas em que o usuário espera a resposta na tela, como calcular o frete.',
+    'Dois módulos do mesmo serviço, que podem se chamar diretamente.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é o envelope de uma mensagem?', a: 'Os cabeçalhos que a infraestrutura lê sem abrir o corpo, como identificador, tipo, correlação, endereço de resposta e validade.' },
+    { q: 'Por que usar um canal por tipo de dado?', a: 'Para que cada consumidor receba só o que entende. Num canal misto, todos precisam inspecionar e descartar mensagens que não são suas.' },
+    { q: 'Canal ponto a ponto ou publish/subscribe?', a: 'Ponto a ponto quando cada mensagem deve ser tratada uma vez por um receptor, como pedir uma coleta. Publish/subscribe quando vários interessados devem receber cada um sua cópia, como o evento de pedido pago.' },
+    { q: 'O que acontece se uma mensagem com JSON quebrado chega ao consumidor?', a: 'Sem um canal de mensagens inválidas, ela é reentregue e falha a cada tentativa, gastando o consumidor; numa fila ordenada ou partição, bloqueia todas as seguintes. Com ele, a mensagem é desviada para análise e o consumo segue.' },
+  ]}
+/>
+
+<Related slugs={['communication/messaging', 'communication/messaging-patterns', 'open-specs/cloudevents', 'decisions/sync-or-async']} />
+
+## Para aprofundar
+
+- Gregor Hohpe e Bobby Woolf, [*Enterprise Integration Patterns*](https://www.enterpriseintegrationpatterns.com/patterns/messaging/): o catálogo de padrões no site dos autores.
+- Apache Camel, [*Enterprise Integration Patterns*](https://camel.apache.org/components/latest/eips/enterprise-integration-patterns.html): os padrões implementados num framework de integração.

@@ -1,0 +1,103 @@
+---
+title: Endpoints and operations
+description: Connecting code to messaging with gateways and transactional consumers, and operating flows with wire tap, message history, message store and control bus.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Endpoints** are where business code meets messaging. A **gateway** hides the broker behind a domain interface; a **transactional consumer** only acknowledges the message after storing the effect; consumers can **poll** for messages at their own pace or **be driven** as messages arrive. To operate the flows, the **wire tap** copies messages for inspection without changing the flow, the **message history** records where a message has been, the **message store** keeps copies for lookup and the **control bus** starts, stops and reconfigures components in production.
+</TLDR>
+
+## The problem
+
+The ERP integration team gets a ticket: "order 48213 never reached the seller". The order went through the splitter, the router and the translator, but nobody knows at which step it stopped. Business code is full of direct calls to the broker client, tests need a real broker, and switching off a misbehaving seller's integration takes a deploy.
+
+Integration without well-designed endpoints is tied to the broker. Without operations tooling, an asynchronous flow becomes a black box.
+
+## Endpoints: connecting code to the channel
+
+- **Messaging gateway**: business code calls `notifySeller(order)`, and the gateway builds the message, picks the channel and publishes. Switching brokers or testing without one becomes a matter of swapping the gateway's implementation.
+- **Transactional consumer**: the consumer stores the effect and only then acknowledges the message to the broker (the ack, which removes it from the queue). If it crashes between storing and acknowledging, the broker delivers the message again. Together with an [idempotent consumer](../../distributed-patterns/idempotent-consumer/), redelivery does not duplicate the effect.
+- **Polling or event-driven**: a **polling** consumer asks for the next message when it is free and controls its own pace; an **event-driven** consumer is called by the broker as soon as a message arrives and needs a cap on in-flight messages, such as [AMQP](../../protocols/amqp/) prefetch (the maximum number of unacknowledged messages the broker pushes to one consumer).
+- **Competing consumers**: several instances read the same channel to share the load ([see the note](../../communication/messaging-patterns/)).
+- **Durable subscriber**: the broker keeps a disconnected subscriber's messages and delivers them when it returns, instead of dropping them.
+
+## Operations: seeing and controlling the flow
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Operations: seeing and controlling the flow
+    accDescr: Elements: Router, Wire tap, ERP translator one consumer per seller, copy, Message store, ERP integration, Control bus, pause seller 17, Tracking dashboard by orderId.
+    RT["Router"] --> WT["Wire tap"]
+    WT --> TD["ERP translator<br/>one consumer per seller"]
+    WT -.->|"copy"| MS[("Message store")]
+    TD --> ERP["ERP integration"]
+    CB["Control bus"] -.->|"pause seller 17"| TD
+    MS --> PN["Tracking dashboard<br/>by orderId"]
+```
+
+| Pattern | What it does | Example |
+|---|---|---|
+| **Wire tap** | Copies every message to a secondary channel without changing the main flow | Copy everything entering the translator for auditing |
+| **Message history** | Each stage appends its name and time to a header | In the copy kept in the message store, see that order 48213 passed the router and never reached the translator |
+| **Message store** | Keeps copies of messages for lookup and reprocessing | Find every message for an `orderId` |
+| **Control bus** | A channel of administrative commands for the components | Pause seller 17's integration without a deploy |
+| **Detour** | Turns an extra validation or debugging path on or off through the control bus | Route one seller's messages through a validator during an incident |
+| **Test message** | Injects synthetic messages and checks they arrive on the other side | A fake order marked as a test every minute, removed before the seller's ERP, with an alert if it does not arrive |
+
+Much of this now comes from [distributed tracing](../../open-specs/opentelemetry/): the trace context travels in message headers, and the tracing backend rebuilds the path from each stage's records, playing the role of the history. The message store and the control bus remain design decisions of the integration.
+
+<Pitfall title="Acknowledging before storing">
+A consumer that acknowledges the message as soon as it arrives and only then writes to the database loses the message if it crashes between the two steps. Acknowledge after the effect is stored and make processing idempotent to tolerate redelivery.
+</Pitfall>
+
+<Pitfall title="A message store with personal data and no retention">
+Keeping copies of every message helps investigations, but it piles up tax IDs, addresses and payment data indefinitely. Set a retention period, mask sensitive fields before storing and control who can query the store.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Gateways isolate business code from the broker and allow testing without infrastructure.',
+    'Wire tap, history and message store make an asynchronous flow investigable.',
+    'The control bus lets you react to production incidents without a deploy.',
+  ]}
+  cons={[
+    'Copies and histories increase data volume and storage cost.',
+    'The control bus is a powerful channel that needs authentication and auditing.',
+    'More components in the message path add latency and failure points.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Critical integrations where you must answer "where is message X".',
+    'Flows with external partners that sometimes need to be paused or rerouted.',
+    'Business code that must be tested without depending on a real broker.',
+  ]}
+  avoid={[
+    'A single simple consumer, where the broker\'s logs and metrics are enough.',
+    'Keeping every message forever just in case, with no need to look them up.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a wire tap?', a: 'A point in the flow that copies every message to a secondary channel, for auditing or debugging, without changing the main path.' },
+    { q: 'Why use a messaging gateway in business code?', a: 'So the code calls a domain interface instead of the broker client. Switching brokers or testing without one becomes a matter of swapping the gateway\'s implementation.' },
+    { q: 'Polling or event-driven consumer?', a: 'Polling when the consumer needs to control its own pace, such as a slow ERP. Event-driven when latency matters, with a cap on in-flight messages so it is not overwhelmed.' },
+    { q: 'What happens if one seller\'s integration starts failing en masse?', a: 'With one queue and one consumer per seller, operations send a control bus command that pauses only that seller\'s consumer. Its messages pile up in its queue and the other sellers carry on normally, with no deploy.' },
+  ]}
+/>
+
+<Related slugs={['integration/messages-channels', 'distributed-patterns/idempotent-consumer', 'reliability/observability', 'open-specs/opentelemetry']} />
+
+## Further reading
+
+- Gregor Hohpe and Bobby Woolf, [*System Management*](https://www.enterpriseintegrationpatterns.com/patterns/messaging/SystemManagementIntro.html): wire tap, control bus and message store on the authors' site.
+- Apache Camel, [*Wire Tap*](https://camel.apache.org/components/latest/eips/wireTap-eip.html): the pattern in an integration framework.
