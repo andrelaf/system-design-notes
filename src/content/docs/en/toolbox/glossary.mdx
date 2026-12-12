@@ -162,5 +162,14 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Inverse Conway maneuver', def: 'Designing team structure to match the desired architecture, so that communication between teams produces that architecture.', see: 'exercises/domains-teams' },
     { term: 'Deployment rework rate', def: 'The share of deploys that were unplanned and only existed to fix an incident.', see: 'exercises/delivery' },
     { term: 'Tenant catalog', def: 'A table saying which database or environment each tenant lives in, used to route requests and move customers between models.', see: 'decisions/tenancy-model' },
+    { term: 'Checkpoint', def: 'The moment the database writes changed pages to disk and marks how far the log has been applied, shortening recovery after a crash.', see: 'databases/write-path' },
+    { term: 'Group commit', def: 'A technique in which several transactions reaching commit at almost the same time share a single fsync of the log.', see: 'databases/write-path' },
+    { term: 'Write amplification', def: 'The ratio between the bytes the engine writes to disk and the bytes the application asked to write.', see: 'databases/btree-lsm' },
+    { term: 'Compaction (LSM)', def: 'A background process that merges sorted files, keeps only the newest version of each key and drops old tombstones.', see: 'databases/btree-lsm' },
+    { term: 'VACUUM', def: 'The PostgreSQL process that removes dead row versions and freezes old ones to prevent transaction counter wraparound.', see: 'databases/mvcc-internals' },
+    { term: 'Undo log', def: 'Where InnoDB keeps the previous version of each changed row, used for rollback and for reads from old snapshots.', see: 'databases/mvcc-internals' },
+    { term: 'Vectorized execution', def: 'Processing data in blocks of thousands of values of the same type, applying each operation to the whole block.', see: 'databases/analytical-engines' },
+    { term: 'Zone map', def: 'The minimum and maximum stored for each block of a column, which let the engine skip blocks that cannot match the filter.', see: 'databases/analytical-engines' },
+    { term: 'Shard per core', def: 'An architecture in which each CPU core has one thread that owns its slice of data, memory and I/O, sharing no state.', see: 'databases/modern-databases' },
   ]}
 />

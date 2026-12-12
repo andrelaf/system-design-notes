@@ -1,0 +1,117 @@
+---
+title: MVCC por dentro
+description: Onde os bancos guardam as versões antigas das linhas, por que alguém precisa limpá-las e como uma transação esquecida aberta degrada o banco inteiro.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Com **MVCC** (controle de concorrência multiversão), leitores não esperam escritores: cada transação (ou cada comando, em READ COMMITTED) lê a versão de cada linha que era válida quando ela começou. Isso exige guardar **versões antigas** enquanto alguém ainda pode precisar delas, e **limpá-las** depois. Os bancos diferem em onde guardam essas versões: o **PostgreSQL** grava a versão nova na própria tabela e depende do **VACUUM**; o **InnoDB**, do MySQL, altera a linha no lugar e guarda a versão velha num **log de undo**; motores LSM mantêm as versões nos arquivos até a **compactação**. Em todos eles, uma **transação longa** impede a limpeza.
+</TLDR>
+
+## O problema
+
+Às 9h, um relatório financeiro abre uma transação em REPEATABLE READ, para ver uma foto consistente dos dados. Por um erro no código, ela nunca é fechada. A conexão fica no estado "ociosa dentro de transação" (*idle in transaction*). Ao longo do dia, a tabela de saldos, que recebe 3 mil atualizações por segundo, cresce de 2 GB para 40 GB, e consultas que levavam 5 ms passam a levar 300 ms. Nada mudou no volume de dados de verdade.
+
+O banco está guardando cada versão antiga de cada saldo atualizado desde as 9h, porque aquela transação esquecida ainda pode, em tese, querer ler o mundo como ele era às 9h. A [nota de níveis de isolamento](../../data/isolation-levels/) explica o que o MVCC garante. Esta explica o que ele custa.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: UPDATE do saldo, PostgreSQL, Versão nova na tabela, Versão velha fica morta na tabela, VACUUM remove, InnoDB, Linha alterada no lugar, Versão velha vai para o undo, Purge remove.
+    UP(["UPDATE do saldo"]) --> PGN
+    UP --> INN
+    subgraph PG["PostgreSQL"]
+        PGN["Versão nova<br/>na tabela"] --> PGO["Versão velha fica<br/>morta na tabela"]
+        PGO --> VAC["VACUUM remove"]
+    end
+    subgraph INO["InnoDB"]
+        INN["Linha alterada<br/>no lugar"] --> UND["Versão velha<br/>vai para o undo"]
+        UND --> PUR["Purge remove"]
+    end
+```
+
+Em todo MVCC, cada transação recebe uma **foto** (*snapshot*): a lista de transações cujas mudanças ela pode ver. Ao ler uma linha, o banco escolhe a versão mais nova que pertence a essa foto. A limpeza só pode remover uma versão quando **nenhuma** foto aberta ainda precisa dela, e por isso a transação aberta mais antiga define o que pode ser removido.
+
+## PostgreSQL: versões na própria tabela
+
+Cada linha gravada (*tuple*) carrega dois números: a transação que a criou (`xmin`) e a que a apagou ou substituiu (`xmax`). Um `UPDATE` não altera a linha: grava uma **versão nova** e marca a antiga com `xmax`. A antiga continua ocupando espaço na tabela até ser declarada morta e removida pelo **VACUUM**, que o **autovacuum** roda automaticamente.
+
+- **Índices também sofrem**: cada versão nova costuma precisar de entradas novas em todos os índices da tabela. A exceção é o **HOT update** (*heap-only tuple*): se nenhuma coluna indexada mudou e há espaço livre na mesma página, a versão nova fica na mesma página e os índices não mudam. Deixar espaço livre nas páginas (`fillfactor` abaixo de 100) aumenta a chance de HOT.
+- **O contador de transações dá a volta**: o ID de transação tem 32 bits. Os IDs são comparados em círculo: cerca de 2 bilhões ficam "no passado" e 2 bilhões "no futuro". Por isso, o VACUUM precisa **congelar** as linhas antigas, marcando-as como visíveis para todos sem depender do ID, antes que a distância chegue a 2 bilhões; o autovacuum força isso a partir de 200 milhões, por padrão. Se isso for bloqueado por tempo demais, o banco para de aceitar escritas para se proteger.
+
+## InnoDB: alterar no lugar, guardar o passado no undo
+
+No InnoDB, a tabela é organizada pela chave primária, e um `UPDATE` **altera a linha no lugar**. Antes, a versão anterior é copiada para o **log de undo**, e a linha guarda um ponteiro para ela. Uma transação que precisa de uma versão antiga segue esses ponteiros, desfazendo as mudanças uma a uma até chegar à versão da sua foto.
+
+A limpeza é feita pelo **purge**, que descarta o undo que nenhuma foto usa mais. A tabela incha bem menos que no PostgreSQL, mas o custo aparece em outro lugar: com uma transação longa, as cadeias de undo crescem (a métrica *history list length* mostra isso), e cada leitura que precisa de uma versão antiga percorre uma cadeia maior.
+
+## Outros motores
+
+| Motor | Onde ficam as versões antigas | Quem limpa | Sintoma de transação longa |
+|---|---|---|---|
+| **PostgreSQL** | Na própria tabela e nos índices | VACUUM | Tabela e índices incham; risco de esgotar IDs de transação |
+| **InnoDB** (MySQL) | No log de undo | Purge | Undo cresce e leituras antigas ficam lentas |
+| **WiredTiger** (MongoDB) | Em memória e num arquivo de histórico | O próprio motor, à medida que as fotos fecham | Pressão no cache; o MongoDB aborta transações que passam de 60 s, por padrão |
+| **LSM** (RocksDB, Cassandra) | Como entradas a mais nos arquivos ordenados | Compactação | Versões e lápides acumuladas, leituras mais caras |
+
+<Pitfall title="Transação esquecida aberta">
+Uma conexão abre uma transação, faz uma escrita (ou uma leitura em REPEATABLE READ) e fica ociosa, por um erro no código ou uma sessão de console esquecida. Enquanto ela existir, nenhuma versão substituída depois do início dela pode ser limpa, em nenhuma tabela, e o banco inteiro degrada. Configure um tempo máximo para conexões ociosas dentro de transação (no PostgreSQL, `idle_in_transaction_session_timeout`), monitore a idade da transação mais antiga e alerte sobre ela.
+</Pitfall>
+
+<Pitfall title="Tabela de atualizações intensas sem ajuste de autovacuum">
+Uma tabela de saldos com 50 milhões de linhas, atualizada milhares de vezes por segundo, usa os limites padrão do autovacuum, que só dispara quando cerca de 20% das linhas estão mortas: 10 milhões de versões mortas. O VACUUM roda tarde, a tabela incha e cada leitura passa por versões mortas. Ajuste o autovacuum por tabela para rodar mais cedo e com mais frequência, e verifique se os updates estão sendo HOT.
+</Pitfall>
+
+<Pitfall title="Relatório longo no primário">
+Uma consulta analítica de 2 horas roda no banco primário. Ela segura a limpeza durante as 2 horas, como a transação esquecida. Rode relatórios longos numa réplica com `hot_standby_feedback` desligado (aceitando que uma consulta muito longa possa ser cancelada) ou mova-os para um banco analítico (veja [OLTP e OLAP](../../data-advanced/oltp-olap/)).
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Leitores e escritores não se bloqueiam, o que mantém a latência baixa com muita concorrência.',
+    'Cada transação vê uma foto consistente dos dados, o que permite relatórios e backups sem travar a escrita.',
+    'O mesmo mecanismo sustenta os níveis de isolamento por snapshot e as leituras em réplicas.',
+  ]}
+  cons={[
+    'Versões antigas ocupam espaço e precisam de um processo de limpeza que consome CPU e I/O.',
+    'Uma única transação longa degrada o banco inteiro, não só as tabelas que ela tocou.',
+    'Cada motor tem seus sintomas e ajustes próprios, como inchaço, undo crescente ou esgotamento de IDs.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Diagnosticar tabelas que crescem sem crescer os dados, ou leituras que ficam lentas ao longo do dia.',
+    'Definir limites de duração de transações e de conexões ociosas.',
+    'Escolher onde rodar relatórios longos e backups lógicos sem prejudicar o tráfego transacional.',
+  ]}
+  avoid={[
+    'Desligar o autovacuum para "ganhar desempenho": a conta chega depois, com inchaço e risco de parar as escritas.',
+    'Segurar transações abertas durante chamadas de rede ou interações do usuário.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que faz o VACUUM no PostgreSQL?', a: 'Remove as versões de linhas que nenhuma transação aberta ainda pode ver e congela as antigas, para liberar espaço e evitar que o contador de IDs de transação dê a volta.' },
+    { q: 'Por que uma transação longa prejudica tabelas que ela nem tocou?', a: 'Porque a limpeza só pode descartar versões que nenhuma foto aberta usa, e a foto da transação mais antiga vale para o banco inteiro.' },
+    { q: 'PostgreSQL ou InnoDB: onde fica a versão antiga depois de um UPDATE?', a: 'No PostgreSQL, na própria tabela, como uma linha morta até o VACUUM; no InnoDB, no log de undo, enquanto a linha é alterada no lugar.' },
+    { q: 'O que acontece se o VACUUM ficar impedido de congelar tabelas por muito tempo?', a: 'O contador de transações de 32 bits se aproxima da volta, e o PostgreSQL para de aceitar escritas para não confundir transações antigas com futuras.' },
+  ]}
+/>
+
+<Related slugs={['data/isolation-levels', 'data/acid-base', 'databases/write-path', 'data-advanced/oltp-olap']} />
+
+## Para aprofundar
+
+- Documentação do PostgreSQL, [*Routine Vacuuming*](https://www.postgresql.org/docs/current/routine-vacuuming.html).
+- Documentação do MySQL, [*InnoDB Multi-Versioning*](https://dev.mysql.com/doc/refman/8.4/en/innodb-multi-versioning.html).
+- Documentação do MongoDB, [*WiredTiger Storage Engine*](https://www.mongodb.com/docs/manual/core/wiredtiger/).

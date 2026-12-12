@@ -1,0 +1,117 @@
+---
+title: MVCC under the hood
+description: Where databases keep old row versions, why someone has to clean them up and how one forgotten open transaction degrades the whole database.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+With **MVCC** (multi-version concurrency control), readers don't wait for writers: each transaction (or each statement, under READ COMMITTED) reads the version of each row that was valid when it started. That means keeping **old versions** while anyone might still need them, and **cleaning them up** afterwards. Databases differ in where they keep those versions: **PostgreSQL** writes the new version into the table itself and relies on **VACUUM**; MySQL's **InnoDB** changes the row in place and keeps the old version in an **undo log**; LSM engines keep versions in their files until **compaction**. In all of them, a **long transaction** blocks the cleanup.
+</TLDR>
+
+## The problem
+
+At 9 am, a financial report opens a REPEATABLE READ transaction to see a consistent picture of the data. Because of a bug, it never gets closed. The connection sits in the "idle in transaction" state. Over the day, the balances table, which gets 3,000 updates per second, grows from 2 GB to 40 GB, and queries that took 5 ms now take 300 ms. Nothing changed in the real data volume.
+
+The database is keeping every old version of every balance updated since 9 am, because that forgotten transaction might, in principle, want to read the world as it was at 9 am. The [isolation levels note](../../data/isolation-levels/) explains what MVCC guarantees. This one explains what it costs.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: Balance UPDATE, PostgreSQL, New version in the table, Old version stays dead in the table, VACUUM removes it, InnoDB, Row changed in place, Old version goes to undo, Purge removes it.
+    UP(["Balance UPDATE"]) --> PGN
+    UP --> INN
+    subgraph PG["PostgreSQL"]
+        PGN["New version<br/>in the table"] --> PGO["Old version stays<br/>dead in the table"]
+        PGO --> VAC["VACUUM removes it"]
+    end
+    subgraph INO["InnoDB"]
+        INN["Row changed<br/>in place"] --> UND["Old version<br/>goes to undo"]
+        UND --> PUR["Purge removes it"]
+    end
+```
+
+In every MVCC system, each transaction gets a **snapshot**: the list of transactions whose changes it may see. When reading a row, the database picks the newest version that belongs to that snapshot. Cleanup can only remove a version once **no** open snapshot still needs it, which is why the oldest open transaction decides what can be removed.
+
+## PostgreSQL: versions in the table itself
+
+Each stored row (*tuple*) carries two numbers: the transaction that created it (`xmin`) and the one that deleted or replaced it (`xmax`). An `UPDATE` doesn't change the row: it writes a **new version** and stamps the old one with `xmax`. The old one keeps taking up space in the table until it is declared dead and removed by **VACUUM**, which **autovacuum** runs automatically.
+
+- **Indexes suffer too**: each new version usually needs new entries in every index on the table. The exception is the **HOT update** (*heap-only tuple*): if no indexed column changed and there is free space on the same page, the new version stays on that page and the indexes don't change. Leaving free space in pages (`fillfactor` below 100) raises the odds of HOT.
+- **The transaction counter wraps around**: transaction IDs are 32 bits. To avoid mistaking old transactions for future ones, VACUUM has to "freeze" every table, marking old rows as visible to everyone so their creating transaction ID no longer matters, before 2 billion transactions go by; autovacuum forces this from 200 million by default. If that is blocked for too long, the database stops accepting writes to protect itself.
+
+## InnoDB: change in place, keep the past in undo
+
+In InnoDB, the table is organized by the primary key, and an `UPDATE` **changes the row in place**. Before that, the previous version is copied to the **undo log**, and the row keeps a pointer to it. A transaction that needs an old version follows those pointers, undoing changes one by one until it reaches its snapshot's version.
+
+Cleanup is done by **purge**, which discards undo that no snapshot uses anymore. The table bloats far less than in PostgreSQL, but the cost shows up elsewhere: with a long transaction, undo chains grow (the *history list length* metric shows this), and every read that needs an old version walks a longer chain.
+
+## Other engines
+
+| Engine | Where old versions live | Who cleans up | Symptom of a long transaction |
+|---|---|---|---|
+| **PostgreSQL** | In the table itself and its indexes | VACUUM | Table and indexes bloat; risk of running out of transaction IDs |
+| **InnoDB** (MySQL) | In the undo log | Purge | Undo grows and old reads slow down |
+| **WiredTiger** (MongoDB) | In memory and in a history file | The engine itself, as snapshots close | Cache pressure; MongoDB aborts transactions older than 60 s by default |
+| **LSM** (RocksDB, Cassandra) | As extra entries in the sorted files | Compaction | Accumulated versions and tombstones, more expensive reads |
+
+<Pitfall title="A forgotten open transaction">
+A connection opens a transaction, makes a write (or a read under REPEATABLE READ) and sits idle, because of a bug or a forgotten console session. As long as it exists, no row version replaced after it started can be cleaned up, in any table, and the whole database degrades. Set a maximum time for idle connections inside a transaction (in PostgreSQL, `idle_in_transaction_session_timeout`), monitor the age of the oldest transaction and alert on it.
+</Pitfall>
+
+<Pitfall title="An update-heavy table with default autovacuum settings">
+A 50-million-row balances table, updated thousands of times per second, uses autovacuum's default thresholds, which only trigger once about 20% of rows are dead: 10 million dead versions. VACUUM runs late, the table bloats and every read wades through dead versions. Tune autovacuum per table to run earlier and more often, and check whether the updates are HOT.
+</Pitfall>
+
+<Pitfall title="A long report on the primary">
+A 2-hour analytical query runs on the primary database. It holds back cleanup for those 2 hours, just like the forgotten transaction. Run long reports on a replica with `hot_standby_feedback` off, accepting that a very long query may be cancelled, or move them to an analytical database (see [OLTP and OLAP](../../data-advanced/oltp-olap/)).
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Readers and writers don\'t block each other, which keeps latency low under heavy concurrency.',
+    'Each transaction sees a consistent snapshot, which allows reports and backups without blocking writes.',
+    'The same mechanism underpins snapshot isolation levels and reads on replicas.',
+  ]}
+  cons={[
+    'Old versions take up space and need a cleanup process that consumes CPU and I/O.',
+    'A single long transaction degrades the whole database, not just the tables it touched.',
+    'Each engine has its own symptoms and knobs, such as bloat, growing undo or running out of IDs.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Diagnosing tables that grow while the data doesn\'t, or reads that get slower over the day.',
+    'Setting limits on transaction duration and on idle connections.',
+    'Choosing where to run long reports and logical backups without hurting transactional traffic.',
+  ]}
+  avoid={[
+    'Turning off autovacuum "for performance": the bill comes later, with bloat and the risk of writes stopping.',
+    'Holding transactions open across network calls or user interactions.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does VACUUM do in PostgreSQL?', a: 'It removes row versions that no open transaction can still see and freezes old ones, to free space and keep the transaction ID counter from wrapping around.' },
+    { q: 'Why does a long transaction hurt tables it never touched?', a: 'Because cleanup can only discard versions no open snapshot uses, and the oldest transaction\'s snapshot applies to the whole database.' },
+    { q: 'PostgreSQL or InnoDB: where does the old version go after an UPDATE?', a: 'In PostgreSQL, it stays in the table as a dead row until VACUUM; in InnoDB, it goes to the undo log while the row is changed in place.' },
+    { q: 'What happens if VACUUM is prevented from freezing tables for too long?', a: 'The 32-bit transaction counter approaches wraparound, and PostgreSQL stops accepting writes so it doesn\'t mistake old transactions for future ones.' },
+  ]}
+/>
+
+<Related slugs={['data/isolation-levels', 'data/acid-base', 'databases/write-path', 'data-advanced/oltp-olap']} />
+
+## Further reading
+
+- PostgreSQL documentation, [*Routine Vacuuming*](https://www.postgresql.org/docs/current/routine-vacuuming.html).
+- MySQL documentation, [*InnoDB Multi-Versioning*](https://dev.mysql.com/doc/refman/8.4/en/innodb-multi-versioning.html).
+- MongoDB documentation, [*WiredTiger Storage Engine*](https://www.mongodb.com/docs/manual/core/wiredtiger/).

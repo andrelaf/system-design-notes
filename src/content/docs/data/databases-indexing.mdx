@@ -61,6 +61,8 @@ Como uma chave pode estar em qualquer SSTable, cada arquivo tem um bloom filter:
 | Custo oculto | Fragmentação de páginas | Compactação em segundo plano consome CPU e I/O |
 | Usado em | PostgreSQL (índices), MySQL InnoDB e SQL Server (tabela e índices) | Cassandra, RocksDB, ScyllaDB, LevelDB |
 
+Os custos de cada motor, contados em amplificação de leitura, escrita e espaço, e as estratégias de compactação estão em [B-tree e LSM-tree a fundo](../../databases/btree-lsm/).
+
 ## Índices
 
 Sem índice, buscar `email = 'ana@exemplo.com'` em 50 milhões de linhas exige ler todas (full scan). Com um índice B-tree, são poucos saltos, porque a altura da árvore cresce de forma logarítmica.

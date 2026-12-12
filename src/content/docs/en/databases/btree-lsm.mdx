@@ -1,0 +1,135 @@
+---
+title: B-trees and LSM-trees in depth
+description: Why no storage engine is good at everything, told through three amplifications of reads, writes and space, and how compaction changes the game.
+level: advanced
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Every storage engine pays in three currencies. **Write amplification** counts how many bytes reach the disk for each byte the application writes. **Read amplification** counts how many pages or files the engine checks to find a key. **Space amplification** compares the space used with the real size of the data. The **B-tree** updates pages in place and has predictable reads. The **LSM-tree** appends and compacts later, and handles far more writes. Within an LSM, the **compaction strategy** decides which of the three currencies to pay.
+</TLDR>
+
+## The problem
+
+A delivery tracking company records the position of 200,000 vehicles every 5 seconds: 40,000 writes per second, almost no updates, and reads like "latest positions for vehicle X". In PostgreSQL, the table grows by more than 6 TB a month, the indexes no longer fit in memory and every insert turns into random writes across several index pages. The disk saturates before the CPU.
+
+The team moves to an LSM-based database and writes stop being a problem. Three months later, a different problem shows up: the disk fills twice as fast as the data grows, and read latency wobbles during the hours when compaction runs. Both engines worked as designed; each charged in a different currency.
+
+The note [Databases and indexing](../../data/databases-indexing/) introduces both structures. This one shows what each of them costs.
+
+## The three amplifications
+
+| Amplification | Question | Example |
+|---|---|---|
+| **Write** | How many bytes reach the disk per byte written? | Changing 100 bytes in a row rewrites an 8 KB page and also writes the WAL |
+| **Read** | How many pages or files are read per query? | Looking for a key in 6 sorted files until finding the newest version |
+| **Space** | How much more does the disk hold than the live data? | Old versions and deleted records that haven't been cleaned up yet |
+
+Lowering two of them almost always raises the third. Choosing an engine means choosing which cost your workload tolerates best.
+
+## B-tree: update in place
+
+Each key has a fixed place in a sorted page. A lookup walks from the root to a leaf, reading 3 or 4 pages, almost always already in memory. That's why reads are **predictable**.
+
+Writes pay in two places. Changing a small row rewrites the whole page, and inserting into a full page **splits** it in two, leaving free space in each half. Random keys, such as UUID v4 (identifiers generated at random), scatter inserts across every page of the index: each insert touches a different page, the cache helps little and pages end up about 30% empty. Keys that grow over time, such as UUID v7, which start with a timestamp, concentrate inserts at the end of the index (see [ID generation](../../data/id-generation/)).
+
+B-trees are used by PostgreSQL, MySQL with InnoDB, SQL Server, SQLite and MongoDB with WiredTiger.
+
+## LSM-tree: append and compact
+
+A write goes to the log and to a sorted in-memory table, the **memtable**; when it fills up, it becomes an immutable, sorted file on disk, the **SSTable** (sorted string table). Nothing is changed in place: updating means writing a new version, and deleting means writing a **tombstone**, a marker that says "this key was deleted". That's why writes are almost always sequential and very fast.
+
+The cost comes later, in **compaction**: a background process merges SSTables, keeps only the newest version of each key and drops old tombstones. Every byte ends up rewritten several times over its life. And a read may have to check several files; **bloom filters** (structures that say "this key is definitely not here") avoid opening most of them.
+
+LSMs are used by Cassandra, ScyllaDB, RocksDB (the base of MyRocks, TiKV and many others), CockroachDB's Pebble and, in a variation of its own, ClickHouse's MergeTree.
+
+## Compaction strategies
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Compaction strategies
+    accDescr: Elements: Writes, Memtable, Small SSTables, Size-tiered: merges files of similar size, Leveled: each level 10 times larger, no key overlap within a level, Time-window: one file per period, flush.
+    ESC(["Writes"]) --> MT["Memtable"]
+    MT -->|"flush"| SS["Small SSTables"]
+    SS --> ST["Size-tiered<br/>merges files of<br/>similar size"]
+    SS --> LV["Leveled<br/>each level 10x larger,<br/>no key overlap in a level"]
+    SS --> TW["Time-window<br/>one file per period"]
+```
+
+**Leveled** compaction organizes SSTables into levels, each about 10 times larger than the one above. Within a level, files never overlap in key range, so a lookup checks at most one file per level.
+
+| Strategy | Write | Read | Space | Good for |
+|---|---|---|---|---|
+| **Size-tiered** | Low | High: the key may be in many files | High: compaction needs temporary free space as large as the files it merges | Heavy writes, few reads and few updates |
+| **Leveled** | High: every byte moves down level by level, rewritten at each one | Low: at most one file per level, except the first | Low | Frequent reads and updates to the same key |
+| **Time-window** | Low | Low for recent queries | Low, with expiry by whole window | Time series with a time to live (TTL) |
+
+ScyllaDB, for instance, offers all three plus a fourth, **incremental**, which keeps the write cost of size-tiered compaction with far less temporary space.
+
+## Which to choose
+
+| Workload | Tends to favor |
+|---|---|
+| Transactions with balanced reads and updates, varied queries | **B-tree** |
+| Massive ingestion, almost only inserts, reads by key | **LSM** with size-tiered or time-window compaction |
+| Heavy writes and frequent reads of the same key | **LSM** with leveled compaction |
+| Expensive or small disks, compressible data | **LSM** (immutable files compress well) or a B-tree with page compression |
+
+<Pitfall title="A queue on top of an LSM">
+A team uses a Cassandra table as a queue: it inserts tasks and deletes each one after processing. Every delete becomes a tombstone, which Cassandra only drops after `gc_grace_seconds` (10 days by default), and the "next tasks" query starts reading thousands of tombstones before finding a live task, until it hits Cassandra's per-query tombstone limit and the query fails. In an LSM, insert-then-delete patterns are expensive; use a real queue, or partition by time window and drop the whole window.
+</Pitfall>
+
+<Pitfall title="Compaction debt">
+Writes grow faster than compaction can keep up. SSTables pile up, each read checks more files, latency creeps up and the disk fills with versions not yet discarded. Monitor pending compactions and the number of files read per query, and reserve CPU and free space for compaction.
+</Pitfall>
+
+<Pitfall title="A random primary key in a B-tree">
+The orders table uses UUID v4 as its primary key in InnoDB, where the table itself is organized by the primary key. Every new order lands on a random page, pages split all the time and the buffer pool needs the whole table in memory to avoid reading from disk. Use keys that grow over time, such as UUID v7 or a sequential number.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'B-trees give predictable reads and efficient range queries, with a known write cost.',
+    'LSMs absorb much higher write volumes with sequential writes and compress immutable files well.',
+    'In an LSM, the compaction strategy lets you choose, per table, which amplification to pay.',
+  ]}
+  cons={[
+    'B-trees suffer under random writes and scattered keys, and rewrite whole pages for small changes.',
+    'LSMs have less predictable read latency and a compaction process that competes with queries for CPU and disk.',
+    'Deletes in an LSM are writes (tombstones) and only free space after compaction.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Choosing between databases with different engines for a heavy ingestion workload.',
+    'Choosing each table\'s compaction strategy in an LSM database, based on its access pattern.',
+    'Diagnosing wobbling latency, disks that fill too fast or indexes that no longer fit in memory.',
+  ]}
+  avoid={[
+    'Switching databases over the engine before measuring which amplification actually hurts.',
+    'Using the default compaction strategy on every table without looking at each one\'s access pattern.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is write amplification?', a: 'The ratio between the bytes the engine writes to disk and the bytes the application asked to write, counting the log, rewritten pages and compactions.' },
+    { q: 'Why does an LSM-tree handle more writes than a B-tree?', a: 'Because it collects changes in memory and writes them to new files sequentially, instead of changing pages scattered across the disk on every write.' },
+    { q: 'Size-tiered or leveled compaction?', a: 'Size-tiered when almost everything is an insert and reads are rare; leveled when the same key is read and updated often, accepting more writes in exchange for smaller reads and less space.' },
+    { q: 'What happens when an LSM table is used as a queue, deleting each item after processing?', a: 'Deletes become tombstones, and reads have to wade through thousands of them before finding live items, until latency explodes or the query fails.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'data/id-generation', 'data/probabilistic-structures', 'databases/write-path']} />
+
+## Further reading
+
+- Patrick O'Neil et al., [*The Log-Structured Merge-Tree (LSM-Tree)*](https://www.cs.umb.edu/~poneil/lsmtree.pdf) (1996), the original paper.
+- ScyllaDB documentation, [*Compaction Strategies*](https://docs.scylladb.com/manual/stable/architecture/compaction/compaction-strategies.html).
+- RocksDB wiki, [*Compaction*](https://github.com/facebook/rocksdb/wiki/Compaction).

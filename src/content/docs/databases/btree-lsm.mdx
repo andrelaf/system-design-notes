@@ -1,0 +1,135 @@
+---
+title: B-tree e LSM-tree a fundo
+description: Por que nenhum motor de armazenamento é bom em tudo, contado em três amplificações de leitura, escrita e espaço, e como a compactação muda o jogo.
+level: advanced
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Todo motor de armazenamento paga um preço em três moedas. A **amplificação de escrita** conta quantos bytes vão ao disco para cada byte que a aplicação grava. A **amplificação de leitura** conta quantas páginas ou arquivos o motor consulta para achar uma chave. A **amplificação de espaço** compara o espaço ocupado com o tamanho real dos dados. A **B-tree** atualiza páginas no lugar e tem leituras previsíveis. A **LSM-tree** acrescenta e compacta depois, e aguenta muito mais escrita. Dentro da LSM, a **estratégia de compactação** decide qual das três moedas pagar.
+</TLDR>
+
+## O problema
+
+Uma empresa de rastreamento de entregas grava a posição de 200 mil veículos a cada 5 segundos: 40 mil escritas por segundo, quase nenhuma atualização, e leituras do tipo "últimas posições do veículo X". No PostgreSQL, a tabela ganha uns 100 bilhões de linhas e mais de 6 TB por mês, os índices não cabem mais na memória e cada inserção vira escritas aleatórias em várias páginas de índice. O disco satura antes da CPU.
+
+O time migra para um banco baseado em LSM e a escrita deixa de ser problema. Três meses depois, aparece outro: o disco enche duas vezes mais rápido que o volume de dados, e a latência de leitura oscila nas horas em que a compactação roda. Os dois motores funcionaram como foram projetados; cada um cobrou em uma moeda diferente.
+
+A nota [Bancos de dados e indexação](../../data/databases-indexing/) apresenta as duas estruturas. Esta mostra os custos de cada uma.
+
+## As três amplificações
+
+| Amplificação | Pergunta | Exemplo |
+|---|---|---|
+| **Escrita** | Quantos bytes vão ao disco por byte gravado? | Mudar 100 bytes numa linha reescreve uma página de 8 KB e ainda grava o WAL |
+| **Leitura** | Quantas páginas ou arquivos são lidos por consulta? | Buscar uma chave em 6 arquivos ordenados até achar a versão mais nova |
+| **Espaço** | Quanto o disco ocupa a mais que os dados vivos? | Versões antigas e registros apagados que ainda não foram limpos |
+
+Reduzir duas delas quase sempre aumenta a terceira. Escolher um motor é escolher qual custo a sua carga tolera melhor.
+
+## B-tree: atualizar no lugar
+
+Cada chave tem um lugar fixo numa página ordenada. Uma busca desce da raiz até a folha, lendo 3 ou 4 páginas, quase sempre já em memória. Por isso a leitura é **previsível**.
+
+A escrita paga em dois pontos. Mudar uma linha pequena regrava a página inteira, e inserir numa página cheia a **divide** em duas, deixando cada metade com espaço livre. Chaves aleatórias, como UUIDs v4 (identificadores gerados ao acaso), espalham as inserções por todas as páginas do índice: cada inserção toca uma página diferente, o cache rende pouco e as páginas ficam com cerca de 30% de espaço livre. Chaves que crescem com o tempo, como UUIDs v7, que começam por um carimbo de tempo, concentram as inserções no fim do índice (veja [geração de IDs](../../data/id-generation/)).
+
+Usam B-tree: PostgreSQL, MySQL com InnoDB, SQL Server, SQLite e MongoDB com WiredTiger.
+
+## LSM-tree: acrescentar e compactar
+
+A escrita vai para o log e para uma tabela ordenada em memória, a **memtable**; quando ela enche, vira um arquivo imutável e ordenado no disco, a **SSTable** (*sorted string table*). Nada é alterado no lugar: atualizar é gravar uma versão nova, e apagar é gravar um **tombstone** (lápide), um marcador que diz "esta chave foi apagada". Por isso a escrita é quase sempre sequencial e muito rápida.
+
+O custo vem depois, na **compactação**: um processo em segundo plano junta SSTables, mantém só a versão mais nova de cada chave e descarta as lápides antigas. Cada byte acaba regravado várias vezes ao longo da vida. E uma leitura pode ter de consultar vários arquivos; os **bloom filters** (estruturas que dizem "esta chave com certeza não está aqui") evitam abrir a maioria deles.
+
+Usam LSM: Cassandra, ScyllaDB, RocksDB (base do MyRocks, do TiKV e de muitos outros), o Pebble do CockroachDB e, com uma variação própria, o MergeTree do ClickHouse.
+
+## Estratégias de compactação
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Estratégias de compactação
+    accDescr: Elementos: Escritas, Memtable, SSTables pequenas, Por tamanho: junta arquivos de tamanho parecido, Por níveis: cada nível 10x maior, chaves sem sobreposição, Por janela de tempo: um arquivo por período, flush.
+    ESC(["Escritas"]) --> MT["Memtable"]
+    MT -->|"flush"| SS["SSTables pequenas"]
+    SS --> ST["Por tamanho<br/>junta arquivos de<br/>tamanho parecido"]
+    SS --> LV["Por níveis<br/>cada nível 10x maior,<br/>chaves sem sobreposição"]
+    SS --> TW["Por janela de tempo<br/>um arquivo por período"]
+```
+
+Na compactação **por níveis**, as SSTables ficam em níveis, cada um cerca de 10 vezes maior que o anterior. Dentro de um nível, os arquivos não se sobrepõem em faixa de chaves, e uma busca consulta no máximo um arquivo por nível.
+
+| Estratégia | Escrita | Leitura | Espaço | Boa para |
+|---|---|---|---|---|
+| **Por tamanho** (*size-tiered*) | Baixa | Alta: a chave pode estar em muitos arquivos | Alta: a compactação precisa de espaço livre temporário do tamanho dos arquivos que junta | Muita escrita, pouca leitura e pouca atualização |
+| **Por níveis** (*leveled*) | Alta: cada byte desce nível a nível, regravado a cada um | Baixa: no máximo um arquivo por nível, fora o primeiro | Baixa | Leitura frequente e atualizações da mesma chave |
+| **Por janela de tempo** (*time-window*) | Baixa | Baixa para consultas recentes | Baixa, com expiração por janela inteira | Séries temporais com tempo de vida (TTL) |
+
+O ScyllaDB, por exemplo, oferece as três e uma quarta, a **incremental**, que mantém o custo de escrita da compactação por tamanho com muito menos espaço temporário.
+
+## Qual escolher
+
+| Carga | Tende a favorecer |
+|---|---|
+| Transações com leitura e atualização equilibradas, consultas variadas | **B-tree** |
+| Ingestão massiva, quase só inserções, leitura por chave | **LSM** por tamanho ou por janela de tempo |
+| Muita escrita e leitura frequente da mesma chave | **LSM** por níveis |
+| Disco caro ou pequeno, dados comprimíveis | **LSM** (arquivos imutáveis comprimem bem) ou B-tree com compressão de página |
+
+<Pitfall title="Fila em cima de LSM">
+Um time usa uma tabela do Cassandra como fila: insere tarefas e apaga cada uma depois de processar. Cada exclusão vira uma lápide, que o Cassandra só descarta depois de `gc_grace_seconds` (10 dias, por padrão), e a consulta "próximas tarefas" passa a ler milhares de lápides antes de achar uma tarefa viva, até estourar o limite de lápides por consulta e falhar. Em LSM, padrões de inserir e apagar logo em seguida são caros; use uma fila de verdade ou particione por janela de tempo e apague a janela inteira.
+</Pitfall>
+
+<Pitfall title="Dívida de compactação">
+A escrita cresce mais rápido que a compactação consegue acompanhar. As SSTables se acumulam, cada leitura consulta mais arquivos, a latência sobe devagar e o disco enche com versões que ainda não foram descartadas. Monitore as compactações pendentes e o número de arquivos lidos por consulta, e reserve CPU e espaço livre para a compactação.
+</Pitfall>
+
+<Pitfall title="Chave primária aleatória numa B-tree">
+A tabela de pedidos usa UUID v4 como chave primária no InnoDB, em que a própria tabela é organizada pela chave primária. Cada pedido novo cai numa página aleatória, as páginas se dividem o tempo todo e o buffer pool precisa da tabela inteira na memória para não ler do disco. Use chaves que crescem com o tempo, como UUID v7 ou um número sequencial.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'B-tree dá leituras previsíveis e consultas por faixa eficientes, com custo de escrita conhecido.',
+    'LSM absorve volumes de escrita muito maiores com escrita sequencial e comprime bem os arquivos imutáveis.',
+    'Na LSM, a estratégia de compactação permite escolher, por tabela, qual amplificação pagar.',
+  ]}
+  cons={[
+    'B-tree sofre com escrita aleatória e chaves espalhadas, e regrava páginas inteiras por mudanças pequenas.',
+    'LSM tem latência de leitura menos previsível e uma compactação que disputa CPU e disco com as consultas.',
+    'Exclusões em LSM são escritas (lápides) e só liberam espaço depois da compactação.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Escolher entre bancos com motores diferentes para uma carga de ingestão pesada.',
+    'Escolher a estratégia de compactação de cada tabela num banco LSM, pelo padrão de acesso dela.',
+    'Diagnosticar latência que oscila, disco que enche rápido demais ou índices que não cabem na memória.',
+  ]}
+  avoid={[
+    'Trocar de banco por causa do motor antes de medir qual amplificação está doendo.',
+    'Usar a estratégia padrão de compactação em todas as tabelas sem olhar o padrão de acesso de cada uma.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é amplificação de escrita?', a: 'A razão entre os bytes que o motor grava no disco e os bytes que a aplicação pediu para gravar, contando log, páginas regravadas e compactações.' },
+    { q: 'Por que a LSM-tree aguenta mais escrita que a B-tree?', a: 'Porque acumula as mudanças na memória e as grava em arquivos novos, de forma sequencial, em vez de alterar páginas espalhadas pelo disco a cada escrita.' },
+    { q: 'Compactação por tamanho ou por níveis?', a: 'Por tamanho quando quase tudo é inserção e a leitura é rara; por níveis quando a mesma chave é lida e atualizada com frequência, aceitando mais escrita em troca de leituras e espaço menores.' },
+    { q: 'O que acontece quando se usa uma tabela LSM como fila, apagando cada item depois de processar?', a: 'As exclusões viram lápides, e as leituras precisam passar por milhares delas antes de achar itens vivos, até a latência explodir ou a consulta falhar.' },
+  ]}
+/>
+
+<Related slugs={['data/databases-indexing', 'data/id-generation', 'data/probabilistic-structures', 'databases/write-path']} />
+
+## Para aprofundar
+
+- Patrick O'Neil et al., [*The Log-Structured Merge-Tree (LSM-Tree)*](https://www.cs.umb.edu/~poneil/lsmtree.pdf) (1996), o artigo original.
+- Documentação do ScyllaDB, [*Compaction Strategies*](https://docs.scylladb.com/manual/stable/architecture/compaction/compaction-strategies.html).
+- Wiki do RocksDB, [*Compaction*](https://github.com/facebook/rocksdb/wiki/Compaction).

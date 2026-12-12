@@ -1,0 +1,131 @@
+---
+title: Bancos modernos lado a lado
+description: PostgreSQL, MySQL, SQLite, MongoDB, ScyllaDB, DynamoDB, Redis, DuckDB, ClickHouse e SQL distribuído, com o motor de cada um e os sinais de quando usar.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Cada banco é a soma de um **modelo de dados** (tabela, documento, chave-valor, coluna) e de um **motor** (B-tree ou LSM, por linha ou por coluna, em disco ou em memória, um nó ou vários). O motor explica onde ele brilha e onde sofre. Na prática, o **PostgreSQL** é o ponto de partida mais seguro para dados de negócio. Os outros entram quando aparece um **sinal concreto**: escrita além de um nó, latência de memória, agregações sobre bilhões de linhas, banco embutido no app. A pergunta certa não é "qual banco é melhor?", e sim "qual problema medido este banco resolve que o atual não resolve?".
+</TLDR>
+
+## O problema
+
+Uma startup de logística começa com PostgreSQL. Dois anos depois, o time tem propostas para adotar MongoDB ("esquema flexível"), ScyllaDB ("escala"), ClickHouse ("analytics") e CockroachDB ("multi-região"). Cada proposta cita um artigo de outra empresa. Ninguém mediu qual é o gargalo atual.
+
+O resultado provável de adotar todos é cinco bancos para operar, fazer backup, monitorar e manter consistentes entre si, com um time de oito pessoas. O resultado de não adotar nenhum também pode ser ruim, se um deles resolve um problema real. Esta nota descreve o motor de cada banco popular para que a escolha parta de um sintoma.
+
+A nota [Qual banco escolher](../../data-advanced/choosing-database/) organiza a escolha por **família** de banco. Esta desce ao nível de produto.
+
+## Os bancos e seus motores
+
+| Banco | Modelo | Motor | Escala | Brilha em | Cuidado |
+|---|---|---|---|---|---|
+| **PostgreSQL** | Relacional | B-tree, MVCC com versões na tabela | Vertical, com réplicas de leitura | Dados de negócio, SQL rico, extensões (PostGIS, pgvector, TimescaleDB) | Escrita além de um nó; VACUUM; um processo por conexão, que pede um pool de conexões |
+| **MySQL** (InnoDB) | Relacional | B-tree organizada pela chave primária, undo | Vertical, réplicas; Vitess (camada de particionamento) para dividir | Cargas web com leitura alta, replicação madura | Chave primária aleatória; SQL menos rico que o do PostgreSQL |
+| **SQLite** | Relacional, embutido | B-tree num único arquivo | Um nó, um escritor por vez | Apps móveis e desktop, edge, testes, ferramentas | Escrita concorrente; não é servidor de rede |
+| **MongoDB** | Documento (BSON) | B-tree (WiredTiger) com compressão | Réplicas e particionamento nativo | Agregados lidos e gravados inteiros, esquemas que variam | Relações muitos-para-muitos; documentos limitados a 16 MB |
+| **Cassandra / ScyllaDB** | Coluna larga | LSM; o ScyllaDB, em C++, divide os dados de cada nó entre os núcleos, sem memória compartilhada | Horizontal, sem líder, multi-região | Escrita massiva, histórico por chave, disponibilidade alta | Modelar pela consulta; sem junções; lápides |
+| **DynamoDB** | Chave-valor e documento | Gerenciado, particionado pela chave | Horizontal e automática | Acesso por chave com latência de poucos milissegundos, sem operar servidor | Padrões de acesso definidos antes; chave quente; consultas improvisadas |
+| **Redis / Valkey** | Estruturas em memória | Memória, com snapshot e log opcionais | Vertical; cluster por partições de chave | Cache, contadores, limites de taxa, filas leves, ranking | Dados limitados pela memória; durabilidade fraca por padrão |
+| **DuckDB** | Relacional analítico, embutido | Colunar e vetorizado | Um processo | Análise local e sobre arquivos Parquet | Um processo escritor; não é servidor |
+| **ClickHouse** | Relacional analítico | Colunar, partes juntadas em segundo plano (MergeTree) | Horizontal | Painéis e observabilidade sobre bilhões de linhas | Inserts em lote; atualizações pontuais caras |
+| **CockroachDB / YugabyteDB / TiDB** | SQL distribuído | Faixas de chaves replicadas por consenso Raft, LSM por baixo | Horizontal, multi-região | Transações SQL que não cabem num nó ou que cruzam regiões | Latência de escrita maior; custo e operação |
+
+O **Valkey** é um fork do Redis, compatível com o protocolo e os comandos dele. **Coluna larga** (*wide-column*) agrupa as linhas por chave de partição; não é armazenamento colunar como o do ClickHouse.
+
+Três observações saem da tabela:
+
+- **O motor decide o custo, não o rótulo**: MongoDB e PostgreSQL usam B-tree e esbarram no mesmo limite de escritas aleatórias em páginas num único primário; ScyllaDB e Cassandra usam LSM e aguentam muito mais ingestão por nó, pagando na compactação (veja [B-tree e LSM-tree](../btree-lsm/)). O CockroachDB também usa LSM, mas ali o custo de cada escrita vem mais do consenso entre réplicas.
+- **Compatibilidade de protocolo não é igualdade de motor**: o ScyllaDB fala o protocolo do Cassandra (CQL) e oferece uma API compatível com o DynamoDB, e o YugabyteDB fala o protocolo do PostgreSQL. O código cliente funciona, mas as características de desempenho e de consistência são as do motor de baixo.
+- **O PostgreSQL cobre muito sem banco novo**: busca textual e JSON são nativos, e há extensões para vetores (pgvector), geografia (PostGIS) e séries temporais (TimescaleDB). Antes de um banco novo, vale ver se uma extensão resolve.
+
+## Sinais de que é hora de outro banco
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Sinais de que é hora de outro banco
+    accDescr: Elementos: PostgreSQL como padrão, Escrita passa de um nó, Agregações lentas sobre bilhões de linhas, Latência abaixo de 1 ms por chave, Banco dentro do app ou do dispositivo, Transações entre regiões, ScyllaDB, Cassandra ou DynamoDB, ClickHouse ou DuckDB, Redis ou Valkey, SQLite, SQL distribuído.
+    PG(["PostgreSQL<br/>como padrão"]) --> S1{"Escrita passa<br/>de um nó"}
+    PG --> S2{"Agregações lentas<br/>sobre bilhões de linhas"}
+    PG --> S3{"Latência abaixo<br/>de 1 ms por chave"}
+    PG --> S4{"Banco dentro do app<br/>ou do dispositivo"}
+    PG --> S5{"Transações<br/>entre regiões"}
+    S1 --> R1["ScyllaDB, Cassandra<br/>ou DynamoDB"]
+    S2 --> R2["ClickHouse<br/>ou DuckDB"]
+    S3 --> R3["Redis ou Valkey"]
+    S4 --> R4["SQLite"]
+    S5 --> R5["SQL distribuído"]
+```
+
+Cada sinal deve ser **medido** antes da troca. "Escrita passa de um nó" quer dizer que o disco e a CPU do primário estão saturados mesmo depois de otimizar índices, consultas e lotes. E particionar o PostgreSQL sairia mais caro que adotar outro banco. "Agregações lentas" quer dizer que réplicas e visões materializadas não bastam mais.
+
+O banco novo quase sempre **soma**, em vez de substituir: o PostgreSQL continua como fonte da verdade dos pedidos e alimenta os outros por [CDC](../../data-advanced/cdc/).
+
+## Exemplo: a startup de logística, medida
+
+- **Rastreamento de veículos**: 40 mil posições por segundo, quase só inserção, leitura por veículo. Saturou o disco do PostgreSQL. Vai para o **ScyllaDB**, com compactação por janela de tempo e expiração de 90 dias.
+- **Painéis dos clientes**: agregações sobre 2 bilhões de eventos de entrega que levavam 30 s. Vão para o **ClickHouse**, alimentado por CDC.
+- **Limites de taxa da API**: contadores por cliente a cada requisição. Vão para o **Valkey**.
+- **Pedidos, faturas e contratos**: continuam no **PostgreSQL**. A proposta do MongoDB caiu: o "esquema flexível" era um campo de atributos variáveis, resolvido com uma coluna JSONB.
+- **Multi-região**: ainda não há cliente que exija. A proposta do CockroachDB fica registrada num ADR (registro de decisão de arquitetura), com o gatilho que a reabriria.
+
+<Pitfall title="Banco escolhido pelo artigo de outra empresa">
+O time adota o banco que uma empresa grande usou para um problema que ela tinha, com 100 vezes o volume e um time dedicado. Ganha um banco para operar sem ganhar nada mensurável. Escolha a partir de um sintoma medido no seu sistema e registre a decisão com o gatilho que a justificou.
+</Pitfall>
+
+<Pitfall title="Dados relacionais num banco de documentos">
+Pedidos, clientes e produtos, com relações entre si, vão para o MongoDB "pela flexibilidade". Em pouco tempo, a aplicação faz junções no código, com várias consultas por tela, e duplica dados que ficam inconsistentes. Banco de documentos brilha quando o agregado é lido e gravado inteiro; para dados muito relacionados, um banco relacional com uma coluna JSON costuma servir melhor.
+</Pitfall>
+
+<Pitfall title="SQL distribuído antes da hora">
+Uma aplicação com 200 GB e um único país adota um banco SQL distribuído "para escalar no futuro". Cada escrita passa a esperar o consenso entre réplicas, a latência dobra e o custo triplica, para um volume que um único PostgreSQL com réplicas atenderia por anos. Adote quando houver uma exigência real de escala de escrita ou de transações entre regiões.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Conhecer o motor de cada banco permite prever onde ele vai brilhar e onde vai sofrer, antes de adotá-lo.',
+    'Partir de um padrão sólido, como o PostgreSQL, e somar bancos por sintoma mantém o número de bancos sob controle.',
+    'Bancos especializados resolvem com folga problemas que o banco geral só resolveria com muito esforço.',
+  ]}
+  cons={[
+    'Cada banco a mais traz operação, backup, monitoramento, segurança e conhecimento próprios.',
+    'Dados copiados entre bancos exigem pipelines e aceitam algum atraso de consistência.',
+    'Compatibilidade de protocolo pode esconder diferenças de motor que só aparecem sob carga.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Avaliar uma proposta de banco novo comparando o motor dele com o sintoma medido.',
+    'Planejar a evolução de dados de um sistema que está crescendo, banco por banco.',
+    'Explicar numa entrevista de design por que cada banco foi escolhido, a partir do padrão de acesso.',
+  ]}
+  avoid={[
+    'Escolher pelo modelo de dados sozinho, sem olhar o motor por baixo.',
+    'Adotar vários bancos de uma vez num time pequeno, antes de ter os sintomas que os justificam.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que significa dizer que o ScyllaDB é compatível com o Cassandra?', a: 'Que ele fala o mesmo protocolo e linguagem de consulta (CQL), então o código cliente funciona; o motor é outro, escrito em C++, que divide os dados de cada nó entre os núcleos da CPU, com desempenho próprio.' },
+    { q: 'Por que o PostgreSQL costuma ser o ponto de partida?', a: 'Porque é relacional, transacional e maduro, e cobre, com recursos nativos e extensões, casos como JSON, busca textual, vetores, geografia e séries temporais, adiando a necessidade de um banco novo.' },
+    { q: 'ScyllaDB ou ClickHouse para 2 bilhões de eventos?', a: 'Depende da consulta: ScyllaDB para gravar muito e ler por chave, como o histórico de um veículo; ClickHouse para agregar muitas linhas, como entregas por região e por dia.' },
+    { q: 'O que acontece ao adotar SQL distribuído para 200 GB num único país?', a: 'As escritas passam a esperar consenso entre réplicas, a latência e o custo sobem, e o sistema ganha uma complexidade que um único banco com réplicas evitaria.' },
+  ]}
+/>
+
+<Related slugs={['data-advanced/choosing-database', 'databases/btree-lsm', 'databases/analytical-engines', 'data-advanced/cdc']} />
+
+## Para aprofundar
+
+- Documentação do PostgreSQL, [*Additional Supplied Modules and Extensions*](https://www.postgresql.org/docs/current/contrib.html).
+- Documentação do ScyllaDB, [*ScyllaDB Architecture*](https://docs.scylladb.com/manual/stable/architecture/index.html).
+- Documentação do CockroachDB, [*Architecture Overview*](https://www.cockroachlabs.com/docs/stable/architecture/overview).
+- Documentação do SQLite, [*Appropriate Uses For SQLite*](https://www.sqlite.org/whentouse.html).

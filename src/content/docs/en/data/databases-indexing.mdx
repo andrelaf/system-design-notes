@@ -61,6 +61,8 @@ Since a key may live in any SSTable, each file has a bloom filter: a small struc
 | Hidden cost | Page fragmentation | Background compaction uses CPU and I/O |
 | Used in | PostgreSQL (indexes), MySQL InnoDB and SQL Server (tables and indexes) | Cassandra, RocksDB, ScyllaDB, LevelDB |
 
+Each engine's costs, measured in read, write and space amplification, and the compaction strategies are covered in [B-trees and LSM-trees in depth](../../databases/btree-lsm/).
+
 ## Indexes
 
 Without an index, finding `email = 'ana@example.com'` among 50 million rows means reading all of them (full scan). With a B-tree index it takes a few hops, because tree height grows logarithmically.

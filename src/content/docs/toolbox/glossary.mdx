@@ -162,5 +162,14 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Manobra inversa de Conway', def: 'Desenhar a estrutura dos times de acordo com a arquitetura desejada, para que a comunicação entre eles produza essa arquitetura.', see: 'exercises/domains-teams' },
     { term: 'Taxa de retrabalho de deploy', def: 'Fração dos deploys que não estavam planejados e só existiram para corrigir um incidente.', see: 'exercises/delivery' },
     { term: 'Catálogo de tenants', def: 'Tabela que diz em que banco ou ambiente cada tenant está, usada para rotear requisições e mover clientes entre modelos.', see: 'decisions/tenancy-model' },
+    { term: 'Checkpoint', def: 'Momento em que o banco grava no disco as páginas alteradas e marca até onde o log já foi aplicado, encurtando a recuperação depois de uma queda.', see: 'databases/write-path' },
+    { term: 'Group commit', def: 'Técnica em que várias transações que chegam ao commit quase juntas compartilham um único fsync do log.', see: 'databases/write-path' },
+    { term: 'Amplificação de escrita', def: 'Razão entre os bytes que o motor grava no disco e os bytes que a aplicação pediu para gravar.', see: 'databases/btree-lsm' },
+    { term: 'Compactação (LSM)', def: 'Processo em segundo plano que junta arquivos ordenados, mantém só a versão mais nova de cada chave e descarta lápides antigas.', see: 'databases/btree-lsm' },
+    { term: 'VACUUM', def: 'Processo do PostgreSQL que remove versões mortas de linhas e congela as antigas para evitar a volta do contador de transações.', see: 'databases/mvcc-internals' },
+    { term: 'Log de undo', def: 'Área onde o InnoDB guarda a versão anterior de cada linha alterada, usada para rollback e para leituras de fotos antigas.', see: 'databases/mvcc-internals' },
+    { term: 'Execução vetorizada', def: 'Processar dados em blocos de milhares de valores do mesmo tipo, aplicando cada operação ao bloco inteiro.', see: 'databases/analytical-engines' },
+    { term: 'Zone map', def: 'Mínimo e máximo guardados para cada bloco de uma coluna, que permitem pular blocos que não atendem ao filtro.', see: 'databases/analytical-engines' },
+    { term: 'Shard por núcleo', def: 'Arquitetura em que cada núcleo da CPU tem uma thread dona da sua fatia de dados, memória e I/O, sem compartilhar estado.', see: 'databases/modern-databases' },
   ]}
 />

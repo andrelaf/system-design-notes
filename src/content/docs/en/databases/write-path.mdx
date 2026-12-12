@@ -1,0 +1,131 @@
+---
+title: How a database writes without losing data
+description: The path of a write inside the database, with the write-ahead log, in-memory pages, checkpoints and recovery after a crash.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A database confirms a `COMMIT` in milliseconds without first writing the changed table pages to disk. The trick is the **write-ahead log** (WAL): before answering, the database appends the change to the end of a log file and forces it to disk with `fsync` (the call that makes the operating system write to disk). The table's pages change only in memory, in the **buffer pool**, and reach the disk later, in batches. Periodically, a **checkpoint** writes the changed pages and marks how far the log has been applied. If the server crashes, **recovery** replays the log from the last checkpoint and redoes whatever was missing.
+</TLDR>
+
+## The problem
+
+A digital bank records 2,000 transfers per second. Each transfer changes two balance rows, one statement record and three indexes: six 8 KB pages scattered across the disk. Writing those six pages synchronously on every `COMMIT` would take 12,000 random writes per second, and a power cut in the middle would leave half a transfer on disk.
+
+The database needs two things that look incompatible: answering fast, and never losing a confirmed transaction or leaving one half written.
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagram: How it works
+    accDescr: Participants: Application, Database, WAL on disk, Data files. Messages: UPDATE balances, changes pages in the buffer pool, COMMIT, appends records and fsync, written, confirmed, checkpoint writes changed pages.
+    participant AP as Application
+    participant DB as Database
+    participant WAL as WAL on disk
+    participant DF as Data files
+    AP->>DB: UPDATE balances
+    Note over DB: changes pages in the buffer pool
+    AP->>DB: COMMIT
+    DB->>WAL: appends records and fsync
+    WAL-->>DB: written
+    DB-->>AP: confirmed
+    DB->>DF: checkpoint writes changed pages
+```
+
+1. **Change in memory**: the database loads the affected pages into the **buffer pool** (the memory area where it keeps table and index pages) and changes them there. Pages that have changed but haven't been written yet are called **dirty**.
+2. **Record in the log**: a description of the change goes to the end of the WAL. Appending to the end of a file is a sequential write, far cheaper than six random ones.
+3. **Force it to disk**: on `COMMIT`, the database calls `fsync`, which only returns once the operating system guarantees the bytes are on disk, not in a volatile cache.
+4. **Confirm**: only after `fsync` does the application get "ok". From then on, the transaction survives a power cut.
+5. **Write the pages later**: background processes and the **checkpoint** write dirty pages to the data files, folding several changes to the same page into a single write.
+
+The rule that gives the log its name: a dirty page may only be written to the data files after the WAL record describing it is already on disk. Pages can even reach the disk before `COMMIT`, carrying changes from transactions still open; that's why recovery must also discard what was never confirmed.
+
+## Recovery after a crash
+
+If the server crashes, the data files may be out of date, but the WAL holds everything that was confirmed. On restart, the database:
+
+- **Finds the last checkpoint**: changes before it are already in the data files; only later ones may be missing.
+- **Redoes** every WAL record from there on, applying the missing changes to the pages.
+- **Discards** the effects of transactions that never reached `COMMIT`.
+
+The further apart checkpoints are, the more log there is to replay and the longer recovery takes. The more frequent they are, the more I/O the database spends writing pages, and the more often the same hot page is rewritten. Databases expose this balance in settings such as `max_wal_size` and `checkpoint_timeout` in PostgreSQL.
+
+The same log serves other purposes: **physical replication** ships the WAL to replicas, and **CDC** (change data capture, see [CDC](../../data-advanced/cdc/)) reads a row-level translation of it (*logical decoding*) to publish events.
+
+## The cost of fsync and group commit
+
+`fsync` is the expensive step: from tens of microseconds on a server-grade NVMe SSD to 1 or 2 ms on a cloud network disk. At 2 ms per `fsync`, a single connection could do at most ~500 commits per second.
+
+Databases work around this with **group commit**: while one `fsync` is in progress, commits that arrive wait and all go together in the next one. With 50 active connections, one `fsync` can confirm dozens of transactions at once.
+
+| Setting | What it does | What a crash puts at risk |
+|---|---|---|
+| **Default** (`fsync` on every commit) | Confirms only after the log is written | Nothing that was confirmed |
+| **Asynchronous commit** (e.g. `synchronous_commit = off` in PostgreSQL) | Confirms before the `fsync`, which runs within ~600 ms in PostgreSQL (3 × `wal_writer_delay`) | The last confirmed transactions, without corrupting the database |
+| **Periodic journal** (MongoDB with WiredTiger, without `j: true`) | Writes the journal every 100 ms | Up to ~100 ms of writes on a single node |
+| **`fsync = off`** | Never forces writes | The whole database can end up corrupted |
+
+## Torn pages
+
+A database page (8 KB in PostgreSQL, 16 KB in InnoDB) spans several disk sectors. If power fails mid-write, the page is **torn**: half new, half old, and the WAL record alone may not be enough to repair it. Each database solves this its own way: PostgreSQL writes the whole page into the WAL on its first change after each checkpoint (`full_page_writes`), and MySQL's InnoDB first writes each page to a **doublewrite buffer**, a scratch area it restores from if the main write tears.
+
+<Pitfall title="Turning off fsync for speed">
+A load test shows commits 10 times faster with `fsync = off`, and the setting goes to production. On the first power cut, the database won't start, or starts with indexes that don't match the tables. If commit latency hurts, use group commit, faster disks or asynchronous commit, which loses only the last transactions without corrupting anything.
+</Pitfall>
+
+<Pitfall title="A disk that lies about fsync">
+Some disks and controllers acknowledge `fsync` as soon as data reaches their internal cache, which is volatile. The database believes the write happened, power fails, and confirmed transactions vanish. Use disks with a battery- or capacitor-backed cache, or turn off the write cache, and test durability for real by pulling the power on a test environment.
+</Pitfall>
+
+<Pitfall title="Checkpoints that wreck latency">
+With large, infrequent checkpoints, every 15 minutes the database dumps gigabytes of dirty pages at once, the disk saturates and query latency spikes. Spread the writing across the interval (in PostgreSQL, `checkpoint_completion_target`) and size the log so checkpoints aren't forced early.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Fast commits: one sequential write to the log replaces several random writes to the tables.',
+    'Durability and atomicity guaranteed by a single mechanism, with automatic recovery.',
+    'The same log feeds replication, continuous backup and change data capture.',
+  ]}
+  cons={[
+    'Every change is written at least twice: to the log and, later, to the pages.',
+    'Each commit\'s latency can never drop below the disk\'s fsync time.',
+    'Checkpoints and log size need tuning: set badly, they cause I/O spikes or long recoveries.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Understanding what durability means when the database confirms a commit, and what each setting risks.',
+    'Tuning write latency: group commit, asynchronous commit and the disk under the log.',
+    'Planning replication, continuous backup and CDC, which all start from the log.',
+  ]}
+  avoid={[
+    'Trading durability for speed without knowing which data can be lost.',
+    'Assuming replicas make up for fsync being off: the primary can corrupt, and an asynchronous replica may not have received the last confirmed commits.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the WAL?', a: 'The write-ahead log: a file to which the database appends every change and forces to disk before confirming the commit, so it can redo the change after a crash.' },
+    { q: 'Why does the database write to the log instead of writing the table pages directly?', a: 'Because appending to the log is a single sequential write, while the changed pages are scattered across the disk; the pages are written later, in batches.' },
+    { q: 'Asynchronous commit or fsync off?', a: 'Asynchronous commit loses only the last confirmed transactions in a crash, without corrupting the database; fsync off can corrupt the whole database.' },
+    { q: 'What happens on restart after a crash if checkpoints are far apart?', a: 'Recovery has to replay and redo more log since the last checkpoint, so the database takes longer to accept connections again.' },
+  ]}
+/>
+
+<Related slugs={['data/acid-base', 'data/replication', 'data-advanced/cdc', 'foundations/storage']} />
+
+## Further reading
+
+- PostgreSQL documentation, [*Write-Ahead Logging (WAL)*](https://www.postgresql.org/docs/current/wal-intro.html).
+- MySQL documentation, [*InnoDB Doublewrite Buffer*](https://dev.mysql.com/doc/refman/8.4/en/innodb-doublewrite-buffer.html).
+- MongoDB documentation, [*Journaling*](https://www.mongodb.com/docs/manual/core/journaling/).

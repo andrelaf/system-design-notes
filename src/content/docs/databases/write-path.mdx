@@ -1,0 +1,131 @@
+---
+title: Como um banco grava sem perder dados
+description: O caminho de uma escrita dentro do banco, com log de escrita antecipada, páginas em memória, checkpoints e recuperação depois de uma queda.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um banco confirma um `COMMIT` em milissegundos sem antes gravar no disco as páginas da tabela que mudaram. O truque é o **log de escrita antecipada** (WAL, *write-ahead log*): antes de responder, o banco acrescenta a mudança ao fim de um arquivo de log e força a gravação física com `fsync` (a chamada que obriga o sistema operacional a gravar no disco). As páginas da tabela mudam só na memória, no **buffer pool**, e vão para o disco depois, em lote. Periodicamente, um **checkpoint** grava as páginas alteradas e marca até onde o log já foi aplicado. Se o servidor cair, a **recuperação** relê o log a partir do último checkpoint e refaz o que faltava.
+</TLDR>
+
+## O problema
+
+Um banco digital grava 2 mil transferências por segundo. Cada transferência altera duas linhas de saldo, um registro de extrato e três índices: seis páginas de 8 KB espalhadas pelo disco. Gravar essas seis páginas de forma síncrona a cada `COMMIT` exigiria 12 mil escritas aleatórias por segundo, e uma queda de energia no meio deixaria metade da transferência gravada.
+
+O banco precisa de duas coisas que parecem incompatíveis: responder rápido e nunca perder uma transação confirmada, nem deixar uma transação gravada pela metade.
+
+## Como funciona
+
+```mermaid
+sequenceDiagram
+    accTitle: Diagrama: Como funciona
+    accDescr: Participantes: Aplicação, Banco, WAL no disco, Arquivos de dados. Mensagens: UPDATE dos saldos, altera páginas no buffer pool, COMMIT, acrescenta registros e fsync, gravado, confirmado, checkpoint grava páginas alteradas.
+    participant AP as Aplicação
+    participant DB as Banco
+    participant WAL as WAL no disco
+    participant DF as Arquivos de dados
+    AP->>DB: UPDATE dos saldos
+    Note over DB: altera páginas no buffer pool
+    AP->>DB: COMMIT
+    DB->>WAL: acrescenta registros e fsync
+    WAL-->>DB: gravado
+    DB-->>AP: confirmado
+    DB->>DF: checkpoint grava páginas alteradas
+```
+
+1. **Alterar na memória**: o banco carrega as páginas envolvidas no **buffer pool** (a área de memória onde ele guarda páginas da tabela e dos índices) e as altera lá. Páginas alteradas e ainda não gravadas são chamadas de **sujas**.
+2. **Registrar no log**: a descrição da mudança vai para o fim do WAL. Acrescentar ao fim de um arquivo é uma escrita sequencial, muito mais barata que seis escritas aleatórias.
+3. **Forçar a gravação**: no `COMMIT`, o banco chama `fsync`, que só retorna quando o sistema operacional garante que os bytes estão no disco, e não num cache volátil.
+4. **Confirmar**: só depois do `fsync` a aplicação recebe "ok". A partir daí, a transação sobrevive a uma queda de energia.
+5. **Gravar as páginas depois**: processos em segundo plano e o **checkpoint** gravam as páginas sujas nos arquivos de dados, juntando várias mudanças da mesma página numa escrita só.
+
+A regra que dá nome ao log: uma página suja só pode ser gravada nos arquivos de dados depois que o registro do WAL que a descreve já está no disco. As páginas podem até ir ao disco antes do `COMMIT`, com mudanças de transações ainda abertas; é por isso que a recuperação também precisa descartar o que não foi confirmado.
+
+## Recuperação depois de uma queda
+
+Se o servidor cai, os arquivos de dados podem estar desatualizados, mas o WAL tem tudo o que foi confirmado. Na volta, o banco:
+
+- **Encontra o último checkpoint**: o que veio antes dele já está nos arquivos de dados; só o que veio depois pode faltar.
+- **Refaz** (*redo*) cada registro do WAL dali em diante, aplicando às páginas as mudanças que faltavam.
+- **Descarta** o efeito de transações que não chegaram ao `COMMIT`.
+
+Quanto mais espaçados os checkpoints, mais log há para reler e mais demora a recuperação. Quanto mais frequentes, mais I/O o banco gasta gravando páginas, e mais vezes a mesma página quente é regravada. Bancos expõem esse equilíbrio em configurações como `max_wal_size` e `checkpoint_timeout`, no PostgreSQL.
+
+O mesmo log serve a outros fins: a **replicação física** envia o WAL para as réplicas, e o **CDC** (captura de mudanças, veja [CDC](../../data-advanced/cdc/)) lê o WAL traduzido em mudanças por linha (a *decodificação lógica*) para publicar eventos.
+
+## O custo do fsync e o group commit
+
+O `fsync` é o passo caro: de dezenas de microssegundos num SSD NVMe de servidor a 1 ou 2 ms num disco de rede na nuvem. Com 2 ms por `fsync`, uma única conexão faria no máximo ~500 commits por segundo.
+
+Os bancos contornam isso com **group commit**: enquanto um `fsync` está em andamento, os commits que chegam esperam e vão todos juntos no próximo. Com 50 conexões ativas, um `fsync` pode confirmar dezenas de transações de uma vez.
+
+| Configuração | O que faz | O que se arrisca numa queda |
+|---|---|---|
+| **Padrão** (`fsync` a cada commit) | Confirma só depois de gravar o log | Nada do que foi confirmado |
+| **Commit assíncrono** (ex.: `synchronous_commit = off` no PostgreSQL) | Confirma antes do `fsync`, que roda em até ~600 ms no PostgreSQL (3 × `wal_writer_delay`) | As últimas transações confirmadas, sem corromper o banco |
+| **Journal periódico** (MongoDB com WiredTiger, sem `j: true`) | Grava o journal a cada 100 ms | Até ~100 ms de escritas num único nó |
+| **`fsync = off`** | Nunca força a gravação | O banco inteiro pode ficar corrompido |
+
+## Páginas rasgadas
+
+Uma página do banco (8 KB no PostgreSQL, 16 KB no InnoDB) ocupa vários setores do disco. Se a energia cai no meio da gravação, a página fica **rasgada** (*torn page*): metade nova, metade velha, e o registro do WAL sozinho pode não bastar para consertá-la. Cada banco resolve de um jeito: o PostgreSQL grava a página inteira no WAL na primeira mudança depois de cada checkpoint (`full_page_writes`), e o InnoDB, do MySQL, grava cada página antes num **doublewrite buffer**, uma área de rascunho de onde ela é restaurada se a gravação principal se rasgar.
+
+<Pitfall title="Desligar o fsync para ganhar velocidade">
+Um teste de carga mostra commits 10 vezes mais rápidos com `fsync = off`, e a configuração vai para produção. Na primeira queda de energia, o banco não sobe ou sobe com índices que não batem com as tabelas. Se a latência de commit incomoda, use group commit, discos mais rápidos ou commit assíncrono, que perde só as últimas transações sem corromper nada.
+</Pitfall>
+
+<Pitfall title="Disco que mente sobre o fsync">
+Alguns discos e controladoras respondem ao `fsync` assim que os dados chegam ao cache interno, que é volátil. O banco acredita que gravou, a energia cai, e transações confirmadas somem. Use discos com cache protegido por bateria ou capacitor, ou desligue o cache de escrita, e teste a durabilidade de verdade, puxando a energia de um ambiente de teste.
+</Pitfall>
+
+<Pitfall title="Checkpoints que derrubam a latência">
+Com checkpoints grandes e raros, a cada 15 minutos o banco despeja gigabytes de páginas sujas de uma vez, o disco satura e a latência das consultas salta. Espalhe a gravação ao longo do intervalo (no PostgreSQL, `checkpoint_completion_target`) e dimensione o log para que os checkpoints não sejam forçados antes da hora.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Commits rápidos: uma escrita sequencial no log substitui várias escritas aleatórias nas tabelas.',
+    'Durabilidade e atomicidade garantidas por um único mecanismo, com recuperação automática.',
+    'O mesmo log alimenta replicação, backup contínuo e captura de mudanças.',
+  ]}
+  cons={[
+    'Cada mudança é gravada pelo menos duas vezes: no log e, depois, nas páginas.',
+    'A latência de cada commit nunca fica abaixo do tempo de fsync do disco.',
+    'Checkpoints e tamanho do log exigem ajuste: mal configurados, geram picos de I/O ou recuperações longas.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Entender o que significa durabilidade quando o banco confirma um commit, e o que cada configuração arrisca.',
+    'Ajustar latência de escrita: group commit, commit assíncrono e o disco por baixo do log.',
+    'Planejar replicação, backup contínuo e CDC, que nascem do log.',
+  ]}
+  avoid={[
+    'Trocar durabilidade por velocidade sem saber quais dados podem ser perdidos.',
+    'Supor que réplicas compensam um fsync desligado: o primário pode corromper, e uma réplica assíncrona pode não ter recebido os últimos commits confirmados.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é o WAL?', a: 'O log de escrita antecipada: um arquivo em que o banco acrescenta cada mudança e força a gravação antes de confirmar o commit, para poder refazê-la depois de uma queda.' },
+    { q: 'Por que o banco grava no log em vez de gravar direto as páginas da tabela?', a: 'Porque acrescentar ao fim do log é uma escrita sequencial e única, enquanto as páginas alteradas estão espalhadas pelo disco; as páginas são gravadas depois, em lote.' },
+    { q: 'Commit assíncrono ou fsync desligado?', a: 'Commit assíncrono perde só as últimas transações confirmadas numa queda, sem corromper o banco; fsync desligado pode corromper o banco inteiro.' },
+    { q: 'O que acontece na volta de uma queda se os checkpoints forem muito espaçados?', a: 'A recuperação precisa reler e refazer mais log desde o último checkpoint, e o banco demora mais para voltar a aceitar conexões.' },
+  ]}
+/>
+
+<Related slugs={['data/acid-base', 'data/replication', 'data-advanced/cdc', 'foundations/storage']} />
+
+## Para aprofundar
+
+- Documentação do PostgreSQL, [*Write-Ahead Logging (WAL)*](https://www.postgresql.org/docs/current/wal-intro.html).
+- Documentação do MySQL, [*InnoDB Doublewrite Buffer*](https://dev.mysql.com/doc/refman/8.4/en/innodb-doublewrite-buffer.html).
+- Documentação do MongoDB, [*Journaling*](https://www.mongodb.com/docs/manual/core/journaling/).

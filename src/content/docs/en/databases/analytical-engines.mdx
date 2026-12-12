@@ -1,0 +1,115 @@
+---
+title: Analytical engines
+description: Why columnar, vectorized databases aggregate billions of rows in seconds, and when to use DuckDB, ClickHouse or a data warehouse.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+An analytical engine answers "what was revenue per category in each month of last year?" by reading only the columns it needs, **compressed**, and skipping whole blocks that can't hold the answer. It processes data in **vectors** of thousands of values at a time, not row by row, which makes good use of the CPU. The same principle comes in three shapes: **embedded** in the application's process (DuckDB), a dedicated **server** for fast queries over a lot of data (ClickHouse) and a managed **data warehouse** that separates storage from compute (BigQuery, Snowflake).
+</TLDR>
+
+## The problem
+
+A marketplace keeps 3 billion browsing events in PostgreSQL. The query "unique visitors per category, per day, over the last 90 days" takes 40 minutes and slows the transactional database while it runs. The database reads every full row (30 columns) to use 3 of them, and processes one row at a time.
+
+The data team wants two different things. Analysts want to explore 50 GB files on their own laptops, without standing up infrastructure. And the product wants a dashboard for sellers, queried 2,000 times a minute, answering in under 1 second over billions of events.
+
+The difference between storing by row and by column is covered in [OLTP and OLAP](../../data-advanced/oltp-olap/). This note shows what happens inside an analytical engine and how to choose one.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: Elements: SQL query, Skip blocks by min and max, Read only the columns used, Decompress, Process vectors of 2,048 values, Aggregate in parallel, Result.
+    Q(["SQL query"]) --> SK["Skip blocks<br/>by min and max"]
+    SK --> RC["Read only the<br/>columns used"]
+    RC --> DC["Decompress"]
+    DC --> VE["Process vectors<br/>of 2,048 values"]
+    VE --> AG["Aggregate<br/>in parallel"]
+    AG --> R(["Result"])
+```
+
+1. **Skip blocks**: each block of a column stores its minimum and maximum (a *zone map*). Because events arrive in date order, each block covers a short range, so for "last 90 days" older blocks aren't even read. With shuffled data, almost every block would have a wide min and max, and none would be skipped.
+2. **Read only the columns used**: of the 30 columns, the query reads `date`, `category` and `visitor_id`. The rest stays on disk.
+3. **Decompress**: similar values sit together, so compression works very well. A `category` column with 200 distinct values becomes a dictionary plus a small integer code per row; a column sorted by date is stored as each value plus how many times it repeats (*run-length encoding*).
+4. **Process in vectors**: each operator receives blocks of thousands of values of the same type (2,048 in DuckDB) and applies the same operation to all of them. The CPU runs short, predictable loops, with data in cache and SIMD instructions, which process several values at once.
+5. **Aggregate in parallel**: each CPU core handles part of the blocks, and the partial results are combined at the end.
+
+## Three shapes of the same principle
+
+| Shape | Example | Where it runs | Good for | Watch out |
+|---|---|---|---|---|
+| **Embedded** | DuckDB | Inside the application's or notebook's process, as a library | Local exploration, data pipelines, queries over Parquet and CSV files | Only one process can write to the database file; it isn't a shared server |
+| **Columnar server** | ClickHouse | Own cluster or managed service | Customer-facing dashboards, observability, real-time analytics with high concurrency | Inserts must be batched; point updates and deletes are expensive |
+| **Data warehouse** | BigQuery, Snowflake | Managed service, storage separate from compute | Company-wide BI, many teams and sources, heavy, occasional queries | Cost per query or per compute time; latency in seconds |
+
+**Parquet** ties the three worlds together: it is an open, columnar file format that stores the same zone maps and the same compression. DuckDB queries Parquet files directly, without importing them; ClickHouse and the warehouses read and write Parquet, and table formats such as Apache Iceberg organize thousands of those files as a single table.
+
+## Example: the marketplace
+
+- **Analysts**: DuckDB in the notebook, reading the events exported daily as Parquet to object storage. The 40-minute query drops to under a minute on an ordinary laptop, with no server at all.
+- **Seller dashboard**: ClickHouse, with events arriving from a Kafka topic in batches of 50,000 rows and a table sorted by `(seller_id, date)`, so each seller's blocks sit together and the engine skips the rest by min and max.
+- **Company BI** (business intelligence): a data warehouse that combines events, orders and financial data from several sources for the business teams.
+- **PostgreSQL**: goes back to handling only orders, inventory and payments.
+
+<Pitfall title="Small inserts into ClickHouse">
+Every `INSERT` in ClickHouse creates a new part on disk, which the engine merges later in the background. An application that inserts one event at a time, hundreds of times a second, creates parts faster than they can be merged, and the database starts rejecting inserts with a "too many parts" error. Batch at least a thousand rows, ideally 10,000 to 100,000, or turn on asynchronous inserts, which batch on the server.
+</Pitfall>
+
+<Pitfall title="DuckDB as a shared database">
+The team puts a DuckDB file on a network disk and points three services at it, as it would with PostgreSQL. While one process holds the file open for writing, the others can't open it; several processes can only open it together in read-only mode. Use DuckDB as one process's embedded engine or as a reader of shared files (Parquet in a bucket), and use a server when several clients need to write.
+</Pitfall>
+
+<Pitfall title="An analytical engine as a transactional database">
+The seller dashboard works so well that someone starts storing order status in ClickHouse and updating it row by row. Point updates and deletes rewrite whole column parts and lack the transactional guarantees of an OLTP database. Keep transactional state in the transactional database and send the analytical engine a copy, through CDC or in batches.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Aggregations over billions of rows in seconds, reading only the columns and blocks needed.',
+    'High compression: the same information takes far less disk and memory than in a row store.',
+    'Open formats such as Parquet let each consumer use the right engine over the same files.',
+  ]}
+  cons={[
+    'Poor at reading or changing individual records and at transactions with several writes.',
+    'Needs batch ingestion and a pipeline that copies data from the transactional database.',
+    'Each shape bills and scales differently: per query, per compute time or per cluster.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'DuckDB for local analysis, pipeline tests and queries over files, with no infrastructure.',
+    'ClickHouse for high-concurrency dashboards and analytics with sub-second answers.',
+    'A data warehouse for company-wide analysis, with many sources and many teams.',
+  ]}
+  avoid={[
+    'Any of them as the source of truth for orders, balances or inventory.',
+    'A new analytical engine for a few million rows, where a well-built index on the transactional database already answers fast enough.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is vectorized execution?', a: 'Processing data in blocks of thousands of values of the same type, applying each operation to the whole block instead of one row at a time, which makes good use of the CPU\'s cache and parallel instructions.' },
+    { q: 'Why does a zone map speed up analytical queries?', a: 'Because it stores each block\'s minimum and maximum, and the engine skips, without reading, the blocks that can\'t contain values matching the filter.' },
+    { q: 'DuckDB or ClickHouse?', a: 'DuckDB embedded in one process, for local analysis and queries over files; ClickHouse as a server, when many clients query and write at once and need fast answers.' },
+    { q: 'What happens if an application inserts one event at a time into ClickHouse, hundreds of times a second?', a: 'Every insert creates a new part, background merging can\'t keep up and the database starts rejecting inserts with a too many parts error.' },
+  ]}
+/>
+
+<Related slugs={['data-advanced/oltp-olap', 'data-advanced/cdc', 'data/object-storage', 'databases/btree-lsm']} />
+
+## Further reading
+
+- DuckDB documentation, [*Why DuckDB*](https://duckdb.org/why_duckdb).
+- ClickHouse documentation, [*Selecting an insert strategy*](https://clickhouse.com/docs/concepts/best-practices/selecting-an-insert-strategy).
+- Apache Parquet, [*File Format*](https://parquet.apache.org/docs/file-format/).
+- Peter Boncz, Marcin Zukowski and Niels Nes, [*MonetDB/X100: Hyper-Pipelining Query Execution*](https://www.cidrdb.org/cidr2005/papers/P19.pdf) (CIDR 2005), the paper that introduced vectorized execution.

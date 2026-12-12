@@ -1,0 +1,131 @@
+---
+title: Modern databases side by side
+description: PostgreSQL, MySQL, SQLite, MongoDB, ScyllaDB, DynamoDB, Redis, DuckDB, ClickHouse and distributed SQL, with each one's engine and the signs that call for it.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Every database is the sum of a **data model** (table, document, key-value, column) and an **engine** (B-tree or LSM, row or column, on disk or in memory, one node or many). The engine explains where it shines and where it suffers. In practice, **PostgreSQL** is the safest starting point for business data. The others come in when a **concrete sign** shows up: writes beyond one node, memory-speed latency, aggregations over billions of rows, a database embedded in the app. The right question isn't "which database is best?" but "which measured problem does this database solve that the current one doesn't?".
+</TLDR>
+
+## The problem
+
+A logistics startup begins with PostgreSQL. Two years later, the team has proposals to adopt MongoDB ("flexible schema"), ScyllaDB ("scale"), ClickHouse ("analytics") and CockroachDB ("multi-region"). Each proposal cites an article from another company. Nobody has measured what the current bottleneck is.
+
+The likely outcome of adopting them all is five databases to run, back up, monitor and keep consistent with each other, with a team of eight. The outcome of adopting none can also be bad, if one of them solves a real problem. This note describes each popular database's engine so the choice can start from a symptom.
+
+The note [Choosing a database](../../data-advanced/choosing-database/) organizes the choice by database **family**. This one goes down to the product level.
+
+## The databases and their engines
+
+| Database | Model | Engine | Scale | Shines at | Watch out |
+|---|---|---|---|---|---|
+| **PostgreSQL** | Relational | B-tree, MVCC with versions in the table | Vertical, with read replicas | Business data, rich SQL, extensions (PostGIS, pgvector, TimescaleDB) | Writes beyond one node; VACUUM; one process per connection, which calls for a connection pool |
+| **MySQL** (InnoDB) | Relational | B-tree organized by the primary key, undo | Vertical, replicas; Vitess (a sharding layer) to split it | Read-heavy web workloads, mature replication | Random primary keys; SQL less rich than PostgreSQL's |
+| **SQLite** | Relational, embedded | B-tree in a single file | One node, one writer at a time | Mobile and desktop apps, edge, tests, tools | Concurrent writes; not a network server |
+| **MongoDB** | Document (BSON) | B-tree (WiredTiger) with compression | Replicas and native sharding | Aggregates read and written whole, schemas that vary | Many-to-many relationships; documents capped at 16 MB |
+| **Cassandra / ScyllaDB** | Wide column | LSM; ScyllaDB, in C++, splits each node's data across its cores, sharing no memory | Horizontal, leaderless, multi-region | Massive writes, history by key, high availability | Model by query; no joins; tombstones |
+| **DynamoDB** | Key-value and document | Managed, partitioned by key | Horizontal and automatic | Key access with single-digit millisecond latency, no servers to run | Access patterns defined upfront; hot keys; ad hoc queries |
+| **Redis / Valkey** | In-memory structures | Memory, with optional snapshots and log | Vertical; cluster by key partitions | Caching, counters, rate limits, light queues, leaderboards | Data bounded by memory; weak durability by default |
+| **DuckDB** | Analytical relational, embedded | Columnar and vectorized | One process | Local analysis and queries over Parquet files | One writer process; not a server |
+| **ClickHouse** | Analytical relational | Columnar, parts merged in the background (MergeTree) | Horizontal | Dashboards and observability over billions of rows | Batched inserts; expensive point updates |
+| **CockroachDB / YugabyteDB / TiDB** | Distributed SQL | Key ranges replicated by Raft consensus, LSM underneath | Horizontal, multi-region | SQL transactions that don't fit on one node or that span regions | Higher write latency; cost and operations |
+
+Valkey is a fork of Redis, compatible with its protocol and commands. A **wide-column** database groups rows by partition key; it is not columnar storage like ClickHouse's.
+
+Three takeaways from the table:
+
+- **The engine sets the cost, not the label**: MongoDB and PostgreSQL both use B-trees and hit the same limit of random page writes on a single primary; ScyllaDB and Cassandra use LSMs and absorb much more ingestion per node, paying in compaction (see [B-trees and LSM-trees](../btree-lsm/)). CockroachDB also uses an LSM, but there each write's cost comes mostly from consensus between replicas.
+- **Protocol compatibility isn't engine equality**: ScyllaDB speaks Cassandra's protocol (CQL) and offers a DynamoDB-compatible API, and YugabyteDB speaks PostgreSQL's protocol. Client code works, but the performance and consistency characteristics are those of the engine underneath.
+- **PostgreSQL covers a lot without a new database**: text search and JSON are built in, and extensions add vectors (pgvector), geography (PostGIS) and time series (TimescaleDB). Before adding a database, check whether an extension does the job.
+
+## Signs it's time for another database
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Signs it's time for another database
+    accDescr: Elements: PostgreSQL as the default, Writes outgrow one node, Slow aggregations over billions of rows, Under 1 ms latency per key, Database inside the app or device, Transactions across regions, ScyllaDB, Cassandra or DynamoDB, ClickHouse or DuckDB, Redis or Valkey, SQLite, Distributed SQL.
+    PG(["PostgreSQL<br/>as the default"]) --> S1{"Writes outgrow<br/>one node"}
+    PG --> S2{"Slow aggregations over<br/>billions of rows"}
+    PG --> S3{"Under 1 ms<br/>latency per key"}
+    PG --> S4{"Database inside the app<br/>or device"}
+    PG --> S5{"Transactions<br/>across regions"}
+    S1 --> R1["ScyllaDB, Cassandra<br/>or DynamoDB"]
+    S2 --> R2["ClickHouse<br/>or DuckDB"]
+    S3 --> R3["Redis or Valkey"]
+    S4 --> R4["SQLite"]
+    S5 --> R5["Distributed SQL"]
+```
+
+Each sign should be **measured** before switching. "Writes outgrow one node" means the primary's disk and CPU are saturated even after tuning indexes, queries and batching. And sharding PostgreSQL would cost more than adopting another database. "Slow aggregations" means replicas and materialized views are no longer enough.
+
+The new database almost always **adds** rather than replaces: PostgreSQL stays the source of truth for orders and feeds the others through [CDC](../../data-advanced/cdc/).
+
+## Example: the logistics startup, measured
+
+- **Vehicle tracking**: 40,000 positions per second, almost only inserts, reads by vehicle. It saturated PostgreSQL's disk. It moves to **ScyllaDB**, with time-window compaction and 90-day expiry.
+- **Customer dashboards**: aggregations over 2 billion delivery events that took 30 s. They move to **ClickHouse**, fed by CDC.
+- **API rate limits**: per-customer counters on every request. They move to **Valkey**.
+- **Orders, invoices and contracts**: stay in **PostgreSQL**. The MongoDB proposal was dropped: the "flexible schema" was a field of variable attributes, solved with a JSONB column.
+- **Multi-region**: no customer requires it yet. The CockroachDB proposal is recorded in an ADR (architecture decision record), along with the trigger that would reopen it.
+
+<Pitfall title="A database chosen from another company's article">
+The team adopts the database a large company used for a problem it had, with 100 times the volume and a dedicated team. It gains a database to run without gaining anything measurable. Choose from a symptom measured in your own system, and record the decision with the trigger that justified it.
+</Pitfall>
+
+<Pitfall title="Relational data in a document database">
+Orders, customers and products, all related to each other, go into MongoDB "for flexibility". Soon the application does joins in code, with several queries per screen, and duplicates data that drifts out of sync. Document databases shine when the aggregate is read and written whole; for highly related data, a relational database with a JSON column usually serves better.
+</Pitfall>
+
+<Pitfall title="Distributed SQL too early">
+An application with 200 GB in a single country adopts a distributed SQL database "to scale in the future". Every write now waits for consensus between replicas, latency doubles and cost triples, for a volume a single PostgreSQL with replicas would handle for years. Adopt it when there is a real need for write scale or cross-region transactions.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Knowing each database\'s engine lets you predict where it will shine and where it will suffer, before adopting it.',
+    'Starting from a solid default such as PostgreSQL and adding databases by symptom keeps their number under control.',
+    'Specialized databases comfortably solve problems the general one would only solve with great effort.',
+  ]}
+  cons={[
+    'Every extra database brings its own operations, backups, monitoring, security and know-how.',
+    'Data copied between databases needs pipelines and accepts some consistency lag.',
+    'Protocol compatibility can hide engine differences that only show up under load.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Evaluating a proposal for a new database by comparing its engine with the measured symptom.',
+    'Planning the data evolution of a growing system, one database at a time.',
+    'Explaining in a design interview why each database was chosen, starting from the access pattern.',
+  ]}
+  avoid={[
+    'Choosing by data model alone, without looking at the engine underneath.',
+    'Adopting several databases at once in a small team, before the symptoms that justify them show up.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does it mean that ScyllaDB is Cassandra-compatible?', a: 'That it speaks the same protocol and query language (CQL), so client code works; the engine is different, written in C++, splitting each node\'s data across the CPU cores, with its own performance profile.' },
+    { q: 'Why is PostgreSQL usually the starting point?', a: 'Because it is relational, transactional and mature, and covers cases such as JSON, text search, vectors, geography and time series through built-in features and extensions, postponing the need for a new database.' },
+    { q: 'ScyllaDB or ClickHouse for 2 billion events?', a: 'It depends on the query: ScyllaDB for heavy writes and reads by key, such as a vehicle\'s history; ClickHouse for aggregating many rows, such as deliveries by region and day.' },
+    { q: 'What happens when you adopt distributed SQL for 200 GB in a single country?', a: 'Writes start waiting for consensus between replicas, latency and cost go up, and the system gains complexity that a single database with replicas would avoid.' },
+  ]}
+/>
+
+<Related slugs={['data-advanced/choosing-database', 'databases/btree-lsm', 'databases/analytical-engines', 'data-advanced/cdc']} />
+
+## Further reading
+
+- PostgreSQL documentation, [*Additional Supplied Modules and Extensions*](https://www.postgresql.org/docs/current/contrib.html).
+- ScyllaDB documentation, [*ScyllaDB Architecture*](https://docs.scylladb.com/manual/stable/architecture/index.html).
+- CockroachDB documentation, [*Architecture Overview*](https://www.cockroachlabs.com/docs/stable/architecture/overview).
+- SQLite documentation, [*Appropriate Uses For SQLite*](https://www.sqlite.org/whentouse.html).

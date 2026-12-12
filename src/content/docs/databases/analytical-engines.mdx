@@ -1,0 +1,115 @@
+---
+title: Motores analíticos
+description: Por que bancos colunares e vetorizados agregam bilhões de linhas em segundos, e quando usar DuckDB, ClickHouse ou um data warehouse.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um motor analítico responde "qual foi a receita por categoria em cada mês do último ano?" lendo só as colunas necessárias, **comprimidas**, e pulando blocos inteiros que não podem conter a resposta. Ele processa os dados em **vetores** de milhares de valores por vez, e não linha a linha, o que aproveita bem a CPU. O mesmo princípio aparece em três formatos: **embutido** no processo da aplicação (DuckDB), **servidor** dedicado para consultas rápidas sobre muitos dados (ClickHouse) e **data warehouse** gerenciado, que separa armazenamento e processamento (BigQuery, Snowflake).
+</TLDR>
+
+## O problema
+
+Um marketplace guarda 3 bilhões de eventos de navegação no PostgreSQL. A consulta "visitantes únicos por categoria, por dia, nos últimos 90 dias" leva 40 minutos e deixa o banco transacional lento enquanto roda. O banco lê cada linha inteira (30 colunas) para usar 3 delas e processa uma linha de cada vez.
+
+O time de dados quer duas coisas diferentes. Os analistas querem explorar arquivos de 50 GB no próprio notebook, sem subir infraestrutura. E o produto quer um painel para vendedores, consultado 2 mil vezes por minuto, com respostas em menos de 1 segundo sobre bilhões de eventos.
+
+A diferença entre guardar por linha e por coluna está em [OLTP e OLAP](../../data-advanced/oltp-olap/). Esta nota mostra o que acontece dentro do motor analítico e como escolher um.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: Elementos: Consulta SQL, Pular blocos pelo mínimo e máximo, Ler só as colunas usadas, Descomprimir, Processar vetores de 2.048 valores, Agregar em paralelo, Resultado.
+    Q(["Consulta SQL"]) --> SK["Pular blocos<br/>pelo mínimo e máximo"]
+    SK --> RC["Ler só as<br/>colunas usadas"]
+    RC --> DC["Descomprimir"]
+    DC --> VE["Processar vetores<br/>de 2.048 valores"]
+    VE --> AG["Agregar em<br/>paralelo"]
+    AG --> R(["Resultado"])
+```
+
+1. **Pular blocos**: cada bloco de uma coluna guarda o mínimo e o máximo (*zone map*). Como os eventos chegam em ordem de data, cada bloco cobre um intervalo curto, e para "últimos 90 dias" os blocos mais antigos nem são lidos. Com os dados embaralhados, quase todo bloco teria mínimo e máximo largos, e nenhum seria pulado.
+2. **Ler só as colunas usadas**: das 30 colunas, a consulta lê `data`, `categoria` e `visitante_id`. O resto fica no disco.
+3. **Descomprimir**: valores parecidos ficam juntos, e a compressão rende muito. Uma coluna `categoria` com 200 valores distintos vira um dicionário com os 200 nomes e, em cada linha, um código de 1 byte; uma coluna ordenada por data é guardada como cada valor e quantas vezes ele se repete (*run-length encoding*).
+4. **Processar em vetores**: cada operador recebe blocos de milhares de valores do mesmo tipo (2.048 no DuckDB) e aplica a mesma operação a todos. A CPU executa laços curtos e previsíveis, com os dados no cache e instruções SIMD, que processam vários valores de uma vez.
+5. **Agregar em paralelo**: cada núcleo da CPU processa uma parte dos blocos e os resultados parciais são combinados no fim.
+
+## Três formatos do mesmo princípio
+
+| Formato | Exemplo | Onde roda | Bom para | Cuidado |
+|---|---|---|---|---|
+| **Embutido** | DuckDB | Dentro do processo da aplicação ou do notebook, como uma biblioteca | Exploração local, pipelines de dados, consultas sobre arquivos Parquet e CSV | Um único processo pode escrever no arquivo do banco; não é um servidor compartilhado |
+| **Servidor colunar** | ClickHouse | Cluster próprio ou serviço gerenciado | Painéis voltados ao cliente, observabilidade, análise em tempo real com alta concorrência | Inserts precisam ser em lote; atualizações e exclusões pontuais são caras |
+| **Data warehouse** | BigQuery, Snowflake | Serviço gerenciado, armazenamento separado do processamento | BI da empresa inteira, muitos times e fontes, consultas pesadas e esporádicas | Custo por consulta ou por tempo de processamento; latência de segundos |
+
+O **Parquet** une os três mundos: é um formato de arquivo colunar e aberto, que guarda os mesmos zone maps e a mesma compressão. O DuckDB consulta arquivos Parquet direto, sem importar; o ClickHouse e os warehouses leem e escrevem Parquet, e formatos de tabela como o Apache Iceberg organizam milhares desses arquivos como uma tabela só.
+
+## Exemplo: o marketplace
+
+- **Analistas**: DuckDB no notebook, lendo os eventos exportados diariamente em Parquet para o armazenamento de objetos. A consulta de 40 minutos cai para menos de um minuto num notebook comum, sem servidor nenhum.
+- **Painel dos vendedores**: ClickHouse, com os eventos chegando de um tópico do Kafka em lotes de 50 mil linhas e uma tabela ordenada por `(vendedor_id, data)`, para que os blocos de cada vendedor fiquem juntos e o motor pule os demais pelo mínimo e máximo.
+- **BI da empresa** (*business intelligence*, relatórios e painéis de negócio): um data warehouse que junta eventos, pedidos e dados financeiros de várias fontes para os times de negócio.
+- **PostgreSQL**: volta a cuidar só de pedidos, estoque e pagamentos.
+
+<Pitfall title="Inserts pequenos no ClickHouse">
+Cada `INSERT` no ClickHouse cria uma parte nova no disco, que o motor junta depois, em segundo plano. Uma aplicação que insere um evento por vez, centenas de vezes por segundo, cria partes mais rápido do que elas podem ser juntadas, e o banco passa a recusar inserts com o erro "too many parts". Agrupe em lotes de pelo menos mil linhas, de preferência de 10 mil a 100 mil, ou ative os inserts assíncronos, que agrupam no servidor.
+</Pitfall>
+
+<Pitfall title="DuckDB como banco compartilhado">
+O time coloca um arquivo DuckDB num disco de rede e aponta três serviços para ele, como faria com um PostgreSQL. Enquanto um processo mantém o arquivo aberto para escrita, os outros não conseguem abri-lo; vários processos só o abrem juntos em modo somente leitura. Use o DuckDB como motor embutido de um processo ou como leitor de arquivos compartilhados (Parquet num bucket), e use um servidor quando vários clientes precisam escrever.
+</Pitfall>
+
+<Pitfall title="Motor analítico como banco transacional">
+O painel de vendedores fica tão bom que alguém começa a guardar o status dos pedidos no ClickHouse e a atualizá-los linha a linha. Atualizações e exclusões pontuais reescrevem partes inteiras de colunas e não têm as garantias de transação de um banco OLTP. Mantenha o estado transacional no banco transacional e leve para o motor analítico uma cópia, por CDC ou em lote.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Agregações sobre bilhões de linhas em segundos, lendo só as colunas e os blocos necessários.',
+    'Compressão alta: a mesma informação ocupa muito menos disco e memória que num banco por linha.',
+    'Formatos abertos como Parquet permitem usar o motor certo para cada consumidor sobre os mesmos arquivos.',
+  ]}
+  cons={[
+    'Ruim para ler ou alterar registros individuais e para transações com várias escritas.',
+    'Exige ingestão em lote e um pipeline que copie os dados do banco transacional.',
+    'Cada formato cobra e escala de um jeito: por consulta, por tempo de processamento ou por cluster.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'DuckDB para análise local, testes de pipelines e consultas sobre arquivos, sem infraestrutura.',
+    'ClickHouse para painéis e análises de alta concorrência com respostas abaixo de um segundo.',
+    'Data warehouse para análise da empresa inteira, com muitas fontes e muitos times.',
+  ]}
+  avoid={[
+    'Qualquer um deles como fonte da verdade de pedidos, saldos ou estoque.',
+    'Um motor analítico novo para poucos milhões de linhas, quando um índice bem feito no banco transacional já responde rápido o bastante.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é execução vetorizada?', a: 'Processar os dados em blocos de milhares de valores do mesmo tipo, aplicando cada operação ao bloco inteiro, em vez de uma linha por vez, o que aproveita o cache e as instruções paralelas da CPU.' },
+    { q: 'Por que um zone map acelera consultas analíticas?', a: 'Porque guarda o mínimo e o máximo de cada bloco, e o motor pula sem ler os blocos que não podem conter valores do filtro.' },
+    { q: 'DuckDB ou ClickHouse?', a: 'DuckDB embutido num processo, para análise local e sobre arquivos; ClickHouse como servidor, quando muitos clientes consultam e escrevem ao mesmo tempo com respostas rápidas.' },
+    { q: 'O que acontece se uma aplicação insere um evento por vez no ClickHouse, centenas de vezes por segundo?', a: 'Cada insert cria uma parte nova, a junção em segundo plano não acompanha e o banco passa a recusar inserts com o erro too many parts.' },
+  ]}
+/>
+
+<Related slugs={['data-advanced/oltp-olap', 'data-advanced/cdc', 'data/object-storage', 'databases/btree-lsm']} />
+
+## Para aprofundar
+
+- Documentação do DuckDB, [*Why DuckDB*](https://duckdb.org/why_duckdb).
+- Documentação do ClickHouse, [*Selecting an insert strategy*](https://clickhouse.com/docs/concepts/best-practices/selecting-an-insert-strategy).
+- Apache Parquet, [*File Format*](https://parquet.apache.org/docs/file-format/).
+- Peter Boncz, Marcin Zukowski e Niels Nes, [*MonetDB/X100: Hyper-Pipelining Query Execution*](https://www.cidrdb.org/cidr2005/papers/P19.pdf) (CIDR 2005), o artigo que lançou a execução vetorizada.
