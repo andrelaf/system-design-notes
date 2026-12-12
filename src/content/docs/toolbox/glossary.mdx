@@ -197,5 +197,10 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Ordenação topológica', def: 'Ordem dos nós de um grafo dirigido em que cada nó vem depois das suas dependências; só existe sem ciclos.', see: 'algorithms/graphs' },
     { term: 'Union-find', def: 'Estrutura que agrupa elementos e responde se dois estão no mesmo grupo em tempo quase constante.', see: 'algorithms/graphs' },
     { term: 'Memoização', def: 'Guardar o resultado de cada chamada pelo seu estado para não recalcular subproblemas repetidos.', see: 'algorithms/dynamic-programming' },
+    { term: 'Domínio núcleo', def: 'O subdomínio que diferencia o negócio e recebe o melhor investimento; o que o DDD existe para proteger.', see: 'domains-teams/ddd-overview' },
+    { term: 'Objeto de valor', def: 'Objeto sem identidade, definido pelos valores e imutável, como dinheiro, endereço ou período.', see: 'domains-teams/tactical-ddd' },
+    { term: 'Agregado', def: 'Grupo de objetos que muda junto para manter suas invariantes; é a fronteira de consistência e de transação.', see: 'domains-teams/tactical-ddd' },
+    { term: 'Raiz de agregação', def: 'A única entidade de um agregado acessível de fora; é por ela que o repositório carrega e salva o agregado inteiro.', see: 'domains-teams/aggregates-persistence' },
+    { term: 'Evento de domínio', def: 'Registro de um fato do negócio que já aconteceu, como SinistroAprovado, publicado para outros agregados e contextos.', see: 'domains-teams/tactical-ddd' },
   ]}
 />

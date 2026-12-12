@@ -3,7 +3,7 @@ title: DDD estratégico e context mapping
 description: Subdomínios, bounded contexts e os padrões de relacionamento entre contextos que definem como modelos e times se integram.
 level: intermediate
 sidebar:
-  order: 1
+  order: 2
 ---
 
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
@@ -66,6 +66,8 @@ Ler o mapa revela riscos. Ser conformista a um serviço genérico, como a identi
 - Relações upstream e downstream indicam quem publica contratos e quem os consome.
 - Uma ACL vira um componente concreto: adaptadores que isolam o modelo interno.
 
+Com os contextos definidos, o trabalho passa para dentro de cada um, a começar pelo núcleo: é a fase [tática](../tactical-ddd/). A [visão geral](../ddd-overview/) mostra como as fases se encadeiam e o que cada uma entrega.
+
 <Tradeoffs
   pros={[
     'Concentra investimento onde está a vantagem competitiva.',
@@ -106,7 +108,7 @@ A tentação de criar "o modelo de Cliente da empresa" gera uma entidade com cen
   ]}
 />
 
-<Related slugs={['architecture/monolith-microservices', 'architecture/strangler-fig', 'domains-teams/event-storming', 'domains-teams/team-topologies']} />
+<Related slugs={['architecture/monolith-microservices', 'domains-teams/ddd-overview', 'domains-teams/tactical-ddd', 'domains-teams/team-topologies']} />
 
 ## Para aprofundar
 

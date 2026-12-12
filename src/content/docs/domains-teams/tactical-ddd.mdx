@@ -1,0 +1,267 @@
+---
+title: DDD tático e agregados
+description: Entidades, objetos de valor, agregados e sua raiz, invariantes, eventos, serviços, repositórios e fábricas, com o sinistro de uma seguradora em C#.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O lado **tático** do DDD é o desenho do modelo dentro de um bounded context. Os blocos são poucos: **entidades** têm identidade, **objetos de valor** são definidos pelos valores e imutáveis, e um **agregado** agrupa objetos que precisam mudar juntos para manter suas **invariantes**. Só a **raiz de agregação** é acessível de fora, e um **repositório** carrega e salva o agregado inteiro por ela. **Eventos de domínio** contam ao resto do sistema o que aconteceu, e **serviços** guardam regras e orquestração que não cabem numa entidade. O agregado é a peça central: é a fronteira de consistência e também a unidade que vai para o banco.
+</TLDR>
+
+## O problema
+
+No sistema antigo da seguradora, `Sinistro` é uma classe com 40 propriedades públicas e nenhum método. A regra de indenização vive num `SinistroService` de 3.000 linhas, e outra cópia dela num job noturno. Qualquer tela pode fazer `sinistro.Status = 3` ou somar um item depois da aprovação.
+
+Esse é o **modelo anêmico**: dados de um lado, regras espalhadas do outro. Nada impede um estado inválido, e para saber o que é um sinistro aprovado é preciso ler o sistema inteiro. O DDD tático põe as regras dentro do objeto que elas protegem.
+
+## Como funciona
+
+O agregado `Sinistro` reúne o que precisa estar consistente no momento da aprovação: os itens de dano e as condições da cobertura. A apólice é outro agregado e aparece só pelo id.
+
+```mermaid
+flowchart LR
+    accTitle: Agregado Sinistro com raiz, entidade interna e objetos de valor
+    accDescr: Elementos: Agregado Sinistro, Sinistro (raiz), ItemDeDano (entidade interna), Cobertura (objeto de valor), Dinheiro (objeto de valor), só o ApoliceId, Agregado Apólice, SinistroAprovado, Eventos de domínio.
+    subgraph AG["Agregado Sinistro"]
+        S["Sinistro<br/>(raiz)"]
+        I["ItemDeDano<br/>(entidade interna)"]
+        C["Cobertura<br/>(objeto de valor)"]
+        D["Dinheiro<br/>(objeto de valor)"]
+    end
+    S --> I
+    S --> C
+    I --> D
+    C --> D
+    S -. "só o ApoliceId" .-> A["Agregado Apólice"]
+    S -. "SinistroAprovado" .-> E[["Eventos de domínio"]]
+```
+
+## Entidades e objetos de valor
+
+Uma **entidade** é reconhecida pela identidade, não pelos dados. O sinistro 2026-48213 continua o mesmo sinistro quando ganha um orçamento ou muda de status. Um **objeto de valor** é o contrário: dois `Dinheiro(1500, "BRL")` são intercambiáveis, e mudar o valor significa criar outro. Em C#, um `record` dá igualdade por valor de graça:
+
+```csharp
+public sealed record Dinheiro
+{
+    public decimal Valor { get; private init; }
+    public string Moeda { get; private init; }
+
+    public Dinheiro(decimal valor, string moeda)
+    {
+        if (valor < 0) throw new ArgumentException("Valor não pode ser negativo.");
+        Valor = valor;
+        Moeda = moeda;
+    }
+
+    public Dinheiro Mais(Dinheiro outro) => new(Valor + Igual(outro).Valor, Moeda);
+    public Dinheiro MenosOuZero(Dinheiro outro) => new(Math.Max(0, Valor - Igual(outro).Valor), Moeda);
+    public Dinheiro NoMaximo(Dinheiro teto) => Valor <= Igual(teto).Valor ? this : teto;
+    public bool NaoPassaDe(Dinheiro outro) => Valor <= Igual(outro).Valor;
+
+    private Dinheiro Igual(Dinheiro outro) =>
+        outro.Moeda == Moeda ? outro : throw new InvalidOperationException("Moedas diferentes.");
+}
+```
+
+Objetos de valor tiram regras soltas do código: ninguém soma reais com dólares americanos, e nenhum valor negativo entra no sistema. Prefira-os sempre que o conceito não precisa de identidade: endereço, período, CPF, placa, franquia.
+
+## Agregados e a raiz
+
+O agregado expõe **comportamento**, não setters. Cada método valida as regras antes de mudar o estado, e o estado só muda por eles:
+
+```csharp
+public sealed class Sinistro
+{
+    private readonly List<ItemDeDano> _itens = [];
+    private readonly List<IEventoDeDominio> _eventos = [];
+
+    public Guid Id { get; private set; }
+    public Guid ApoliceId { get; private set; }       // outro agregado: só o id
+    public Cobertura Cobertura { get; private set; }  // cópia das condições da apólice na data do acidente
+    public StatusSinistro Status { get; private set; }
+    public int Versao { get; private set; }           // controle de concorrência; ver "Agregados no banco"
+    public IReadOnlyList<ItemDeDano> Itens => _itens;
+    public IReadOnlyList<IEventoDeDominio> Eventos => _eventos;
+
+    public static Sinistro Abrir(Guid apoliceId, Cobertura cobertura) =>
+        new() { Id = Guid.NewGuid(), ApoliceId = apoliceId, Cobertura = cobertura, Status = StatusSinistro.Aberto };
+
+    public void RegistrarDano(string descricao, Dinheiro orcamento)
+    {
+        GarantirAberto();
+        _itens.Add(new ItemDeDano(descricao, orcamento));
+        Versao++;
+    }
+
+    public Dinheiro Aprovar()
+    {
+        GarantirAberto();
+        if (_itens.Count == 0) throw new InvalidOperationException("O sinistro precisa de ao menos um dano.");
+
+        var indenizacao = TotalOrcado().MenosOuZero(Cobertura.Franquia).NoMaximo(Cobertura.Limite);
+
+        Status = StatusSinistro.Aprovado;
+        Versao++;
+        _eventos.Add(new SinistroAprovado(Id, ApoliceId, indenizacao));
+        return indenizacao;
+    }
+
+    public Dinheiro TotalOrcado() =>
+        _itens.Select(i => i.Orcamento).Aggregate(new Dinheiro(0, Cobertura.Limite.Moeda), (a, b) => a.Mais(b));
+
+    private void GarantirAberto()
+    {
+        if (Status != StatusSinistro.Aberto) throw new InvalidOperationException($"Sinistro está {Status}.");
+    }
+
+    private Sinistro() { Cobertura = null!; }   // para o EF Core
+}
+```
+
+**Invariantes** são regras que precisam valer ao fim de toda operação. As deste agregado ficam visíveis no código:
+
+- **Danos só entram** enquanto o sinistro está aberto.
+- **Não se aprova** sinistro sem orçamento.
+- **A indenização** é o total menos a franquia, nunca negativa e nunca acima do limite.
+- **Todo sinistro aprovado** gera exatamente um evento `SinistroAprovado`.
+
+`ItemDeDano` (não mostrado) tem construtor `internal`, então código fora do projeto de domínio não consegue criá-lo, e a lista é exposta como somente leitura: de fora, a única forma de criar um item é `RegistrarDano`. É isso que significa dizer que a raiz é o único ponto de entrada.
+
+## Regras para desenhar agregados
+
+1. **A fronteira é a consistência imediata.** Pergunte quais regras precisam valer no fim de cada operação. O que tiver que mudar junto fica no mesmo agregado; o resto, fora.
+2. **Agregados pequenos.** Quanto maior o agregado, mais dados são carregados em toda operação e mais conflitos de concorrência ele sofre. Comece com a raiz e só traga para dentro o que uma invariante exige.
+3. **Outros agregados só pelo id.** `Sinistro` guarda `ApoliceId`, não um objeto `Apolice`. Isso impede que uma operação mude dois agregados sem que ninguém perceba e deixa cada um ser salvo e escalado separadamente.
+4. **Um agregado por transação.** Se aprovar o sinistro precisa atualizar o total pago no ano pela apólice, o sinistro publica um evento e a apólice atualiza o total na transação dela. Entre agregados, a consistência é **eventual**: o outro agregado fica correto instantes depois, quando processa o evento.
+
+## Eventos, serviços, repositórios e fábricas
+
+Um **evento de domínio** registra um fato do passado, com nome no particípio e os dados que os interessados precisam:
+
+```csharp
+public interface IEventoDeDominio;
+public sealed record SinistroAprovado(Guid SinistroId, Guid ApoliceId, Dinheiro Indenizacao) : IEventoDeDominio;
+```
+
+Um **serviço de domínio** guarda uma regra do negócio que não pertence a uma entidade só. A triagem para aprovação automática olha o histórico da apólice, que envolve outros sinistros:
+
+```csharp
+// porta: o domínio declara o que precisa, a infraestrutura implementa
+public interface IHistoricoDeSinistros
+{
+    Task<int> ContarUltimos12MesesAsync(Guid apoliceId, CancellationToken ct = default);
+}
+
+public sealed class TriagemDeSinistro(IHistoricoDeSinistros historico)
+{
+    public async Task<bool> PodeAprovarSozinhoAsync(Sinistro sinistro, Dinheiro teto, CancellationToken ct = default)
+    {
+        int anteriores = await historico.ContarUltimos12MesesAsync(sinistro.ApoliceId, ct);
+        return anteriores == 0 && sinistro.TotalOrcado().NaoPassaDe(teto);
+    }
+}
+```
+
+| Bloco | Responsabilidade | Não deve |
+|---|---|---|
+| **Serviço de domínio** | Regra do negócio que envolve mais de um objeto | Conhecer banco, HTTP ou fila diretamente |
+| **Serviço de aplicação** | Orquestrar um caso de uso: carregar, chamar o domínio, salvar, publicar | Conter regra do negócio |
+| **Repositório** | Carregar e salvar um agregado inteiro pela raiz | Existir para entidades internas ou expor consultas genéricas |
+| **Fábrica** | Criar um agregado já válido | Deixar objetos meio montados escaparem |
+
+O **repositório** é uma interface no domínio, com uma implementação na infraestrutura. Há um por raiz, nunca um por tabela:
+
+```csharp
+public interface ISinistroRepositorio
+{
+    Task<Sinistro?> ObterAsync(Guid id, CancellationToken ct = default);
+    void Adicionar(Sinistro sinistro);
+}
+```
+
+Uma **fábrica** pode ser só um método estático, como `Sinistro.Abrir`, ou uma classe quando a criação exige dados de outros lugares. O ponto é que nenhum `Sinistro` existe sem apólice e cobertura. Como o agregado vira tabelas, e como o serviço de aplicação salva tudo numa transação, está na nota de [agregados no banco](../aggregates-persistence/).
+
+## Problemas resolvidos
+
+**1. Apólice e sinistro no mesmo agregado?** Um desenvolvedor propõe `Apolice` com uma lista de `Sinistros`, para "manter tudo junto". O que acontece?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Cada operação num sinistro passaria a carregar a apólice e todos os sinistros dela, às vezes dezenas ao longo dos anos. Dois reguladores trabalhando em sinistros diferentes da mesma apólice de frota entrariam em conflito de concorrência, porque mexem no mesmo agregado. E não há invariante que exija isso: a aprovação de um sinistro só precisa das condições da cobertura, que o sinistro copia ao abrir. São dois agregados ligados pelo `ApoliceId`.
+
+</details>
+
+**2. Limite anual de indenizações.** Nova regra: a soma das indenizações de uma apólice no ano não pode passar de R$ 100 mil. Onde fica essa regra?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Ela cruza vários sinistros, então não cabe em um só. Há duas saídas. Se o limite precisa ser garantido no momento da aprovação, crie um agregado pequeno, como `SaldoAnualDaApolice`, que reserva o valor antes da aprovação, numa transação própria, e libera a reserva se a aprovação falhar. Se um pequeno estouro corrigido depois é aceitável para o negócio, aprove e deixe um tratador de eventos reagir ao `SinistroAprovado`, sinalizando os casos acima do limite para revisão. Quem decide entre as duas é o especialista do negócio, perguntado sobre o custo de errar.
+
+</details>
+
+**3. Entidade ou objeto de valor?** No sinistro aparecem o endereço do acidente e o veículo envolvido. Como modelar cada um?
+
+<details>
+<summary>Resposta comentada</summary>
+
+O endereço do acidente é um **objeto de valor**: não tem identidade própria, e dois endereços iguais são o mesmo endereço. O veículo depende do contexto. Em Apólices, ele é uma **entidade** com chassi, histórico e vínculos. Em Sinistros, basta uma cópia imutável com placa, modelo e ano na data do acidente, também um objeto de valor. O mesmo conceito pode ter formas diferentes em contextos diferentes.
+
+</details>
+
+<Pitfall title="Modelo anêmico">
+Classes só com propriedades públicas e serviços cheios de `if` parecem DDD por terem nomes do negócio, mas não protegem nada: qualquer código pode deixar o objeto inválido. Se as regras de um agregado estão fora dele, mova-as para métodos com nome do negócio e feche os setters.
+</Pitfall>
+
+<Pitfall title="Agregado gigante">
+Pôr na mesma raiz tudo o que tem relação, como cliente, apólices, sinistros e pagamentos, gera carregamentos lentos e conflitos de concorrência constantes. Se duas pessoas não conseguem trabalhar em partes diferentes ao mesmo tempo, o agregado é grande demais. Divida pela invariante, não pelo relacionamento.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Regras ficam num lugar só, junto dos dados que protegem, e podem ser testadas sem banco.',
+    'Estados inválidos ficam difíceis de criar, porque só os métodos da raiz mudam o agregado.',
+    'Agregados pequenos ligados por id escalam e evoluem de forma independente.',
+  ]}
+  cons={[
+    'Mais classes e mais código que um CRUD com entidades anêmicas.',
+    'Regras entre agregados viram consistência eventual, que o negócio precisa aceitar.',
+    'O mapeamento para o banco exige cuidado com construtores, campos privados e concorrência.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'No domínio núcleo e em subdomínios com regras ricas e que mudam.',
+    'Quando estados inválidos têm custo real, como pagar uma indenização errada.',
+    'Quando vários casos de uso alteram os mesmos dados e as regras precisam ser as mesmas em todos.',
+  ]}
+  avoid={[
+    'Cadastros e telas de consulta sem regras, em que um CRUD simples é mais claro.',
+    'Subdomínios genéricos comprados prontos, em que não há modelo próprio para desenhar.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma raiz de agregação?', a: 'A única entidade do agregado acessível de fora. Toda mudança passa por ela, que valida as invariantes, e é por ela que o repositório carrega e salva o agregado inteiro.' },
+    { q: 'Por que agregados referenciam outros agregados só pelo id?', a: 'Para que uma operação não altere dois agregados sem que ninguém perceba, para manter a transação pequena e para que cada agregado possa ser carregado, salvo e escalado separadamente.' },
+    { q: 'Serviço de domínio ou serviço de aplicação?', a: 'Serviço de domínio quando é uma regra do negócio que envolve vários objetos. Serviço de aplicação quando é orquestração de um caso de uso: carregar, chamar o domínio, salvar e publicar eventos.' },
+    { q: 'O que acontece se uma regra precisa de dois agregados consistentes ao mesmo tempo?', a: 'Ou a fronteira está errada e os dois deveriam ser um agregado, ou o negócio aceita consistência eventual: um agregado publica um evento e o outro reage na própria transação.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/ddd-overview', 'domains-teams/aggregates-persistence', 'domains-teams/event-storming', 'distributed-patterns/event-sourcing']} />
+
+## Para aprofundar
+
+- Vaughn Vernon, [*Effective Aggregate Design*](https://www.dddcommunity.org/library/vernon_2011/) (2011): as regras de desenho de agregados, em três partes.
+- Martin Fowler, [*DDD Aggregate*](https://martinfowler.com/bliki/DDD_Aggregate.html) e [*Value Object*](https://martinfowler.com/bliki/ValueObject.html).
+- DDD Crew, [*Aggregate Design Canvas*](https://github.com/ddd-crew/aggregate-design-canvas): um roteiro para desenhar cada agregado.

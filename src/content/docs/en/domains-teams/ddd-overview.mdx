@@ -1,0 +1,202 @@
+---
+title: DDD end to end
+description: The goal of Domain-Driven Design, its strategic and tactical phases, what each one delivers and every building block, using a car insurer as the example.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Domain-Driven Design** (DDD) is a way of building software in which the code's model grows out of conversations with the people who understand the business. The goal is to **protect the core**: put the effort, the best people and the most careful code into the part of the business that sets it apart, and shield that part from everything that could pollute it. The work has two phases that repeat. The **strategic** phase decides where to invest and where the boundaries go (subdomains, bounded contexts, context map). The **tactical** phase designs the model inside each boundary (entities, value objects, aggregates, events). Discovery feeds the strategic phase, and code is where the tactical model ends up. Each step delivers concrete results that feed the next.
+</TLDR>
+
+## The problem
+
+A car insurer runs a 15-year-old system. The `policy` table has 200 columns and six systems write to it. Payout rules are scattered across stored procedures, screens and spreadsheets: the deductible is subtracted in three places, each in a different way. When leadership asks for small claims to be approved within minutes, nobody can say where to make the change.
+
+The problem is not technology. The code simply does not reflect the business. The part that gives the company its edge, deciding quickly and with little fraud how much to pay on a claim, is tangled up with customer records, invoices and email. DDD tackles this on two fronts: finding out what matters, and giving that part its own protected model.
+
+## The example: a car insurer
+
+The domain is rich enough to show every piece:
+
+- **Quoting and pricing**: computing a policy's price from the driver's profile, the car and, increasingly, telemetry data.
+- **Policies**: issuing, endorsing (changing coverage mid-term), renewing and canceling contracts.
+- **Claims**: receiving the accident report, collecting repair estimates, checking coverage and fraud, and deciding the payout. This work is called **claims adjustment**, and the person who does it is the claims adjuster.
+- **Repair shops**: accrediting shops, receiving estimates and tracking repairs.
+- **Payments, identity and tax invoices**: needed, but the same as in any company.
+
+## The phases and what each one delivers
+
+```mermaid
+flowchart LR
+    accTitle: Cycle of DDD phases, from discovery to code and back
+    accDescr: Elements: Business experts, Discovery, Strategic phase, Tactical phase, Code and architecture, what is learned changes the model.
+    N(["Business<br/>experts"]) --> D["Discovery"]
+    D --> S["Strategic phase"]
+    S --> T["Tactical phase"]
+    T --> C["Code and<br/>architecture"]
+    C -. "what is learned<br/>changes the model" .-> D
+```
+
+The phases are not a waterfall. Every round reveals something that changes the model, and the dotted arrow is the most important part of the drawing: the model is reworked whenever the team understands the business better.
+
+Terms in bold are defined in the elements table further down.
+
+| Phase | Question | Activities | Result |
+|---|---|---|---|
+| **Discovery** | How does the business really work? | Interviews, [Event Storming](../event-storming/) *Big Picture* | A timeline of business events, first terms and pain points |
+| **Strategic: subdomains** | Where is the competitive edge? | Classify areas as core, supporting or generic | A **subdomain map** and the decision to build, buy or outsource each one |
+| **Strategic: contexts** | Where does each word have a single meaning? | Separate models, write down each one's language | **Bounded contexts** with responsibilities and a glossary per context |
+| **Strategic: relationships** | Who depends on whom? | Draw the context map | A **context map**: who provides each model (upstream), who consumes it (downstream), and where translators (ACLs) and published contracts sit |
+| **Tactical: process** | What happens inside the context? | Process- and design-level Event Storming: commands (an actor's intent), events and reactive rules ("when X happens, do Y") | Flows with commands, events and **candidate aggregates** |
+| **Tactical: aggregates** | What must always be consistent? | List invariants, draw each aggregate's boundary | **Aggregates** with a root, invariants and the events they publish |
+| **Code and architecture** | How does this become software? | Implement the model, isolate infrastructure, integrate through events | A tested domain model, repositories, services and deployment boundaries |
+
+The [strategic DDD note](../strategic-ddd/) covers subdomains and context mapping in depth; [tactical DDD](../tactical-ddd/) covers the building blocks; [aggregates in the database](../aggregates-persistence/) shows what becomes a table.
+
+## The strategic result at the insurer
+
+| Subdomain | Type | Why | Decision |
+|---|---|---|---|
+| **Claims adjustment** | Core | Paying the right amount, fast and with little fraud, keeps customers and protects the margin | Own team, the best engineers, a rich model |
+| **Risk pricing** | Core | A better price than competitors for the same risk | Own team, with data scientists alongside |
+| **Policies** | Supporting | Specific to insurance, but not a differentiator | Build it simply, CRUD with basic rules |
+| **Repair shops** | Supporting | Needed, little differentiation | Build it simply or use a partner |
+| **Payments, identity, invoices** | Generic | The same in any company | Buy a ready-made service |
+
+The context map shows how the core relates to everything else. Arrows go from whoever provides the model (upstream) to whoever consumes it (downstream):
+
+```mermaid
+flowchart LR
+    accTitle: Insurer context map with the core shielded by ACLs
+    accDescr: Elements: Core, Claims, Pricing, Policies, active coverage, Repair shops, estimates, External fraud bureau, ACL, Car telemetry, approved price, approved payout, Payments (facade over SaaS).
+    subgraph NU["Core"]
+        SI["Claims"]
+        PR["Pricing"]
+    end
+    AP["Policies"] -->|"active coverage"| SI
+    OF["Repair shops"] -->|"estimates"| SI
+    AF(["External fraud<br/>bureau"]) -->|"ACL"| SI
+    TM(["Car<br/>telemetry"]) -->|"ACL"| PR
+    PR -->|"approved price"| AP
+    SI -->|"approved payout"| PG["Payments<br/>(facade over SaaS)"]
+```
+
+Payments is a thin context owned by the insurer: it reacts to `ClaimApproved` and calls the purchased provider behind an ACL. Toward the provider, Payments is the downstream side.
+
+## Protecting the core
+
+Everything else in DDD serves this goal. In practice, protecting the core means:
+
+- **Investment**: the best engineers and the experts' time go to Claims and Pricing. Payments is bought; nobody at the insurer should be writing a payment gateway.
+- **Model boundary**: the fraud bureau speaks in `risk_score` and `flags`, and telemetry in raw car events. An **anti-corruption layer** (ACL) translates those models on the way in, so the core never depends on a vendor's format.
+- **Independence from infrastructure**: the Claims model does not know that databases, queues or HTTP exist. Storage and messaging plug in through adapters, as in hexagonal architecture (ports and adapters), and the rules can be tested without any of them.
+- **Data integrity**: no other system runs `UPDATE` directly on the Claims tables. Every change goes through the **aggregate root**, which enforces the rules, and the outside world learns about it through **domain events**.
+- **Language**: the code uses the claims adjusters' terms, such as `Deductible`, `Payout` and `Approve`, not `value2` or `status = 3`.
+
+## Every element in one place
+
+| Element | Phase | What it is | At the insurer |
+|---|---|---|---|
+| **Domain** | Strategic | The business area the software serves | Car insurance |
+| **Subdomain** | Strategic | A part of the domain with its own problem | Claims, Policies, Payments |
+| **Core domain** | Strategic | The subdomain that sets the business apart | Claims adjustment and risk pricing |
+| **Ubiquitous language** | Strategic | The terms experts and code use the same way, within one context | "Deductible", "first notice of loss" (the first report of an accident), "adjustment" |
+| **Bounded context** | Strategic | A boundary where one model and its language apply | The Claims context, with its own model of a policy |
+| **Context map** | Strategic | The drawing of how contexts relate | Policies upstream of Claims |
+| **Anti-corruption layer** | Strategic | A translator that keeps an external model from leaking in | The fraud bureau adapter |
+| **Entity** | Tactical | An object defined by its identity, which stays the same while its state changes | Claim no. 2026-48213 |
+| **Value object** | Tactical | An object with no identity, defined by its values and immutable | `Money(1500, "BRL")`, `Coverage` |
+| **Aggregate** | Tactical | A group of objects that change together and protect their rules | A claim with its damage items |
+| **Aggregate root** | Tactical | The only entity of the aggregate reachable from outside | `Claim` |
+| **Invariant** | Tactical | A rule that must hold at the end of every operation | The payout never exceeds the coverage limit |
+| **Domain event** | Tactical | A business fact that has already happened | `ClaimApproved` |
+| **Domain service** | Tactical | A rule that does not belong to a single entity | `ClaimTriage`, which looks across the policy's past claims |
+| **Application service** | Tactical | Runs a use case: load, call the domain, save | `ApproveClaimHandler` |
+| **Repository** | Tactical | A collection that loads and saves whole aggregates | `IClaimRepository` |
+| **Factory** | Tactical | Creates valid aggregates when construction is complex | `Claim.Open(...)` |
+| **Module** | Tactical | Code grouped by business language | An `Adjustment/` folder, not `Services/` |
+
+## Worked problems
+
+**1. Where to invest.** The insurer has budget for a new team. The proposal is to rewrite the invoicing module, which is old. What does the strategic phase say?
+
+<details>
+<summary>Worked answer</summary>
+
+Invoices are part of Payments, a generic subdomain: the market solves it well, and rewriting it gives no advantage. The new team is worth more in the core, for example auto-approving small, low-risk claims. For invoicing, the strategic decision is to integrate a ready-made provider behind a simple interface.
+
+</details>
+
+**2. One word, two meanings.** In Policies, "coverage" is a contract clause with effective dates, endorsements and history. In Claims, adjusters only talk about deductible and limit. Should there be one shared `Coverage` class?
+
+<details>
+<summary>Worked answer</summary>
+
+No. These are two bounded contexts with different languages. In Policies, `Coverage` is an entity with a lifecycle. In Claims, it is a value object with a deductible and a limit, copied from the policy on the accident date. Sharing the class would couple the two teams and make Claims carry an endorsement history it never uses. The link between the contexts is the policy id plus an event or query that delivers the terms in force.
+
+</details>
+
+**3. From event to aggregate.** Event Storming surfaced the events "Accident reported", "Estimate attached", "Claim approved" and "Payout paid". Which ones belong to the `Claim` aggregate?
+
+<details>
+<summary>Worked answer</summary>
+
+The first three change the claim's state and depend on the same rules (claim open, within coverage, with an estimate), so they belong to the aggregate. "Payout paid" happens in Payments, another context: Claims publishes `ClaimApproved`, Payments reacts and, once it pays, publishes its own event. The aggregate does not wait for payment to be consistent.
+
+</details>
+
+<Pitfall title="Tactical-only DDD">
+Many teams start with entities, repositories and layers, and skip the strategic phase. The result is tactical patterns everywhere, even in simple record-keeping screens, and a core that stays tangled with everything else. Without knowing what the core is, there is nothing to protect.
+</Pitfall>
+
+<Pitfall title="Phases as a waterfall">
+Treating the context map as a document signed at the start of the project freezes early misunderstandings. Boundaries and aggregates change as the team learns; revisit the map after every major business change and refactor the model when the experts' language changes.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Focuses effort and quality on the part of the software that gives the business its edge.',
+    'Code and conversations share one language, which cuts translation errors between business and IT.',
+    'Clear boundaries let teams and services evolve with less coordination.',
+  ]}
+  cons={[
+    'Needs frequent access to business experts, who are not always available.',
+    'Has a learning cost and a code cost: translation between contexts, events and more classes.',
+    'Applied to simple domains, it adds ceremony with no benefit.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Domains with rich rules that change often, such as insurance, lending, logistics and healthcare.',
+    'Large systems with several teams, where bad boundaries are expensive.',
+    'Before splitting a monolith, to cut along the right boundaries.',
+  ]}
+  avoid={[
+    'CRUD apps and systems of low strategic value, where a simple model is enough.',
+    'Teams with no access to people who understand the business: the model becomes guesswork.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the central goal of DDD?', a: 'To protect and invest in the core domain: put the best people and the most careful model into the part that sets the business apart, isolated from external models and infrastructure.' },
+    { q: 'Why does the strategic phase come before the tactical one?', a: 'Because it tells you where the core is and where the boundaries go. Without that, tactical patterns spread across the whole system and the effort does not go where it matters.' },
+    { q: 'What comes out of the strategic phase and what comes out of the tactical one?', a: 'Strategic: the subdomain map, bounded contexts with their language and the context map. Tactical: aggregates with invariants, domain events and the model implemented in code.' },
+    { q: 'What happens if another system runs UPDATE directly on the core\'s tables?', a: 'It bypasses the rules the aggregate root enforces, and the core can end up in an invalid state without knowing. Changes must go through the aggregate and be announced through events.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'domains-teams/tactical-ddd', 'domains-teams/aggregates-persistence', 'domains-teams/event-storming']} />
+
+## Further reading
+
+- Eric Evans, [*Domain-Driven Design Reference*](https://www.domainlanguage.com/ddd/reference/): the official summary of every pattern, by the author.
+- DDD Crew, [*DDD Starter Modelling Process*](https://github.com/ddd-crew/ddd-starter-modelling-process): a step-by-step guide from discovery to code.
+- DDD Crew, [*Core Domain Charts*](https://github.com/ddd-crew/core-domain-charts): how to classify subdomains by differentiation and complexity.

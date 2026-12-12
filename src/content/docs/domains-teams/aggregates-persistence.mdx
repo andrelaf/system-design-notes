@@ -1,0 +1,233 @@
+---
+title: Agregados no banco de dados
+description: O que de um modelo DDD vira tabela, coluna ou JSON, por que a raiz de agregação é a unidade de persistência e como mapear isso com EF Core.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Num modelo DDD, o que vai para o banco é o **agregado inteiro, pela raiz**. A raiz vira a tabela principal; **entidades internas** viram tabelas filhas, sem repositório próprio e apagadas junto com a raiz; **objetos de valor** viram colunas na tabela do dono ou um campo JSON; **referências a outros agregados** viram só uma coluna com o id. O agregado é a fronteira da **transação**: carrega-se inteiro, salva-se inteiro, e uma **coluna de versão** na raiz detecta edições simultâneas. Os eventos de domínio vão para uma **outbox**, uma tabela de saída gravada no mesmo commit e publicada depois por outro processo. Consultas de tela não precisam passar pelos agregados.
+</TLDR>
+
+## O problema
+
+No sistema antigo da seguradora, cada tabela tem seu repositório: `SinistroRepository`, `ItemDanoRepository`, `CoberturaRepository`. Uma tela de ajuste salva um item de dano direto, sem passar pelo sinistro, e um item entra num sinistro já aprovado. Outra tela carrega o sinistro com todas as navegações ligadas, e um clique traz a apólice, o cliente e dez anos de histórico.
+
+As regras do agregado só valem se o banco for acessado do mesmo jeito que o modelo: pela raiz, inteiro, numa transação. A persistência é onde o desenho tático se confirma ou se desfaz.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Como cada parte do agregado Sinistro vira tabela ou coluna
+    accDescr: Elementos: Agregado Sinistro, Sinistro (raiz), ItemDeDano, Cobertura, Tabela Sinistros, colunas, Tabela itens_sinistro FK com cascata, só o ApoliceId, Tabela de apólices de outro contexto, eventos, Tabela Outbox.
+    subgraph AG["Agregado Sinistro"]
+        S["Sinistro (raiz)"]
+        I["ItemDeDano"]
+        C["Cobertura"]
+    end
+    S --> TS[("Tabela Sinistros")]
+    C -->|"colunas"| TS
+    I --> TI[("Tabela itens_sinistro<br/>FK com cascata")]
+    S -. "só o ApoliceId" .-> TA[("Tabela de apólices<br/>de outro contexto")]
+    S -. "eventos" .-> OB[("Tabela Outbox")]
+```
+
+| Elemento do modelo | Vira no banco | Observação |
+|---|---|---|
+| **Raiz de agregação** | Tabela principal, uma linha por agregado | Tem a chave e a coluna de versão |
+| **Entidade interna** | Tabela filha com chave estrangeira para a raiz | Sem repositório próprio; apagada em cascata com a raiz |
+| **Objeto de valor** | Colunas na tabela do dono, ou um campo JSON | Não tem chave própria |
+| **Coleção de objetos de valor** | Campo JSON, ou tabela filha | Em EF Core 10, coleções de tipos complexos vão para JSON |
+| **Referência a outro agregado** | Coluna com o id | Sem navegação; chave estrangeira só entre agregados do mesmo contexto e banco |
+| **Evento de domínio** | Linha na tabela de outbox | Gravada no mesmo commit do agregado |
+| **Versão** | Coluna na raiz, usada como token de concorrência | Muda a cada alteração do agregado, inclusive nos filhos |
+
+## O esquema que sai do modelo
+
+Com o mapeamento abaixo, o EF Core gera este esquema para o agregado da [nota de DDD tático](../tactical-ddd/) (exemplo em SQLite; como o SQLite não tem tipo decimal, o EF grava `decimal` como `TEXT`):
+
+```sql
+CREATE TABLE "Sinistros" (
+    "Id" TEXT NOT NULL CONSTRAINT "PK_Sinistros" PRIMARY KEY,
+    "ApoliceId" TEXT NOT NULL,
+    "Status" TEXT NOT NULL,
+    "Versao" INTEGER NOT NULL,
+    "Cobertura_Franquia_Moeda" TEXT NOT NULL,
+    "Cobertura_Franquia_Valor" TEXT NOT NULL,
+    "Cobertura_Limite_Moeda" TEXT NOT NULL,
+    "Cobertura_Limite_Valor" TEXT NOT NULL
+);
+
+CREATE TABLE "itens_sinistro" (
+    "Id" INTEGER NOT NULL CONSTRAINT "PK_itens_sinistro" PRIMARY KEY AUTOINCREMENT,
+    "Descricao" TEXT NOT NULL,
+    "Orcamento_Valor" TEXT NOT NULL,
+    "Orcamento_Moeda" TEXT NOT NULL,
+    "SinistroId" TEXT NOT NULL,
+    CONSTRAINT "FK_itens_sinistro_Sinistros_SinistroId" FOREIGN KEY ("SinistroId")
+        REFERENCES "Sinistros" ("Id") ON DELETE CASCADE
+);
+```
+
+`ApoliceId` é uma coluna simples, sem chave estrangeira: a apólice pertence a outro contexto e pode estar em outro banco. `Cobertura` não tem tabela, porque é um objeto de valor e mora nas colunas do sinistro.
+
+## O mapeamento com EF Core
+
+```csharp
+protected override void OnModelCreating(ModelBuilder model)
+{
+    model.Entity<Sinistro>(sinistro =>
+    {
+        sinistro.HasKey(s => s.Id);
+        sinistro.Property(s => s.Status).HasConversion<string>();
+        sinistro.Property(s => s.Versao).IsConcurrencyToken();
+        sinistro.ComplexProperty(s => s.Cobertura, cob =>
+        {
+            cob.ComplexProperty(c => c.Franquia);
+            cob.ComplexProperty(c => c.Limite);
+        });
+        sinistro.OwnsMany(s => s.Itens, item =>
+        {
+            item.ToTable("itens_sinistro");
+            item.WithOwner().HasForeignKey("SinistroId");
+            item.HasKey(i => i.Id);
+            item.OwnsOne(i => i.Orcamento);   // tipos complexos não são aceitos dentro de owned
+        });
+        sinistro.Navigation(s => s.Itens).UsePropertyAccessMode(PropertyAccessMode.Field);
+        sinistro.Ignore(s => s.Eventos);
+    });
+}
+```
+
+- **`ComplexProperty`** mapeia objetos de valor: sem identidade, comparados por valor, guardados em colunas do dono (desde o EF Core 8) ou em JSON (desde o EF Core 10). É a opção recomendada para objetos de valor.
+- **`OwnsMany`** mapeia as entidades internas: só existem dentro do dono e são carregadas junto com ele, sem `Include`.
+- **`OwnsOne`** para `Orcamento`: o EF Core não aceita tipos complexos dentro de tipos owned, então aqui `Dinheiro` é mapeado como owned. No banco o resultado é o mesmo: colunas na tabela do item.
+- **`UsePropertyAccessMode(Field)`** faz o EF preencher a lista privada `_itens`, e o domínio continua expondo só uma lista somente leitura.
+- **`IsConcurrencyToken`** inclui a versão no `WHERE` do `UPDATE`. Se outra pessoa salvou antes, nenhuma linha é afetada e o EF lança `DbUpdateConcurrencyException`. Isso é **concorrência otimista**: nada fica travado, e o conflito aparece ao salvar.
+
+O EF precisa criar objetos ao ler do banco. Por isso `Sinistro` e `Cobertura` têm um construtor privado sem parâmetros, enquanto `Dinheiro` é recriado pelo próprio construtor, cujos parâmetros têm os nomes das propriedades. Os setters continuam privados. É uma concessão pequena, que não abre o modelo para o resto do código.
+
+## Uma transação por agregado
+
+O serviço de aplicação carrega o agregado, chama o domínio e salva tudo de uma vez, incluindo os eventos na outbox. O `SinistrosDb` é a unidade de trabalho: o repositório carrega, e um único `SaveChangesAsync` grava sinistro, itens e outbox:
+
+```csharp
+public sealed class AprovarSinistroHandler(SinistrosDb db, ISinistroRepositorio sinistros)
+{
+    public async Task<Dinheiro> ExecutarAsync(Guid sinistroId, CancellationToken ct = default)
+    {
+        var sinistro = await sinistros.ObterAsync(sinistroId, ct)
+            ?? throw new KeyNotFoundException($"Sinistro {sinistroId} não encontrado.");
+
+        var indenizacao = sinistro.Aprovar();
+
+        foreach (var e in sinistro.Eventos)   // eventos saem pela outbox, na mesma transação
+            db.Outbox.Add(new MensagemOutbox
+            {
+                Tipo = e.GetType().Name,
+                Conteudo = System.Text.Json.JsonSerializer.Serialize(e, e.GetType()),
+                OcorridoEm = DateTimeOffset.UtcNow,
+            });
+
+        await db.SaveChangesAsync(ct);   // sinistro, itens e outbox no mesmo commit
+        return indenizacao;
+    }
+}
+```
+
+Um processo separado lê a outbox e publica no broker, como descrito no [padrão outbox](../../data-advanced/cdc/). Assim, todo sinistro aprovado acaba avisado a Pagamentos, mesmo que o processo caia logo após o commit, e nenhum aviso sai de uma aprovação desfeita. O aviso pode chegar duplicado, por isso Pagamentos deve ser um [consumidor idempotente](../../distributed-patterns/idempotent-consumer/). O repositório não tem `Salvar`: o EF rastreia o agregado que carregou, e `SaveChangesAsync` grava tudo o que mudou.
+
+## Leitura não precisa de agregado
+
+Agregados existem para **mudar** dados com segurança. Uma tela que lista os sinistros abertos de uma região, com nome do segurado e oficina, não precisa carregar agregados: uma consulta SQL, uma view ou um modelo de leitura separado resolve melhor. Essa separação entre o lado que escreve e o lado que lê é a ideia do [CQRS](../../distributed-patterns/cqrs/), que pode ser leve: o mesmo banco, com consultas diretas para leitura.
+
+Em bancos de documentos, como MongoDB ou Cosmos DB, o encaixe é ainda mais direto: **um agregado, um documento**. Itens e objetos de valor ficam aninhados, e a gravação de um documento já é atômica.
+
+## Problemas resolvidos
+
+**1. Dois reguladores, o mesmo sinistro.** Ana e Bruno abrem o mesmo sinistro. Ana aprova e salva. Bruno, com a tela aberta desde antes, registra um dano no pneu e salva logo depois. O que acontece?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Os dois leram a mesma versão. `Aprovar` incrementa a versão, e o salvamento de Ana executa `UPDATE Sinistros ... WHERE Id = @id AND Versao = @lida`, mudando a versão. Na cópia de Bruno o sinistro ainda está aberto, então `RegistrarDano` passa e também incrementa a versão. O salvamento dele executa o mesmo `WHERE` com a versão antiga, não encontra linha, e o EF lança `DbUpdateConcurrencyException`. A aplicação recarrega e Bruno vê o sinistro já aprovado. Sem o incremento em `RegistrarDano`, a inserção do item não tocaria a linha do sinistro, e o item de Bruno entraria num sinistro aprovado, violando a invariante.
+
+</details>
+
+**2. Um repositório para os itens?** A tela de orçamentos quer corrigir a descrição de um item de dano. Vale criar um `ItemDeDanoRepositorio`?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Não. O item é interno ao agregado, e salvar direto pularia regras como "não alterar itens de sinistro aprovado". A correção vira um método na raiz, como `sinistro.CorrigirDescricao(itemId, texto)`, que valida o estado antes de mudar. O repositório continua sendo só o do `Sinistro`.
+
+</details>
+
+**3. Apólice e sinistro no mesmo banco.** Hoje os dois contextos dividem o banco. Vale criar uma chave estrangeira de `Sinistros.ApoliceId` para a tabela de apólices?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Ela garante que o id existe, mas acopla os dois contextos no esquema: o time de Apólices não pode mudar a tabela, apagar dados antigos ou mudar de banco sem quebrar Sinistros. Se a separação em serviços está no horizonte, prefira não criar a chave e valide a apólice na abertura do sinistro, pela API ou por evento. Se os contextos vão continuar juntos por muito tempo, a chave é uma proteção barata, desde que nenhum código navegue por ela.
+
+</details>
+
+<Pitfall title="Repositório por tabela">
+Um repositório genérico para cada tabela deixa qualquer código salvar partes do agregado sem passar pela raiz, e as invariantes deixam de valer. Crie repositórios só para raízes de agregação, com métodos que carregam e salvam o agregado inteiro.
+</Pitfall>
+
+<Pitfall title="Navegações entre agregados">
+Uma propriedade `Apolice` dentro de `Sinistro`, com lazy loading (carga automática quando a propriedade é lida), parece prática. Na prática, carrega dados de outro agregado sem ninguém pedir, gera consultas escondidas e permite alterar a apólice na transação do sinistro. Entre agregados, guarde só o id e busque o outro quando precisar, pelo repositório dele.
+</Pitfall>
+
+<Pitfall title="Esquecer a versão nos filhos">
+Se só a linha da raiz carrega o token de concorrência, mudanças apenas em entidades filhas não atualizam essa linha, e edições simultâneas se sobrepõem sem erro. Incremente a versão da raiz em toda operação que altera o agregado.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'O banco é acessado do mesmo jeito que o modelo: pela raiz, inteiro, numa transação.',
+    'Concorrência otimista na raiz protege o agregado inteiro com uma coluna.',
+    'A outbox no mesmo commit garante que estado e eventos nunca divergem.',
+  ]}
+  cons={[
+    'Carregar o agregado inteiro custa caro se ele crescer; o desenho precisa mantê-lo pequeno.',
+    'O ORM impõe concessões no modelo, como construtores privados e campos mapeados.',
+    'Telas que cruzam muitos agregados pedem um caminho de leitura separado.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Sempre que houver agregados com invariantes, no núcleo ou em subdomínios ricos.',
+    'Objetos de valor como colunas ou JSON, em vez de tabelas com id artificial.',
+    'Consultas de leitura diretas para listas e relatórios que cruzam agregados.',
+  ]}
+  avoid={[
+    'Carregar agregados para montar listas e relatórios: use consultas ou modelos de leitura.',
+    'Chaves estrangeiras entre contextos que devem poder virar serviços separados.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que de um agregado vai para o banco e como?', a: 'O agregado inteiro, pela raiz: a raiz vira a tabela principal, entidades internas viram tabelas filhas com cascata, objetos de valor viram colunas ou JSON e outros agregados aparecem só como uma coluna com id.' },
+    { q: 'Por que só a raiz de agregação tem repositório?', a: 'Porque só ela garante as invariantes. Um repositório para uma entidade interna permitiria salvar partes do agregado sem as regras.' },
+    { q: 'ComplexProperty ou OwnsMany no EF Core?', a: 'ComplexProperty para objetos de valor, que não têm identidade e são comparados pelos valores. OwnsMany para entidades internas, que têm id próprio e vivem numa tabela filha do dono.' },
+    { q: 'O que acontece se duas pessoas editam o mesmo agregado e a versão fica na raiz?', a: 'A primeira a salvar muda a versão. A segunda faz um UPDATE com a versão antiga, nenhuma linha é afetada e o EF lança DbUpdateConcurrencyException, que a aplicação trata recarregando.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/tactical-ddd', 'distributed-patterns/cqrs', 'data-advanced/cdc', 'data/data-modeling']} />
+
+## Para aprofundar
+
+- Microsoft, [*Complex types*](https://learn.microsoft.com/ef/core/modeling/complex-types): objetos de valor no EF Core e a comparação com owned types.
+- Microsoft, [*Owned entity types*](https://learn.microsoft.com/ef/core/modeling/owned-entities): entidades internas mapeadas pelo dono.
+- Microsoft, [*Handling concurrency conflicts*](https://learn.microsoft.com/ef/core/saving/concurrency): tokens de concorrência e `DbUpdateConcurrencyException`.

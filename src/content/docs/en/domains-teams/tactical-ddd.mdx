@@ -1,0 +1,267 @@
+---
+title: Tactical DDD and aggregates
+description: Entities, value objects, aggregates and their root, invariants, events, services, repositories and factories, using an insurance claim in C#.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The **tactical** side of DDD is the design of the model inside one bounded context. There are only a few building blocks: **entities** have identity, **value objects** are defined by their values and are immutable, and an **aggregate** groups objects that must change together to keep their **invariants**. Only the **aggregate root** is reachable from outside, and a **repository** loads and saves the whole aggregate through the root. **Domain events** tell the rest of the system what happened, and **services** hold rules and orchestration that do not fit inside one entity. The aggregate is the central piece: it is the consistency boundary and also the unit that goes to the database.
+</TLDR>
+
+## The problem
+
+In the insurer's old system, `Claim` is a class with 40 public properties and no methods. The payout rule lives in a 3,000-line `ClaimService`, with another copy in a nightly job. Any screen can set `claim.Status = 3` or add an item after approval.
+
+This is the **anemic model**: data on one side, rules scattered on the other. Nothing prevents an invalid state, and to learn what an approved claim is you have to read the whole system. Tactical DDD puts the rules inside the object they protect.
+
+## How it works
+
+The `Claim` aggregate brings together what must be consistent at approval time: the damage items and the coverage terms. The policy is another aggregate and appears only by id.
+
+```mermaid
+flowchart LR
+    accTitle: Claim aggregate with root, inner entity and value objects
+    accDescr: Elements: Claim aggregate, Claim (root), DamageItem (inner entity), Coverage (value object), Money (value object), PolicyId only, Policy aggregate, ClaimApproved, Domain events.
+    subgraph AG["Claim aggregate"]
+        S["Claim<br/>(root)"]
+        I["DamageItem<br/>(inner entity)"]
+        C["Coverage<br/>(value object)"]
+        D["Money<br/>(value object)"]
+    end
+    S --> I
+    S --> C
+    I --> D
+    C --> D
+    S -. "PolicyId only" .-> A["Policy aggregate"]
+    S -. "ClaimApproved" .-> E[["Domain events"]]
+```
+
+## Entities and value objects
+
+An **entity** is recognized by its identity, not its data. Claim 2026-48213 is still the same claim after it gets an estimate or changes status. A **value object** is the opposite: two `Money(1500, "BRL")` are interchangeable, and changing the value means creating another one. In C#, a `record` gives value equality for free:
+
+```csharp
+public sealed record Money
+{
+    public decimal Amount { get; private init; }
+    public string Currency { get; private init; }
+
+    public Money(decimal amount, string currency)
+    {
+        if (amount < 0) throw new ArgumentException("Money cannot be negative.");
+        Amount = amount;
+        Currency = currency;
+    }
+
+    public Money Plus(Money other) => new(Amount + Same(other).Amount, Currency);
+    public Money MinusOrZero(Money other) => new(Math.Max(0, Amount - Same(other).Amount), Currency);
+    public Money AtMost(Money cap) => Amount <= Same(cap).Amount ? this : cap;
+    public bool IsAtMost(Money other) => Amount <= Same(other).Amount;
+
+    private Money Same(Money other) =>
+        other.Currency == Currency ? other : throw new InvalidOperationException("Currency mismatch.");
+}
+```
+
+Value objects take loose rules out of the code: nobody adds Brazilian reais to US dollars, and no negative amount gets into the system. Prefer them whenever the concept needs no identity: address, period, tax id, license plate, deductible.
+
+## Aggregates and the root
+
+The aggregate exposes **behavior**, not setters. Each method checks the rules before changing state, and state changes only through them:
+
+```csharp
+public sealed class Claim
+{
+    private readonly List<DamageItem> _items = [];
+    private readonly List<IDomainEvent> _events = [];
+
+    public Guid Id { get; private set; }
+    public Guid PolicyId { get; private set; }        // another aggregate: reference by id only
+    public Coverage Coverage { get; private set; }    // snapshot of the policy terms on the accident date
+    public ClaimStatus Status { get; private set; }
+    public int Version { get; private set; }          // concurrency control; see "Aggregates in the database"
+    public IReadOnlyList<DamageItem> Items => _items;
+    public IReadOnlyList<IDomainEvent> Events => _events;
+
+    public static Claim Open(Guid policyId, Coverage coverage) =>
+        new() { Id = Guid.NewGuid(), PolicyId = policyId, Coverage = coverage, Status = ClaimStatus.Open };
+
+    public void AddDamage(string description, Money estimate)
+    {
+        EnsureOpen();
+        _items.Add(new DamageItem(description, estimate));
+        Version++;
+    }
+
+    public Money Approve()
+    {
+        EnsureOpen();
+        if (_items.Count == 0) throw new InvalidOperationException("A claim needs at least one damage item.");
+
+        var payout = TotalEstimate().MinusOrZero(Coverage.Deductible).AtMost(Coverage.Limit);
+
+        Status = ClaimStatus.Approved;
+        Version++;
+        _events.Add(new ClaimApproved(Id, PolicyId, payout));
+        return payout;
+    }
+
+    public Money TotalEstimate() =>
+        _items.Select(i => i.Estimate).Aggregate(new Money(0, Coverage.Limit.Currency), (a, b) => a.Plus(b));
+
+    private void EnsureOpen()
+    {
+        if (Status != ClaimStatus.Open) throw new InvalidOperationException($"Claim is {Status}.");
+    }
+
+    private Claim() { Coverage = null!; }   // for EF Core
+}
+```
+
+**Invariants** are rules that must hold at the end of every operation. This aggregate's invariants are visible in the code:
+
+- **Damage can be added** only while the claim is open.
+- **No claim is approved** without an estimate.
+- **The payout** is the total minus the deductible, never negative and never above the limit.
+- **Every approved claim** produces exactly one `ClaimApproved` event.
+
+`DamageItem` (not shown) has an `internal` constructor, so code outside the domain project cannot create one, and the list is exposed as read-only: from outside, the only way to create an item is `AddDamage`. That is what it means for the root to be the single entry point.
+
+## Rules for designing aggregates
+
+1. **The boundary is immediate consistency.** Ask which rules must hold at the end of every operation. Whatever must change together goes in the same aggregate; everything else stays out.
+2. **Small aggregates.** The bigger the aggregate, the more data every operation loads and the more concurrency conflicts it suffers. Start with the root and bring in only what an invariant requires.
+3. **Other aggregates by id only.** `Claim` keeps `PolicyId`, not a `Policy` object. That stops one operation from quietly changing two aggregates, and lets each one be saved and scaled on its own.
+4. **One aggregate per transaction.** If approving a claim must update the policy's yearly total paid, the claim publishes an event and the policy updates its total in its own transaction. Between aggregates, consistency is **eventual**: the other aggregate becomes correct moments later, when it processes the event.
+
+## Events, services, repositories and factories
+
+A **domain event** records a fact from the past, named in the past tense and carrying the data interested parties need:
+
+```csharp
+public interface IDomainEvent;
+public sealed record ClaimApproved(Guid ClaimId, Guid PolicyId, Money Payout) : IDomainEvent;
+```
+
+A **domain service** holds a business rule that does not belong to a single entity. Triage for auto-approval looks at the policy's history, which involves other claims:
+
+```csharp
+// port: the domain declares what it needs, infrastructure implements it
+public interface IClaimHistory
+{
+    Task<int> CountLast12MonthsAsync(Guid policyId, CancellationToken ct = default);
+}
+
+public sealed class ClaimTriage(IClaimHistory history)
+{
+    public async Task<bool> CanAutoApproveAsync(Claim claim, Money ceiling, CancellationToken ct = default)
+    {
+        int previous = await history.CountLast12MonthsAsync(claim.PolicyId, ct);
+        return previous == 0 && claim.TotalEstimate().IsAtMost(ceiling);
+    }
+}
+```
+
+| Building block | Responsibility | Must not |
+|---|---|---|
+| **Domain service** | A business rule that involves more than one object | Know about databases, HTTP or queues directly |
+| **Application service** | Run a use case: load, call the domain, save, publish | Contain business rules |
+| **Repository** | Load and save a whole aggregate through its root | Exist for inner entities or expose generic queries |
+| **Factory** | Create an aggregate that is already valid | Let half-built objects escape |
+
+The **repository** is an interface in the domain, implemented in infrastructure. There is one per root, never one per table:
+
+```csharp
+public interface IClaimRepository
+{
+    Task<Claim?> GetAsync(Guid id, CancellationToken ct = default);
+    void Add(Claim claim);
+}
+```
+
+A **factory** can be just a static method, like `Claim.Open`, or a class when creation needs data from elsewhere. The point is that no `Claim` exists without a policy and coverage. How the aggregate becomes tables, and how the application service saves everything in one transaction, is covered in [aggregates in the database](../aggregates-persistence/).
+
+## Worked problems
+
+**1. Policy and claim in the same aggregate?** A developer proposes a `Policy` with a list of `Claims`, to "keep everything together". What happens?
+
+<details>
+<summary>Worked answer</summary>
+
+Every operation on a claim would load the policy and all its claims, sometimes dozens over the years. Two adjusters working on different claims from the same fleet policy would hit concurrency conflicts, because they touch the same aggregate. And no invariant requires it: approving a claim only needs the coverage terms, which the claim copies when it opens. They are two aggregates linked by `PolicyId`.
+
+</details>
+
+**2. Annual payout limit.** New rule: a policy's total payouts in a year cannot exceed BRL 100,000. Where does that rule live?
+
+<details>
+<summary>Worked answer</summary>
+
+It spans several claims, so it does not fit in one. There are two options. If the limit must be guaranteed at approval time, create a small aggregate such as `PolicyAnnualBalance` that reserves the amount before approval, in its own transaction, and releases it if the approval fails. If a small overrun corrected later is acceptable to the business, approve and let an event handler react to `ClaimApproved`, flagging cases above the limit for review. The business expert chooses between the two, once asked what a mistake costs.
+
+</details>
+
+**3. Entity or value object?** A claim includes the accident address and the vehicle involved. How should each be modeled?
+
+<details>
+<summary>Worked answer</summary>
+
+The accident address is a **value object**: it has no identity of its own, and two equal addresses are the same address. The vehicle depends on the context. In Policies, it is an **entity** with a VIN (vehicle identification number), history and links. In Claims, an immutable copy with license plate, model and year on the accident date is enough, which is also a value object. The same concept can take different shapes in different contexts.
+
+</details>
+
+<Pitfall title="Anemic model">
+Classes with only public properties and services full of `if` statements look like DDD because they use business names, but they protect nothing: any code can leave the object invalid. If an aggregate's rules live outside it, move them into methods with business names and close the setters.
+</Pitfall>
+
+<Pitfall title="Giant aggregate">
+Putting everything related under one root, such as customer, policies, claims and payments, produces slow loads and constant concurrency conflicts. If two people cannot work on different parts at the same time, the aggregate is too big. Split by invariant, not by relationship.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Rules live in one place, next to the data they protect, and can be tested without a database.',
+    'Invalid states become hard to create, because only the root\'s methods change the aggregate.',
+    'Small aggregates linked by id scale and evolve independently.',
+  ]}
+  cons={[
+    'More classes and more code than a CRUD with anemic entities.',
+    'Rules across aggregates become eventual consistency, which the business must accept.',
+    'Mapping to the database needs care with constructors, private fields and concurrency.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'In the core domain and in subdomains with rich, changing rules.',
+    'When invalid states have a real cost, such as paying a wrong payout.',
+    'When several use cases change the same data and the rules must be identical in all of them.',
+  ]}
+  avoid={[
+    'Record-keeping and query screens with no rules, where a simple CRUD is clearer.',
+    'Generic subdomains bought off the shelf, where there is no model of your own to design.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is an aggregate root?', a: 'The only entity of the aggregate reachable from outside. Every change goes through it, it checks the invariants, and the repository loads and saves the whole aggregate through it.' },
+    { q: 'Why do aggregates reference other aggregates only by id?', a: 'So an operation cannot quietly change two aggregates, so the transaction stays small, and so each aggregate can be loaded, saved and scaled on its own.' },
+    { q: 'Domain service or application service?', a: 'A domain service for a business rule involving several objects. An application service for orchestrating a use case: load, call the domain, save and publish events.' },
+    { q: 'What happens if a rule needs two aggregates to be consistent at the same time?', a: 'Either the boundary is wrong and they should be one aggregate, or the business accepts eventual consistency: one aggregate publishes an event and the other reacts in its own transaction.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/ddd-overview', 'domains-teams/aggregates-persistence', 'domains-teams/event-storming', 'distributed-patterns/event-sourcing']} />
+
+## Further reading
+
+- Vaughn Vernon, [*Effective Aggregate Design*](https://www.dddcommunity.org/library/vernon_2011/) (2011): the rules for designing aggregates, in three parts.
+- Martin Fowler, [*DDD Aggregate*](https://martinfowler.com/bliki/DDD_Aggregate.html) and [*Value Object*](https://martinfowler.com/bliki/ValueObject.html).
+- DDD Crew, [*Aggregate Design Canvas*](https://github.com/ddd-crew/aggregate-design-canvas): a step-by-step guide to designing each aggregate.

@@ -1,0 +1,233 @@
+---
+title: Aggregates in the database
+description: Which parts of a DDD model become tables, columns or JSON, why the aggregate root is the unit of persistence, and how to map it with EF Core.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In a DDD model, what goes to the database is the **whole aggregate, through its root**. The root becomes the main table; **inner entities** become child tables, with no repository of their own and deleted along with the root; **value objects** become columns in the owner's table or a JSON field; **references to other aggregates** become a single id column. The aggregate is the **transaction** boundary: load it whole, save it whole, and a **version column** on the root detects concurrent edits. Domain events go to an **outbox**, an outgoing-messages table written in the same commit and published later by another process. Screen queries do not need to go through aggregates.
+</TLDR>
+
+## The problem
+
+In the insurer's old system, every table has its own repository: `ClaimRepository`, `DamageItemRepository`, `CoverageRepository`. An adjustment screen saves a damage item directly, without going through the claim, and an item lands on a claim that was already approved. Another screen loads the claim with every navigation enabled, and one click pulls in the policy, the customer and ten years of history.
+
+The aggregate's rules only hold if the database is accessed the same way as the model: through the root, whole, in one transaction. Persistence is where the tactical design is either confirmed or undone.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: How each part of the Claim aggregate maps to tables and columns
+    accDescr: Elements: Claim aggregate, Claim (root), DamageItem, Coverage, Claims table, columns, claim_items table FK with cascade, PolicyId only, Policies table in another context, events, Outbox table.
+    subgraph AG["Claim aggregate"]
+        S["Claim (root)"]
+        I["DamageItem"]
+        C["Coverage"]
+    end
+    S --> TS[("Claims table")]
+    C -->|"columns"| TS
+    I --> TI[("claim_items table<br/>FK with cascade")]
+    S -. "PolicyId only" .-> TA[("Policies table<br/>in another context")]
+    S -. "events" .-> OB[("Outbox table")]
+```
+
+| Model element | Becomes in the database | Note |
+|---|---|---|
+| **Aggregate root** | Main table, one row per aggregate | Holds the key and the version column |
+| **Inner entity** | Child table with a foreign key to the root | No repository of its own; cascade-deleted with the root |
+| **Value object** | Columns in the owner's table, or a JSON field | Has no key of its own |
+| **Collection of value objects** | JSON field, or child table | In EF Core 10, collections of complex types go to JSON |
+| **Reference to another aggregate** | An id column | No navigation; a foreign key only between aggregates of the same context and database |
+| **Domain event** | A row in the outbox table | Written in the same commit as the aggregate |
+| **Version** | A column on the root, used as a concurrency token | Changes on every change to the aggregate, including its children |
+
+## The schema the model produces
+
+With the mapping below, EF Core generates this schema for the aggregate from the [tactical DDD note](../tactical-ddd/) (SQLite example; SQLite has no decimal type, so EF stores `decimal` as `TEXT`):
+
+```sql
+CREATE TABLE "Claims" (
+    "Id" TEXT NOT NULL CONSTRAINT "PK_Claims" PRIMARY KEY,
+    "PolicyId" TEXT NOT NULL,
+    "Status" TEXT NOT NULL,
+    "Version" INTEGER NOT NULL,
+    "Coverage_Deductible_Amount" TEXT NOT NULL,
+    "Coverage_Deductible_Currency" TEXT NOT NULL,
+    "Coverage_Limit_Amount" TEXT NOT NULL,
+    "Coverage_Limit_Currency" TEXT NOT NULL
+);
+
+CREATE TABLE "claim_items" (
+    "Id" INTEGER NOT NULL CONSTRAINT "PK_claim_items" PRIMARY KEY AUTOINCREMENT,
+    "Description" TEXT NOT NULL,
+    "Estimate_Amount" TEXT NOT NULL,
+    "Estimate_Currency" TEXT NOT NULL,
+    "ClaimId" TEXT NOT NULL,
+    CONSTRAINT "FK_claim_items_Claims_ClaimId" FOREIGN KEY ("ClaimId")
+        REFERENCES "Claims" ("Id") ON DELETE CASCADE
+);
+```
+
+`PolicyId` is a plain column, with no foreign key: the policy belongs to another context and may live in another database. `Coverage` has no table, because it is a value object and lives in the claim's columns.
+
+## The EF Core mapping
+
+```csharp
+protected override void OnModelCreating(ModelBuilder model)
+{
+    model.Entity<Claim>(claim =>
+    {
+        claim.HasKey(c => c.Id);
+        claim.Property(c => c.Status).HasConversion<string>();
+        claim.Property(c => c.Version).IsConcurrencyToken();
+        claim.ComplexProperty(c => c.Coverage, cov =>
+        {
+            cov.ComplexProperty(x => x.Deductible);
+            cov.ComplexProperty(x => x.Limit);
+        });
+        claim.OwnsMany(c => c.Items, item =>
+        {
+            item.ToTable("claim_items");
+            item.WithOwner().HasForeignKey("ClaimId");
+            item.HasKey(i => i.Id);
+            item.OwnsOne(i => i.Estimate);   // complex types are not allowed inside owned types
+        });
+        claim.Navigation(c => c.Items).UsePropertyAccessMode(PropertyAccessMode.Field);
+        claim.Ignore(c => c.Events);
+    });
+}
+```
+
+- **`ComplexProperty`** maps value objects: no identity, compared by value, stored in the owner's columns (since EF Core 8) or in JSON (since EF Core 10). It is the recommended option for value objects.
+- **`OwnsMany`** maps inner entities: they exist only inside the owner and load with it, with no `Include`.
+- **`OwnsOne`** for `Estimate`: EF Core does not allow complex types inside owned types, so here `Money` is mapped as an owned type. In the database the result is the same: columns in the item's table.
+- **`UsePropertyAccessMode(Field)`** makes EF fill the private `_items` list, while the domain keeps exposing only a read-only list.
+- **`IsConcurrencyToken`** adds the version to the `UPDATE`'s `WHERE` clause. If someone else saved first, no row is affected and EF throws `DbUpdateConcurrencyException`. This is **optimistic concurrency**: nothing is locked, and the conflict surfaces at save time.
+
+EF needs to create objects when it reads from the database. That is why `Claim` and `Coverage` have a private parameterless constructor, while `Money` is rebuilt through its own constructor, whose parameters match the properties by name. Setters stay private. It is a small concession that does not open the model to the rest of the code.
+
+## One transaction per aggregate
+
+The application service loads the aggregate, calls the domain and saves everything at once, including the events in the outbox. `ClaimsDb` is the unit of work: the repository loads, and a single `SaveChangesAsync` commits claim, items and outbox:
+
+```csharp
+public sealed class ApproveClaimHandler(ClaimsDb db, IClaimRepository claims)
+{
+    public async Task<Money> HandleAsync(Guid claimId, CancellationToken ct = default)
+    {
+        var claim = await claims.GetAsync(claimId, ct)
+            ?? throw new KeyNotFoundException($"Claim {claimId} not found.");
+
+        var payout = claim.Approve();
+
+        foreach (var e in claim.Events)   // events leave through the outbox, in the same transaction
+            db.Outbox.Add(new OutboxMessage
+            {
+                Type = e.GetType().Name,
+                Payload = System.Text.Json.JsonSerializer.Serialize(e, e.GetType()),
+                OccurredAt = DateTimeOffset.UtcNow,
+            });
+
+        await db.SaveChangesAsync(ct);    // claim + items + outbox commit together
+        return payout;
+    }
+}
+```
+
+A separate process reads the outbox and publishes to the broker, as described in the [outbox pattern](../../data-advanced/cdc/). That way every approved claim eventually reaches Payments, even if the process crashes right after the commit, and no message leaves for an approval that was rolled back. The message may arrive twice, so Payments must be an [idempotent consumer](../../distributed-patterns/idempotent-consumer/). The repository has no `Save`: EF tracks the aggregate it loaded, and `SaveChangesAsync` writes everything that changed.
+
+## Reads do not need aggregates
+
+Aggregates exist to **change** data safely. A screen that lists open claims in a region, with the policyholder's name and the repair shop, does not need to load aggregates: a SQL query, a view or a separate read model does the job better. Splitting the write side from the read side is the idea behind [CQRS](../../distributed-patterns/cqrs/), and it can be lightweight: the same database, with direct queries for reads.
+
+In document databases, such as MongoDB or Cosmos DB, the fit is even more direct: **one aggregate, one document**. Items and value objects are nested, and writing one document is already atomic.
+
+## Worked problems
+
+**1. Two adjusters, one claim.** Ana and Bruno open the same claim. Ana approves it and saves. Bruno, whose screen has been open since before, adds damage to a tire and saves right after. What happens?
+
+<details>
+<summary>Worked answer</summary>
+
+Both read the same version. `Approve` bumps the version, and Ana's save runs `UPDATE Claims ... WHERE Id = @id AND Version = @read`, changing it. In Bruno's copy the claim is still open, so `AddDamage` succeeds and also bumps the version. His save runs the same `WHERE` with the old version, finds no row, and EF throws `DbUpdateConcurrencyException`. The application reloads and Bruno sees the claim is already approved. Without the bump in `AddDamage`, inserting the item would never touch the claim's row, and Bruno's item would land on an approved claim, breaking the invariant.
+
+</details>
+
+**2. A repository for the items?** The estimates screen wants to fix a damage item's description. Is a `DamageItemRepository` worth it?
+
+<details>
+<summary>Worked answer</summary>
+
+No. The item is internal to the aggregate, and saving it directly would skip rules like "do not change items on an approved claim". The fix becomes a method on the root, such as `claim.FixDescription(itemId, text)`, which checks the state before changing anything. The only repository remains the `Claim` one.
+
+</details>
+
+**3. Policy and claim in the same database.** Today both contexts share a database. Should `Claims.PolicyId` get a foreign key to the policies table?
+
+<details>
+<summary>Worked answer</summary>
+
+It guarantees the id exists, but couples the two contexts at the schema level: the Policies team cannot change the table, purge old data or switch databases without breaking Claims. If splitting into services is on the horizon, skip the key and validate the policy when the claim opens, through an API or an event. If the contexts will stay together for a long time, the key is cheap protection, as long as no code navigates through it.
+
+</details>
+
+<Pitfall title="One repository per table">
+A generic repository for every table lets any code save parts of the aggregate without going through the root, and the invariants stop holding. Create repositories only for aggregate roots, with methods that load and save the whole aggregate.
+</Pitfall>
+
+<Pitfall title="Navigations between aggregates">
+A `Policy` property inside `Claim`, with lazy loading (loaded automatically when the property is read), looks convenient. In practice it loads another aggregate's data that nobody asked for, issues hidden queries and lets the policy change inside the claim's transaction. Between aggregates, keep only the id and fetch the other one through its own repository when needed.
+</Pitfall>
+
+<Pitfall title="Forgetting the version on child changes">
+If only the root's row carries the concurrency token, changes made only to child entities never update that row, and concurrent edits overwrite each other silently. Bump the root's version on every operation that changes the aggregate.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'The database is accessed the same way as the model: through the root, whole, in one transaction.',
+    'Optimistic concurrency on the root protects the whole aggregate with a single column.',
+    'An outbox in the same commit guarantees that state and events never diverge.',
+  ]}
+  cons={[
+    'Loading the whole aggregate gets expensive if it grows; the design must keep it small.',
+    'The ORM forces some concessions in the model, such as private constructors and mapped fields.',
+    'Screens that span many aggregates need a separate read path.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Whenever there are aggregates with invariants, in the core or in rich subdomains.',
+    'Value objects as columns or JSON, instead of tables with an artificial id.',
+    'Direct read queries for lists and reports that span aggregates.',
+  ]}
+  avoid={[
+    'Loading aggregates to build lists and reports: use queries or read models.',
+    'Foreign keys between contexts that should be able to become separate services.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What part of an aggregate goes to the database, and how?', a: 'The whole aggregate, through the root: the root becomes the main table, inner entities become child tables with cascade, value objects become columns or JSON, and other aggregates appear only as an id column.' },
+    { q: 'Why does only the aggregate root get a repository?', a: 'Because only the root enforces the invariants. A repository for an inner entity would let parts of the aggregate be saved without the rules.' },
+    { q: 'ComplexProperty or OwnsMany in EF Core?', a: 'ComplexProperty for value objects, which have no identity and are compared by value. OwnsMany for inner entities, which have their own id and live in a child table of the owner.' },
+    { q: 'What happens if two people edit the same aggregate and the version is on the root?', a: 'The first to save changes the version. The second runs an UPDATE with the old version, no row is affected and EF throws DbUpdateConcurrencyException, which the application handles by reloading.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/tactical-ddd', 'distributed-patterns/cqrs', 'data-advanced/cdc', 'data/data-modeling']} />
+
+## Further reading
+
+- Microsoft, [*Complex types*](https://learn.microsoft.com/ef/core/modeling/complex-types): value objects in EF Core and how they compare with owned types.
+- Microsoft, [*Owned entity types*](https://learn.microsoft.com/ef/core/modeling/owned-entities): inner entities mapped through their owner.
+- Microsoft, [*Handling concurrency conflicts*](https://learn.microsoft.com/ef/core/saving/concurrency): concurrency tokens and `DbUpdateConcurrencyException`.

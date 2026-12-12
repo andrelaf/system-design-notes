@@ -1,0 +1,202 @@
+---
+title: DDD de ponta a ponta
+description: O objetivo do Domain-Driven Design, as fases estratégica e tática, o que cada uma entrega e todos os elementos, com uma seguradora de automóveis como exemplo.
+level: intermediate
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Domain-Driven Design** (DDD) é uma forma de construir software em que o modelo do código nasce da conversa com quem entende o negócio. O objetivo é **proteger o núcleo**: concentrar esforço, as melhores pessoas e o código mais cuidadoso na parte do negócio que o diferencia, e isolá-la de tudo o que pode contaminá-la. O trabalho tem duas fases que se repetem. A **estratégica** decide onde investir e onde ficam as fronteiras (subdomínios, bounded contexts, context map). A **tática** desenha o modelo dentro de cada fronteira (entidades, objetos de valor, agregados, eventos). A descoberta alimenta a fase estratégica, e o código é onde o modelo tático termina. Cada etapa entrega resultados concretos que alimentam a seguinte.
+</TLDR>
+
+## O problema
+
+Uma seguradora de automóveis tem um sistema de 15 anos. A tabela `apolice` tem 200 colunas e é atualizada por seis sistemas. Regras de indenização estão espalhadas em procedures, telas e planilhas: a franquia é descontada em três lugares, cada um de um jeito. Quando a diretoria pede para aprovar sinistros pequenos em minutos, ninguém consegue dizer onde mudar.
+
+O problema não é tecnologia, e sim que o código não reflete o negócio. A parte que dá vantagem à empresa, decidir rápido e com pouca fraude quanto pagar num sinistro, está misturada com cadastro, boleto e envio de e-mail. DDD ataca isso em duas frentes: descobrir o que importa e dar a essa parte um modelo próprio, protegido.
+
+## O exemplo: uma seguradora de automóveis
+
+O domínio é rico o bastante para mostrar todas as peças:
+
+- **Cotação e precificação**: calcular o preço de uma apólice a partir do perfil do motorista, do carro e, cada vez mais, de dados de telemetria.
+- **Apólices**: emitir, endossar (alterar coberturas no meio da vigência), renovar e cancelar contratos.
+- **Sinistros**: receber o aviso de um acidente, coletar orçamentos, checar cobertura e fraude, e decidir a indenização. Esse trabalho se chama **regulação**, e quem o faz é o regulador de sinistros (não confundir com a agência reguladora do setor).
+- **Oficinas**: credenciar oficinas, receber orçamentos e acompanhar reparos.
+- **Pagamentos, identidade e notas fiscais**: necessários, mas iguais aos de qualquer empresa.
+
+## As fases e o que cada uma entrega
+
+```mermaid
+flowchart LR
+    accTitle: Ciclo das fases do DDD, da descoberta ao código e de volta
+    accDescr: Elementos: Especialistas do negócio, Descoberta, Fase estratégica, Fase tática, Código e arquitetura, o que se aprende muda o modelo.
+    N(["Especialistas<br/>do negócio"]) --> D["Descoberta"]
+    D --> S["Fase estratégica"]
+    S --> T["Fase tática"]
+    T --> C["Código e<br/>arquitetura"]
+    C -. "o que se aprende<br/>muda o modelo" .-> D
+```
+
+As fases não são uma cascata. Cada volta revela algo que muda o modelo, e a seta pontilhada é a parte mais importante do desenho: o modelo é refeito sempre que o time entende melhor o negócio.
+
+Os termos em negrito estão definidos na tabela de elementos, mais abaixo.
+
+| Fase | Pergunta | Atividades | Resultado |
+|---|---|---|---|
+| **Descoberta** | Como o negócio funciona de verdade? | Entrevistas, [Event Storming](../event-storming/) *Big Picture* | Linha do tempo de eventos do negócio, primeiros termos e pontos de dor |
+| **Estratégica: subdomínios** | Onde está a vantagem competitiva? | Classificar áreas em núcleo, suporte e genérico | **Mapa de subdomínios** e a decisão de construir, comprar ou terceirizar cada um |
+| **Estratégica: contextos** | Onde cada palavra tem um significado só? | Separar modelos, escrever a linguagem de cada um | **Bounded contexts** com responsabilidades e um glossário por contexto |
+| **Estratégica: relações** | Quem depende de quem? | Desenhar o context map | **Context map**: quem fornece cada modelo (upstream), quem consome (downstream) e onde ficam os tradutores (ACLs) e os contratos publicados |
+| **Tática: processo** | O que acontece dentro do contexto? | Event Storming de processo e de desenho (*Process* e *Design Level*): comandos (intenções de um ator), eventos e regras de reação ("quando X acontece, faça Y") | Fluxos com comandos, eventos e **agregados candidatos** |
+| **Tática: agregados** | O que precisa estar sempre consistente? | Listar invariantes, traçar a fronteira de cada agregado | **Agregados** com raiz, invariantes e eventos que publicam |
+| **Código e arquitetura** | Como isso vira software? | Implementar o modelo, isolar infraestrutura, integrar por eventos | Modelo de domínio testado, repositórios, serviços e fronteiras de deploy |
+
+A [nota de DDD estratégico](../strategic-ddd/) detalha subdomínios e context mapping; a de [DDD tático](../tactical-ddd/) detalha os blocos de construção; a de [agregados no banco](../aggregates-persistence/) mostra o que vira tabela.
+
+## O resultado da fase estratégica na seguradora
+
+| Subdomínio | Tipo | Por quê | Decisão |
+|---|---|---|---|
+| **Regulação de sinistros** | Núcleo | Pagar certo e rápido, com pouca fraude, é o que fideliza o cliente e protege a margem | Time próprio, os melhores engenheiros, modelo rico |
+| **Precificação de risco** | Núcleo | Preço melhor que o do concorrente para o mesmo risco | Time próprio, cientistas de dados junto |
+| **Apólices** | Suporte | Específico de seguros, mas não diferencia | Construir simples, CRUD com regras básicas |
+| **Oficinas** | Suporte | Necessário, pouco diferenciado | Construir simples ou usar um parceiro |
+| **Pagamentos, identidade, notas** | Genérico | Igual em qualquer empresa | Comprar serviço pronto |
+
+O context map mostra como o núcleo se relaciona com o resto. As setas vão de quem fornece o modelo (upstream) para quem o consome (downstream):
+
+```mermaid
+flowchart LR
+    accTitle: Context map da seguradora com o núcleo protegido por ACLs
+    accDescr: Elementos: Núcleo, Sinistros, Precificação, Apólices, coberturas vigentes, Oficinas, orçamentos, Bureau antifraude externo, ACL, Telemetria do carro, preço aprovado, indenização aprovada, Pagamentos (fachada do SaaS).
+    subgraph NU["Núcleo"]
+        SI["Sinistros"]
+        PR["Precificação"]
+    end
+    AP["Apólices"] -->|"coberturas vigentes"| SI
+    OF["Oficinas"] -->|"orçamentos"| SI
+    AF(["Bureau antifraude<br/>externo"]) -->|"ACL"| SI
+    TM(["Telemetria<br/>do carro"]) -->|"ACL"| PR
+    PR -->|"preço aprovado"| AP
+    SI -->|"indenização aprovada"| PG["Pagamentos<br/>(fachada do SaaS)"]
+```
+
+Pagamentos é um contexto fino da própria seguradora: reage a `SinistroAprovado` e chama o provedor comprado por trás de uma ACL. Diante do provedor, Pagamentos é que é downstream.
+
+## Proteger o núcleo
+
+Todo o resto do DDD serve a esse objetivo. Na prática, proteger o núcleo significa:
+
+- **Investimento**: os melhores engenheiros e o tempo dos especialistas vão para Sinistros e Precificação. Pagamentos é comprado; ninguém da seguradora deveria escrever um gateway de pagamento.
+- **Fronteira de modelo**: o bureau antifraude fala em `score_risco` e `flags`, e a telemetria em eventos brutos do carro. Uma **camada anticorrupção** (ACL) traduz esses modelos na entrada, e o núcleo nunca depende do formato de um fornecedor.
+- **Independência de infraestrutura**: o modelo de Sinistros não sabe que existe banco, fila ou HTTP. Banco e mensageria se ligam por adaptadores, como na arquitetura hexagonal (portas e adaptadores), e as regras podem ser testadas sem nada disso.
+- **Integridade dos dados**: nenhum outro sistema faz `UPDATE` direto nas tabelas de Sinistros. Toda mudança passa pela **raiz de agregação**, que garante as regras, e o mundo externo fica sabendo por **eventos de domínio**.
+- **Linguagem**: o código usa os termos dos reguladores de sinistro, como `Franquia`, `Indenizacao` e `Aprovar`, e não `valor2` ou `status = 3`.
+
+## Todos os elementos num só lugar
+
+| Elemento | Fase | O que é | Na seguradora |
+|---|---|---|---|
+| **Domínio** | Estratégica | A área de negócio que o software atende | Seguro de automóveis |
+| **Subdomínio** | Estratégica | Uma parte do domínio com problema próprio | Sinistros, Apólices, Pagamentos |
+| **Domínio núcleo** | Estratégica | O subdomínio que diferencia o negócio | Regulação de sinistros e precificação de risco |
+| **Linguagem ubíqua** | Estratégica | Os termos que especialistas e código usam do mesmo jeito, dentro de um contexto | "Franquia", "aviso de sinistro" (o primeiro relato do acidente), "regulação" |
+| **Bounded context** | Estratégica | Fronteira onde um modelo e sua linguagem valem | O contexto Sinistros, com seu próprio modelo de apólice |
+| **Context map** | Estratégica | O desenho das relações entre contextos | Apólices upstream de Sinistros |
+| **Camada anticorrupção** | Estratégica | Tradutor que impede um modelo externo de vazar | Adaptador do bureau antifraude |
+| **Entidade** | Tática | Objeto definido pela identidade, que continua o mesmo enquanto o estado muda | Sinistro nº 2026-48213 |
+| **Objeto de valor** | Tática | Objeto sem identidade, definido pelos valores e imutável | `Dinheiro(1500, "BRL")`, `Cobertura` |
+| **Agregado** | Tática | Grupo de objetos que muda junto e protege suas regras | Sinistro com seus itens de dano |
+| **Raiz de agregação** | Tática | A única entidade do agregado acessível de fora | `Sinistro` |
+| **Invariante** | Tática | Regra que precisa valer sempre, ao fim de cada operação | A indenização nunca passa do limite da cobertura |
+| **Evento de domínio** | Tática | Fato do negócio que já aconteceu | `SinistroAprovado` |
+| **Serviço de domínio** | Tática | Regra que não pertence a uma entidade só | `TriagemDeSinistro`, que olha os sinistros anteriores da apólice |
+| **Serviço de aplicação** | Tática | Orquestra um caso de uso: carrega, chama o domínio, salva | `AprovarSinistroHandler` |
+| **Repositório** | Tática | Coleção que carrega e salva agregados inteiros | `ISinistroRepositorio` |
+| **Fábrica** | Tática | Cria agregados válidos quando a construção é complexa | `Sinistro.Abrir(...)` |
+| **Módulo** | Tática | Agrupamento do código pela linguagem do negócio | Pasta `Regulacao/`, não `Services/` |
+
+## Problemas resolvidos
+
+**1. Onde investir.** A seguradora tem orçamento para um time novo. A proposta é reescrever o módulo de boletos, que é antigo. O que a fase estratégica diz?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Boletos fazem parte de Pagamentos, um subdomínio genérico: o mercado resolve isso bem, e reescrevê-lo não dá vantagem nenhuma. O time novo rende mais no núcleo, por exemplo aprovando automaticamente sinistros pequenos e de baixo risco. Para os boletos, a decisão estratégica é integrar um provedor pronto atrás de uma interface simples.
+
+</details>
+
+**2. A mesma palavra, dois significados.** Em Apólices, "cobertura" é uma cláusula do contrato com vigência, endossos e histórico. Em Sinistros, os reguladores só falam em franquia e limite. Deve haver uma classe `Cobertura` compartilhada?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Não. São dois bounded contexts com linguagens diferentes. Em Apólices, `Cobertura` é uma entidade com ciclo de vida. Em Sinistros, é um objeto de valor com franquia e limite, copiado da apólice na data do acidente. Compartilhar a classe acoplaria os dois times e faria Sinistros carregar um histórico de endossos que não usa. A ligação entre os contextos é o id da apólice e um evento ou consulta que entrega as condições vigentes.
+
+</details>
+
+**3. Do evento ao agregado.** No Event Storming apareceram os eventos "Aviso de sinistro recebido", "Orçamento anexado", "Sinistro aprovado" e "Indenização paga". Quais viram parte do agregado `Sinistro`?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Os três primeiros mudam o estado do sinistro e dependem das mesmas regras (sinistro aberto, dentro da cobertura, com orçamento), então pertencem ao agregado. "Indenização paga" acontece em Pagamentos, outro contexto: Sinistros publica `SinistroAprovado`, Pagamentos reage e, quando paga, publica o próprio evento. O agregado não espera o pagamento para ficar consistente.
+
+</details>
+
+<Pitfall title="DDD só tático">
+Muitos times começam por entidades, repositórios e camadas, e pulam a fase estratégica. O resultado são padrões táticos aplicados em todo lugar, inclusive em cadastros simples, e um núcleo que continua misturado com o resto. Sem saber qual é o núcleo, não há o que proteger.
+</Pitfall>
+
+<Pitfall title="Fases como cascata">
+Tratar o mapa de contextos como documento assinado no início do projeto congela os erros de entendimento. Fronteiras e agregados mudam conforme o time aprende; revise o mapa a cada mudança grande no negócio e refatore o modelo quando a linguagem dos especialistas mudar.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Concentra esforço e qualidade na parte do software que dá vantagem ao negócio.',
+    'Código e conversas usam a mesma linguagem, o que reduz erros de tradução entre negócio e TI.',
+    'Fronteiras claras deixam times e serviços evoluírem com menos coordenação.',
+  ]}
+  cons={[
+    'Exige acesso frequente a especialistas do negócio, que nem sempre estão disponíveis.',
+    'Tem custo de aprendizado e de código: tradução entre contextos, eventos e mais classes.',
+    'Aplicado a domínios simples, adiciona cerimônia sem benefício.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Domínios com regras ricas que mudam com frequência, como seguros, crédito, logística e saúde.',
+    'Sistemas grandes com vários times, em que fronteiras ruins custam caro.',
+    'Antes de dividir um monólito, para cortar pelas fronteiras certas.',
+  ]}
+  avoid={[
+    'CRUDs e sistemas de baixo valor estratégico, em que um modelo simples resolve.',
+    'Times sem acesso a quem entende o negócio: o modelo vira adivinhação.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual é o objetivo central do DDD?', a: 'Proteger e investir no domínio núcleo: concentrar as melhores pessoas e o modelo mais cuidadoso na parte que diferencia o negócio, isolada de modelos externos e de infraestrutura.' },
+    { q: 'Por que a fase estratégica vem antes da tática?', a: 'Porque é ela que diz onde está o núcleo e onde ficam as fronteiras. Sem isso, padrões táticos se espalham por todo o sistema e o esforço não vai para onde importa.' },
+    { q: 'O que sai da fase estratégica e o que sai da tática?', a: 'Da estratégica: mapa de subdomínios, bounded contexts com sua linguagem e o context map. Da tática: agregados com invariantes, eventos de domínio e o modelo implementado em código.' },
+    { q: 'O que acontece se outro sistema fizer UPDATE direto nas tabelas do núcleo?', a: 'As regras que a raiz de agregação garante são contornadas, e o núcleo pode ficar num estado inválido sem saber. A mudança deve passar pelo agregado e ser comunicada por eventos.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'domains-teams/tactical-ddd', 'domains-teams/aggregates-persistence', 'domains-teams/event-storming']} />
+
+## Para aprofundar
+
+- Eric Evans, [*Domain-Driven Design Reference*](https://www.domainlanguage.com/ddd/reference/): o resumo oficial de todos os padrões, pelo autor.
+- DDD Crew, [*DDD Starter Modelling Process*](https://github.com/ddd-crew/ddd-starter-modelling-process): um roteiro das etapas, da descoberta ao código.
+- DDD Crew, [*Core Domain Charts*](https://github.com/ddd-crew/core-domain-charts): como classificar subdomínios por diferenciação e complexidade.

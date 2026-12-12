@@ -197,5 +197,10 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Topological sort', def: 'An ordering of a directed graph\'s nodes where each node comes after its dependencies; it exists only without cycles.', see: 'algorithms/graphs' },
     { term: 'Union-find', def: 'A structure that groups elements and answers whether two are in the same group in nearly constant time.', see: 'algorithms/graphs' },
     { term: 'Memoization', def: 'Storing each call\'s result by its state so repeated subproblems are not recomputed.', see: 'algorithms/dynamic-programming' },
+    { term: 'Core domain', def: 'The subdomain that sets the business apart and gets the best investment; what DDD exists to protect.', see: 'domains-teams/ddd-overview' },
+    { term: 'Value object', def: 'An object with no identity, defined by its values and immutable, such as money, an address or a period.', see: 'domains-teams/tactical-ddd' },
+    { term: 'Aggregate', def: 'A group of objects that change together to keep their invariants; it is the consistency and transaction boundary.', see: 'domains-teams/tactical-ddd' },
+    { term: 'Aggregate root', def: 'The only entity of an aggregate reachable from outside; the repository loads and saves the whole aggregate through it.', see: 'domains-teams/aggregates-persistence' },
+    { term: 'Domain event', def: 'A record of a business fact that has already happened, such as ClaimApproved, published to other aggregates and contexts.', see: 'domains-teams/tactical-ddd' },
   ]}
 />
