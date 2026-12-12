@@ -1,0 +1,183 @@
+---
+title: Projetando um agendador de tarefas distribuído
+description: Estudo de caso de um serviço que dispara milhões de tarefas na hora marcada, únicas ou recorrentes, sem perder execuções e sem rodar a mesma tarefa duas vezes por engano.
+level: intermediate
+sidebar:
+  order: 11
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um agendador de tarefas (job scheduler) guarda pedidos como "lembrar do carrinho abandonado daqui a 24 horas" ou "fechar as faturas todo dia às 2h" e os dispara na hora marcada. O desenho separa três papéis. Um **banco durável** guarda a próxima execução de cada tarefa. **Agendadores particionados** encontram as tarefas vencidas e as colocam numa fila. **Workers** as executam sob um **lease** (posse com prazo de validade). A garantia realista é **pelo menos uma vez**, e uma chave de idempotência por execução garante que o efeito aconteça uma vez só.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Agendar tarefas únicas ("daqui a 24 h", "em 15/01 às 9h") e recorrentes, com expressão cron (formato clássico do Unix para repetição, como `0 2 * * *` para "todo dia às 2h") e fuso horário.
+- Cancelar, pausar e editar uma tarefa antes de ela disparar.
+- Política de retentativa por tarefa: número máximo de tentativas, backoff (a espera entre tentativas) e tempo limite de execução.
+- Consultar o histórico de execuções: quando rodou, quanto demorou, se falhou e por quê.
+
+**Não funcionais**
+- Disparo em até ~2 s após o horário marcado no p99 (99% das execuções). Tarefas que declaram uma janela de tolerância só precisam disparar dentro da janela.
+- Nenhuma tarefa aceita pode se perder, nem com a queda de um agendador ou de um worker.
+- Uma tarefa não deve rodar duas vezes para o mesmo horário; quando isso escapar, o efeito precisa continuar único.
+- Um cliente com uma rajada enorme não pode atrasar as tarefas dos outros.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Tarefas ativas | únicas e recorrentes | 50 milhões |
+| Armazenamento das definições | 50 milhões × ~1 KB | ~50 GB |
+| Execuções por dia | | 100 milhões |
+| Média | 100.000.000 ÷ 86.400 | ~1.200/s |
+| Pico da meia-noite | 5 milhões de tarefas marcadas para 00:00, disparadas em 1 minuto | ~83.000/s |
+| Histórico | 100 milhões × ~200 bytes | ~20 GB por dia |
+
+O pico é quase 70 vezes a média, porque pessoas escolhem horários redondos. O sistema precisa **espalhar ou enfileirar** esse pico, não dimensionar tudo para ele.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Serviços clientes, API de tarefas, Banco de tarefas próxima execução, Coordenação etcd, dono de cada partição, Agendadores particionados, Fila de execução, Workers, Serviço alvo, Histórico de execuções, conclui ou reagenda, Varredura, devolve execuções presas.
+    C(["Serviços clientes"]) --> API["API de tarefas"]
+    API --> DB[("Banco de tarefas<br/>próxima execução")]
+    CO["Coordenação<br/>etcd"] -.->|"dono de cada partição"| SC["Agendadores<br/>particionados"]
+    DB --> SC
+    SC --> Q[["Fila de execução"]]
+    Q --> W["Workers"]
+    W --> AL(["Serviço alvo"])
+    W --> H[("Histórico de<br/>execuções")]
+    W -.->|"conclui ou reagenda"| DB
+    SW["Varredura"] -.->|"devolve execuções presas"| Q
+```
+
+1. O cliente cria a tarefa pela **API**, que grava a definição e calcula `proxima_execucao`, sempre em UTC.
+2. As tarefas são divididas em **partições** pelo hash do `tarefaId`. Cada agendador é dono de algumas partições, e o serviço de coordenação (como etcd) garante um único dono por partição por meio de leases.
+3. A cada segundo, o agendador busca nas suas partições as tarefas com `proxima_execucao <= agora`, cria um registro de **execução** (uma rodada da tarefa) e o publica na **fila**.
+4. Um **worker** consome a execução, chama o serviço alvo (um endpoint HTTP ou uma função interna) e grava o resultado no histórico.
+5. A **varredura** (um processo de fundo que procura execuções presas) devolve à fila toda execução cujo worker ou agendador caiu no meio do caminho.
+
+## Aprofundamentos
+
+### Encontrar as tarefas vencidas
+
+A versão mais simples é um índice em `proxima_execucao` e uma consulta periódica. `SELECT ... FOR UPDATE SKIP LOCKED` (recurso do PostgreSQL e do MySQL 8) trava um lote de linhas e pula as que outra transação já travou, em vez de esperar por elas. O exemplo usa a sintaxe do PostgreSQL:
+
+```sql
+WITH vencidas AS (
+  SELECT tarefa_id, proxima_execucao FROM tarefas
+  WHERE particao = 17 AND proxima_execucao <= now()
+  ORDER BY proxima_execucao
+  LIMIT 500
+  FOR UPDATE SKIP LOCKED
+)
+INSERT INTO execucoes (tarefa_id, horario_previsto, estado)
+SELECT tarefa_id, proxima_execucao, 'enfileirada' FROM vencidas
+RETURNING execucao_id;
+```
+
+Na mesma transação, o agendador avança `proxima_execucao` de cada tarefa recorrente para a próxima ocorrência e a limpa nas tarefas únicas, que saem das consultas seguintes. A tarefa continua agendada; os estados abaixo são da execução. Só depois do commit o agendador publica as execuções na fila. Se ele cair no meio, as execuções ficam no banco como `enfileirada`, e a varredura republica as que esperam há mais de um minuto; no pior caso, uma execução é publicada duas vezes, e a chave de idempotência absorve a repetição.
+
+Isso aguenta milhares de disparos por segundo num banco só. Acima disso, duas técnicas trabalham juntas:
+
+- **Particionamento**: o `WHERE particao = 17` mantém cada agendador na sua fatia, e as partições se distribuem por vários bancos. O `SKIP LOCKED` vira uma rede de segurança: durante a troca de dono, dois agendadores podem ler a mesma partição por um instante, e nenhum pega as linhas do outro.
+- **Janela em memória**: o agendador carrega as tarefas dos próximos ~5 minutos num **timing wheel** (um vetor circular de "baldes", um por segundo, em que um ponteiro avança a cada tique e dispara o balde atual). O banco continua sendo a fonte da verdade; a memória só evita consultá-lo a cada segundo. Quando a API cria, edita ou cancela uma tarefa dentro da janela, ela avisa o agendador dono da partição, e um agendador que assume uma partição recarrega a janela do banco.
+
+### O ciclo de vida de uma execução
+
+```mermaid
+stateDiagram-v2
+    accTitle: Diagrama: O ciclo de vida de uma execução
+    accDescr: Elementos: Aguardando nova tentativa, Concluída, Enfileirada, agendador criou, Executando, worker pegou o lease, sucesso, lease expirou, falhou, restam tentativas, backoff venceu, Morta, tentativas esgotadas.
+    state "Aguardando nova tentativa" as Retry
+    state "Concluída" as Concluida
+    [*] --> Enfileirada: agendador criou
+    Enfileirada --> Executando: worker pegou o lease
+    Executando --> Concluida: sucesso
+    Executando --> Enfileirada: lease expirou
+    Executando --> Retry: falhou, restam tentativas
+    Retry --> Enfileirada: backoff venceu
+    Executando --> Morta: tentativas esgotadas
+    Concluida --> [*]
+    Morta --> [*]
+```
+
+O worker que pega uma execução recebe um **lease de 30 s** e o renova a cada 10 s enquanto trabalha (o heartbeat). Se o worker morre, o lease expira e a varredura devolve a execução à fila. Uma execução que falhou espera com backoff exponencial (esperas que dobram a cada tentativa: 10 s, 20 s, 40 s) mais jitter (uma variação aleatória em cada espera, para que milhares de execuções que falharam não tentem de novo no mesmo segundo). Ao esgotar as tentativas, ela vai para o estado **morta**, o equivalente a uma dead letter queue (o lugar onde ficam as mensagens que falharam sempre, à espera de uma pessoa), e dispara um alerta.
+
+### Pelo menos uma vez, efeito uma vez
+
+Executar **exatamente uma vez** não é possível quando há rede no meio: se o worker cai depois de o serviço alvo processar e antes de gravar "concluída", a execução volta à fila e roda de novo. Até o CronJob do Kubernetes avisa que pode criar o mesmo job duas vezes e pede jobs idempotentes.
+
+A saída é dar a cada execução uma **chave de idempotência** estável, como `tarefaId:horarioPrevisto` (por exemplo, `fatura-diaria:2026-12-12T02:00Z`). O serviço alvo grava a chave junto com o efeito e ignora repetições. O lease ainda precisa de um **fencing token**: um número de tentativa que cresce a cada novo lease, para que um worker lento, que perdeu o lease sem saber, tenha a escrita recusada.
+
+### Recorrência, fusos e execuções perdidas
+
+A expressão cron vale no fuso da tarefa (`Europe/Berlin`), mas a próxima execução é guardada em UTC. Em fusos com horário de verão, um mesmo horário local pode não existir ou acontecer duas vezes: em Berlim, 02:30 não existe no domingo de março em que o relógio adianta e acontece duas vezes no domingo de outubro em que atrasa. A biblioteca de cron precisa de uma regra explícita para os dois casos.
+
+Quando o agendador fica fora do ar, as ocorrências perdidas pedem uma **política de misfire**:
+
+| Política | O que faz | Quando usar |
+|---|---|---|
+| **Rodar uma vez** | Junta todas as perdidas numa execução só | Relatórios e sincronizações, em que só o estado atual importa |
+| **Rodar todas** | Recupera cada ocorrência perdida, em ordem | Cobranças por período, em que cada ocorrência tem efeito próprio |
+| **Pular** | Descarta as perdidas e espera a próxima | Lembretes que perdem o sentido com atraso |
+
+Também é preciso decidir o que fazer se a execução anterior ainda está rodando quando a próxima vence. O CronJob do Kubernetes resume as opções em `concurrencyPolicy`: permitir as duas, pular a nova ou substituir a antiga.
+
+### O pico da meia-noite
+
+Milhões de tarefas no mesmo minuto viram uma rajada contra o próprio agendador e contra os serviços alvo. Três defesas:
+
+- **Janela de tolerância**: a tarefa declara "entre 00:00 e 01:00", e o agendador espalha o disparo com um deslocamento derivado do `tarefaId`, estável entre execuções.
+- **Fila justa por cliente**: cada cliente tem uma cota de vazão, e o agendador mantém uma fila por cliente e alterna entre elas, para que 5 milhões de tarefas de um não atrasem as 10 de outro.
+- **Limite por serviço alvo**: os workers respeitam um teto de chamadas por destino e usam backpressure (frear quem produz quando quem consome não dá conta), em vez de derrubar o serviço que deveriam acionar.
+
+<Tradeoffs
+  pros={[
+    'O banco durável com a próxima execução garante que nenhuma tarefa aceita se perca com a queda de um processo.',
+    'Particionar os agendadores e separar disparo de execução deixa cada parte escalar e falhar de forma independente.',
+    'Leases e chaves de idempotência tornam inofensivas as execuções repetidas que a rede inevitavelmente causa.',
+  ]}
+  cons={[
+    'A garantia é pelo menos uma vez: cada serviço alvo precisa ser idempotente.',
+    'Fusos, horário de verão e políticas de misfire são fonte constante de casos de borda.',
+    'Coordenação de partições, leases e varredura de execuções presas são peças a mais para operar.',
+  ]}
+/>
+
+<Pitfall title="Lease sem fencing token">
+Um worker pausa por 40 s numa coleta de lixo, o lease de 30 s expira e outro worker assume a mesma execução. O primeiro acorda, não sabe que perdeu a posse e grava o resultado por cima. Inclua o número da tentativa em toda escrita e faça o destino recusar números menores que o último visto.
+</Pitfall>
+
+<Pitfall title="Horário local guardado sem fuso">
+Guardar "02:30" sem o fuso faz a tarefa pular ou rodar duas vezes nas trocas de horário de verão, e muda de horário quando o servidor troca de região. Guarde a expressão com o nome do fuso (`Europe/Berlin`) e a próxima execução em UTC.
+</Pitfall>
+
+<Pitfall title="Todo mundo à meia-noite">
+Telas de criação que sugerem 00:00 como padrão concentram milhões de tarefas no mesmo minuto. Sem janela de tolerância ou deslocamento, o agendador atrasa minutos e os serviços alvo recebem uma rajada que parece um ataque.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma política de misfire?', a: 'A regra que decide o que fazer com as ocorrências perdidas enquanto o agendador estava fora do ar: rodar uma vez, rodar todas ou pular.' },
+    { q: 'Por que o agendador não garante execução exatamente uma vez?', a: 'Porque o worker pode cair depois de o serviço alvo agir e antes de registrar a conclusão, e a execução volta à fila. Uma chave de idempotência por execução garante que o efeito ainda aconteça uma vez só.' },
+    { q: 'Consulta periódica no banco ou timing wheel em memória?', a: 'Os dois juntos em escala: o banco é a fonte da verdade e garante durabilidade, e o timing wheel guarda só os próximos minutos para disparar sem consultar o banco a cada segundo.' },
+    { q: 'O que acontece se um worker morre no meio de uma execução?', a: 'Ele para de renovar o lease, o lease expira e a varredura devolve a execução à fila. Outro worker a executa com um fencing token maior, e a chave de idempotência evita efeito duplicado.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/leader-election', 'distributed-patterns/idempotent-consumer', 'communication/messaging', 'reliability/backpressure']} />
+
+## Para aprofundar
+
+- Kubernetes, [*CronJob*](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/): políticas de concorrência, prazo de início e fusos.
+- PostgreSQL, [*The Locking Clause*](https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE): `FOR UPDATE` e `SKIP LOCKED`.
+- Temporal, [*Schedules*](https://docs.temporal.io/schedule): agendamento durável com políticas de sobreposição e de execuções perdidas.

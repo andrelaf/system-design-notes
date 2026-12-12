@@ -171,5 +171,7 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Vectorized execution', def: 'Processing data in blocks of thousands of values of the same type, applying each operation to the whole block.', see: 'databases/analytical-engines' },
     { term: 'Zone map', def: 'The minimum and maximum stored for each block of a column, which let the engine skip blocks that cannot match the filter.', see: 'databases/analytical-engines' },
     { term: 'Shard per core', def: 'An architecture in which each CPU core has one thread that owns its slice of data, memory and I/O, sharing no state.', see: 'databases/modern-databases' },
+    { term: 'Misfire policy', def: 'The rule that decides what to do with scheduled runs missed while the scheduler was down: run once, run all or skip.', see: 'case-studies/job-scheduler' },
+    { term: 'Timing wheel', def: 'A circular array of buckets, one per time interval, where a pointer advances on every tick and fires the jobs in the current bucket.', see: 'case-studies/job-scheduler' },
   ]}
 />

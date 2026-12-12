@@ -1,0 +1,182 @@
+---
+title: Designing a distributed job scheduler
+description: A case study of a service that fires millions of one-off and recurring jobs on time, without losing runs and without running the same job twice by mistake.
+level: intermediate
+sidebar:
+  order: 11
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A job scheduler stores requests such as "remind the user about their abandoned cart in 24 hours" or "close the invoices every day at 2 a.m." and fires them on time. The design splits three roles. A **durable database** holds each job's next run. **Partitioned schedulers** find due jobs and put them on a queue. **Workers** execute them under a **lease** (ownership with an expiry). The realistic guarantee is **at least once**, and an idempotency key per run makes sure the effect happens only once.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Schedule one-off jobs ("in 24 h", "on Jan 15 at 9 a.m.") and recurring ones, with a cron expression (the classic Unix repetition format, such as `0 2 * * *` for "every day at 2 a.m.") and a time zone.
+- Cancel, pause and edit a job before it fires.
+- A retry policy per job: maximum attempts, backoff (the wait between attempts) and an execution timeout.
+- Query the run history: when it ran, how long it took, whether it failed and why.
+
+**Non-functional**
+- Fire within ~2 s of the scheduled time at p99 (99% of runs). Jobs that declare a tolerance window only need to fire within that window.
+- No accepted job may be lost, even when a scheduler or a worker crashes.
+- A job should not run twice for the same scheduled time; when that slips through, the effect must still happen once.
+- One customer's huge burst must not delay everyone else's jobs.
+
+## Estimates
+
+| Item | Calculation | Result |
+|---|---|---|
+| Active jobs | one-off and recurring | 50 million |
+| Definition storage | 50 million × ~1 KB | ~50 GB |
+| Runs per day | | 100 million |
+| Average | 100,000,000 ÷ 86,400 | ~1,200/s |
+| Midnight peak | 5 million jobs set for 00:00, fired within 1 minute | ~83,000/s |
+| History | 100 million × ~200 bytes | ~20 GB per day |
+
+The peak is almost 70 times the average, because people pick round times. The system has to **spread or queue** that peak, not size everything for it.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Architecture
+    accDescr: Elements: Client services, Jobs API, Jobs database next run, Coordination etcd, owner of each partition, Partitioned schedulers, Run queue, Workers, Target service, Run history, complete or reschedule, Sweeper, re-queues stuck runs.
+    C(["Client services"]) --> API["Jobs API"]
+    API --> DB[("Jobs database<br/>next run")]
+    CO["Coordination<br/>etcd"] -.->|"owner of each partition"| SC["Partitioned<br/>schedulers"]
+    DB --> SC
+    SC --> Q[["Run queue"]]
+    Q --> W["Workers"]
+    W --> AL(["Target service"])
+    W --> H[("Run<br/>history")]
+    W -.->|"complete or reschedule"| DB
+    SW["Sweeper"] -.->|"re-queues stuck runs"| Q
+```
+
+1. The client creates the job through the **API**, which stores the definition and computes `next_run_at`, always in UTC.
+2. Jobs are split into **partitions** by a hash of the `jobId`. Each scheduler owns a few partitions, and the coordination service (such as etcd) guarantees one owner per partition through leases.
+3. Every second, the scheduler looks in its partitions for jobs with `next_run_at <= now`, creates a **run** record (one execution of a job) and publishes it to the **queue**.
+4. A **worker** consumes the run, calls the target service (an HTTP endpoint or an internal function) and writes the result to the history.
+5. A **sweeper** (a background process that scans for stuck runs) puts back on the queue any run whose worker or scheduler crashed halfway.
+
+## Deep dives
+
+### Finding due jobs
+
+The simplest version is an index on `next_run_at` and a periodic query. `SELECT ... FOR UPDATE SKIP LOCKED` (available in PostgreSQL and MySQL 8) locks a batch of rows and skips the ones another transaction has already locked, instead of waiting for them. The example uses PostgreSQL syntax:
+
+```sql
+WITH due AS (
+  SELECT job_id, next_run_at FROM jobs
+  WHERE partition = 17 AND next_run_at <= now()
+  ORDER BY next_run_at
+  LIMIT 500
+  FOR UPDATE SKIP LOCKED
+)
+INSERT INTO runs (job_id, scheduled_for, state)
+SELECT job_id, next_run_at, 'queued' FROM due
+RETURNING run_id;
+```
+
+In the same transaction, the scheduler moves `next_run_at` of each recurring job to its next occurrence and clears it for one-off jobs, which leaves them out of later queries. The job itself stays scheduled; the states below belong to the run. Only after the commit does the scheduler publish the runs to the queue. If it crashes in between, the runs sit in the database as `queued`, and the sweeper republishes any that have waited more than a minute; at worst a run is published twice, and the idempotency key absorbs the repeat.
+
+That handles thousands of fires per second on a single database. Beyond that, two techniques work together:
+
+- **Partitioning**: `WHERE partition = 17` keeps each scheduler in its own slice, and the partitions spread across several databases. `SKIP LOCKED` then becomes a safety net: during an ownership handover, two schedulers may briefly read the same partition, and neither claims the other's rows.
+- **In-memory window**: the scheduler loads the next ~5 minutes of jobs into a **timing wheel** (a circular array of buckets, one per second, where a pointer advances on every tick and fires the current bucket). The database remains the source of truth; memory just spares the scheduler from querying it every second. When the API creates, edits or cancels a job due within the window, it notifies the scheduler that owns the partition, and a scheduler that takes over a partition reloads the window from the database.
+
+### The life of a run
+
+```mermaid
+stateDiagram-v2
+    accTitle: Diagram: The life of a run
+    accDescr: Elements: Waiting for retry, Queued, scheduler created it, Running, worker took the lease, Done, success, lease expired, failed, attempts left, backoff elapsed, Dead, attempts exhausted.
+    state "Waiting for retry" as Retry
+    [*] --> Queued: scheduler created it
+    Queued --> Running: worker took the lease
+    Running --> Done: success
+    Running --> Queued: lease expired
+    Running --> Retry: failed, attempts left
+    Retry --> Queued: backoff elapsed
+    Running --> Dead: attempts exhausted
+    Done --> [*]
+    Dead --> [*]
+```
+
+The worker that picks up a run gets a **30 s lease** and renews it every 10 s while it works (the heartbeat). If the worker dies, the lease expires and the sweeper puts the run back on the queue. A failed run waits with exponential backoff (waits that double on each attempt: 10 s, 20 s, 40 s) plus jitter (a random amount added to each wait, so thousands of failed runs don't retry in the same second). Once attempts run out, it moves to the **dead** state, the equivalent of a dead letter queue (where messages that keep failing are parked for a person to look at), and raises an alert.
+
+### At least once, effect once
+
+Running **exactly once** is impossible with a network in the middle: if the worker crashes after the target service has acted and before it records "done", the run goes back to the queue and runs again. Even Kubernetes CronJob warns that it may create the same job twice and asks for idempotent jobs.
+
+The way out is to give each run a stable **idempotency key**, such as `jobId:scheduledTime` (for example, `daily-invoice:2026-12-12T02:00Z`). The target service stores the key along with the effect and ignores repeats. The lease also needs a **fencing token**: an attempt number that grows with every new lease, so that a slow worker that lost its lease without knowing has its write rejected.
+
+### Recurrence, time zones and missed runs
+
+The cron expression applies in the job's time zone (`Europe/Berlin`), but the next run is stored in UTC. In zones with daylight saving time, the same local time may not exist or may happen twice: in Berlin, 02:30 does not exist on the March Sunday when clocks spring forward and happens twice on the October Sunday when they fall back. The cron library needs an explicit rule for both cases.
+
+When the scheduler is down, the missed occurrences call for a **misfire policy**:
+
+| Policy | What it does | When to use it |
+|---|---|---|
+| **Run once** | Merges all missed occurrences into a single run | Reports and syncs, where only the current state matters |
+| **Run all** | Catches up on every missed occurrence, in order | Per-period billing, where each occurrence has its own effect |
+| **Skip** | Drops the missed ones and waits for the next | Reminders that lose their meaning when late |
+
+You also have to decide what happens if the previous run is still going when the next one is due. Kubernetes CronJob sums up the options in `concurrencyPolicy`: allow both, skip the new one or replace the old one.
+
+### The midnight peak
+
+Millions of jobs in the same minute turn into a burst against the scheduler itself and against the target services. Three defenses:
+
+- **Tolerance window**: the job declares "between 00:00 and 01:00", and the scheduler spreads the fire time with an offset derived from the `jobId`, stable across runs.
+- **Fair queuing per customer**: each customer has a throughput quota, and the scheduler keeps one queue per customer and rotates between them, so 5 million jobs from one do not delay the 10 jobs of another.
+- **Limit per target service**: workers respect a ceiling of calls per destination and apply backpressure (slowing producers when consumers cannot keep up), instead of knocking over the service they are meant to trigger.
+
+<Tradeoffs
+  pros={[
+    'The durable database holding the next run ensures no accepted job is lost when a process crashes.',
+    'Partitioning the schedulers and separating firing from execution lets each part scale and fail independently.',
+    'Leases and idempotency keys make the duplicate runs that networks inevitably cause harmless.',
+  ]}
+  cons={[
+    'The guarantee is at least once: every target service has to be idempotent.',
+    'Time zones, daylight saving time and misfire policies are a constant source of edge cases.',
+    'Partition coordination, leases and sweeping stuck runs are extra pieces to operate.',
+  ]}
+/>
+
+<Pitfall title="Lease without a fencing token">
+A worker pauses for 40 s in a garbage collection, its 30 s lease expires and another worker takes the same run. The first one wakes up, does not know it lost ownership and writes its result on top. Include the attempt number in every write and have the destination reject numbers lower than the last one it saw.
+</Pitfall>
+
+<Pitfall title="Local time stored without a zone">
+Storing "02:30" without the zone makes the job skip or run twice at daylight saving changes, and shifts its time when the server moves region. Store the expression with the zone name (`Europe/Berlin`) and the next run in UTC.
+</Pitfall>
+
+<Pitfall title="Everyone at midnight">
+Creation screens that suggest 00:00 as the default pile millions of jobs into the same minute. Without a tolerance window or an offset, the scheduler falls minutes behind and the target services get a burst that looks like an attack.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a misfire policy?', a: 'The rule that decides what to do with occurrences missed while the scheduler was down: run once, run all or skip.' },
+    { q: 'Why can\'t the scheduler guarantee exactly-once execution?', a: 'Because the worker can crash after the target service acts and before it records completion, and the run goes back to the queue. An idempotency key per run makes sure the effect still happens only once.' },
+    { q: 'Periodic database query or in-memory timing wheel?', a: 'Both together at scale: the database is the source of truth and provides durability, and the timing wheel holds only the next few minutes so firing does not query the database every second.' },
+    { q: 'What happens if a worker dies in the middle of a run?', a: 'It stops renewing the lease, the lease expires and the sweeper puts the run back on the queue. Another worker runs it with a higher fencing token, and the idempotency key prevents a duplicate effect.' },
+  ]}
+/>
+
+<Related slugs={['distributed-patterns/leader-election', 'distributed-patterns/idempotent-consumer', 'communication/messaging', 'reliability/backpressure']} />
+
+## Further reading
+
+- Kubernetes, [*CronJob*](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/): concurrency policies, starting deadline and time zones.
+- PostgreSQL, [*The Locking Clause*](https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE): `FOR UPDATE` and `SKIP LOCKED`.
+- Temporal, [*Schedules*](https://docs.temporal.io/schedule): durable scheduling with overlap and catch-up policies.
