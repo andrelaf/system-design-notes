@@ -1,0 +1,155 @@
+---
+title: Designing search autocomplete
+description: A case study of the suggestions that appear while the user types, answered in milliseconds, ranked by recent popularity and filtered for banned terms.
+level: intermediate
+sidebar:
+  order: 12
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Autocomplete shows the 10 most likely searches while the user types, and it has to answer before the next key. The design splits two paths. The **read path** queries an in-memory **trie** (prefix tree) that already stores the **top 10 for every prefix**, so nothing is computed at query time. The **build path** aggregates search logs, applies **time decay** and filters, and publishes a new trie snapshot every hour. The client helps with a pause between keys, cancellation and caching.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Suggest up to 10 searches that start with the typed text, in an online store's search box.
+- Rank by popularity, giving more weight to what people searched in the last few days.
+- Ignore case and accents: "cafe" suggests "café".
+- Never suggest offensive or blocked terms, and remove a term within minutes when needed.
+
+**Non-functional**
+- Server response within ~20 ms at p99; the list must appear within ~100 ms of the request leaving the client to feel instant.
+- High availability with graceful degradation: if suggestions fail, the search box keeps working without them.
+- Up to an hour of delay for a new term to reach the suggestions; trending topics within minutes.
+
+## Estimates
+
+| Item | Calculation | Result |
+|---|---|---|
+| Searches per day | 50 million users × 5 | 250 million |
+| Suggestion requests | 250 million × ~4 (one per typing pause) | 1 billion per day |
+| Average | 1,000,000,000 ÷ 86,400 | ~11,600/s |
+| Peak | 3 × the average | ~35,000/s |
+| Trie nodes | ~10 million distinct terms × ~5 nodes of their own each | ~50 million |
+| Trie memory | 50 million nodes × ~100 bytes (10 term IDs, children and metadata) | ~5 GB |
+| Search logs | 250 million × ~50 bytes | ~12.5 GB per day |
+
+Two conclusions drive the design. The whole trie **fits in memory** on an ordinary server, even leaving room for two versions during a snapshot swap. And each read is simple, one walk down the tree: the problem is **latency**, not storage.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Architecture
+    accDescr: Elements: Read path, Browser or app, CDN, Suggestion service in-memory trie, Build path, Search logs, Aggregation with decay, Trie builder, Block list, Snapshots in object storage, Trending counter last 15 min, completed search, loaded every hour, trending terms, query-time filter.
+    subgraph L["Read path"]
+        U(["Browser or app"]) --> CDN["CDN"]
+        CDN --> SS["Suggestion service<br/>in-memory trie"]
+    end
+    subgraph B["Build path"]
+        LG[["Search logs"]] --> AG["Aggregation<br/>with decay"]
+        AG --> CT["Trie<br/>builder"]
+        BL[("Block list")] --> CT
+        CT --> SN[("Snapshots<br/>in object storage")]
+        LG -.-> TR["Trending counter<br/>last 15 min"]
+    end
+    U -.->|"completed search"| LG
+    SN -.->|"loaded every hour"| SS
+    TR -.->|"trending terms"| SS
+    BL -.->|"query-time filter"| SS
+```
+
+1. The client waits for a short pause in typing and asks for suggestions for the current prefix.
+2. The **CDN** answers short prefixes, 1 or 2 letters long, which are the same for everyone and stay cached for a few minutes.
+3. The **suggestion service** walks the trie down to the prefix node, returns the top 10 already stored there and applies the block filter.
+4. Every completed search goes to the **logs**. A job aggregates the counts, applies decay and filters and publishes the new trie as a snapshot. Servers load the snapshot next to the old one and swap a pointer, without stopping.
+
+## Deep dives
+
+### The trie with a top 10 in every node
+
+A trie stores each term as a path of letters: "coffee" goes through the nodes `c`, `co`, `cof` and so on. Finding the prefix node costs one step per letter. The expensive part would be the next step: walking the whole subtree under `co` to find the 10 most searched terms, which may be thousands. In the diagram, each node shows only the first 3 of its top 10.
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: The trie with a top 10 in every node
+    accDescr: Elements: root, c coffee, couch, coat, co coffee, couch, coat, cof coffee, coffee maker, cou couch, coupon, cousin.
+    R(["root"]) --> N1["c<br/>coffee, couch, coat"]
+    N1 --> N2["co<br/>coffee, couch, coat"]
+    N2 --> N3["cof<br/>coffee, coffee maker"]
+    N2 --> N4["cou<br/>couch, coupon, cousin"]
+```
+
+The way out is to **precompute** the top 10 of every node during the build. The query becomes walking down a few letters and reading a ready list, in microseconds. The price is memory (every node holds 10 references) and a heavy build, done away from the read path. Trie keys are normalized (lowercase, no accents), and each term keeps its display form, such as "café".
+
+Off-the-shelf search engines follow the same logic: the Elasticsearch completion suggester uses in-memory structures optimized for speed and costly to build, and supports weights and typo tolerance.
+
+### Ranking with decay
+
+Counting every search ever made favors old terms. With **exponential decay**, each search loses half its weight every period, for example 7 days: 1,000 searches made 14 days ago are worth 250 today, and 400 searches from yesterday are worth ~360. That way "halloween costume" rises in October and fades on its own in November.
+
+The hourly build does not reprocess the whole history. It multiplies each term's previous score by one hour of decay (0.5^(1/168), about 0.996) and adds the last hour's searches.
+
+For trending topics, waiting for next hour's build is too late. A parallel stream counts the searches of the last 15 minutes with a **Count-Min Sketch** (an approximate counter with fixed memory) and keeps a small heap of the terms with the highest counts beside it. When one of those terms climbs far above its usual volume, it joins the trending list. At query time, the service adds to the trie's top 10 the trending terms that start with the typed prefix.
+
+### Replicate instead of partitioning
+
+At ~5 GB, the trie fits whole on every server. The simplest choice is to **replicate everything** and scale reads by adding replicas behind a load balancer: any server answers any prefix, and losing one does not erase any letter.
+
+Partitioning only pays off when the trie no longer fits in memory. In that case, splitting by first letter produces very uneven partitions, because far more terms start with "c" or "s" than with "x". Boundaries have to come from the real distribution of prefixes, or from a hash of a 2 or 3 letter prefix; shorter prefixes are already served by the CDN.
+
+### The client does half the work
+
+- **Pause between keys** (debounce): only send a request after a short pause in typing, ~100 to 200 ms. Someone typing "coffee" in one go sends 2 or 3 requests instead of 6.
+- **Cancellation**: when sending a new request, cancel the previous one (in the browser, with `AbortController`) and drop responses for old prefixes.
+- **Local cache**: keep responses per prefix for the session; deleting a letter shows the previous list without a network call.
+
+### Filters and fast removal
+
+The block list is applied in two places. At build time, so banned terms never enter the trie. At query time, as a final filter, so an urgent removal (an offensive term, a court order) takes effect within minutes without waiting for the next snapshot. If the term shows up for short prefixes, purge those prefixes from the CDN instead of waiting for the TTL (cache time to live) to run out. To keep the list from coming up short after filtering, store a few extra terms per node, such as a top 15.
+
+<Tradeoffs
+  pros={[
+    'The precomputed top 10 in every node turns a query into a walk down a few letters, in microseconds.',
+    'Separating build from read keeps the heavy work away from the path that must be fast.',
+    'Replicating the whole trie on every server keeps scaling simple and survives the loss of any replica.',
+  ]}
+  cons={[
+    'Storing a top 10 in every node multiplies the trie\'s memory.',
+    'New terms wait for the next build, except through the trending stream, which is one more moving part.',
+    'Popularity ranking can be gamed and needs filters and per-user counting.',
+  ]}
+/>
+
+<Pitfall title="Ranking gamed by bots">
+Someone fires 100 thousand automated searches for an offensive term or a competitor's brand, and the term shows up at the top for everyone. Count distinct users per term instead of searches: exactly in the hourly build and, in the trending stream, with a HyperLogLog (an approximate counter of distinct items, a few KB each) only for candidate terms. Ignore traffic without a valid session and keep the block list applied at query time too.
+</Pitfall>
+
+<Pitfall title="Out-of-order responses">
+The user types "cof" and then "coff". The "coff" response arrives first, and the slower "cof" response arrives later and replaces it. Without cancelling old requests and checking the prefix of each response, the list on screen does not match what is typed.
+</Pitfall>
+
+<Pitfall title="Partitioning by first letter">
+Splitting the trie by first letter looks natural, but the server for "c" or "s" gets dozens of times more traffic than the one for "x". Prefer replicating the whole trie; if you must partition, set the boundaries from the real distribution of prefixes.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a trie with a top-k per node?', a: 'A prefix tree in which every node already stores the k most popular terms that start with that prefix. A query just walks down the letters and reads the ready list.' },
+    { q: 'Why apply time decay to the counts?', a: 'So that recent searches weigh more than old ones. Without decay, terms that were popular years ago dominate the suggestions and seasonal topics never leave the top.' },
+    { q: 'Replicate the whole trie or partition by prefix?', a: 'Replicate while the trie fits in one server\'s memory: any replica answers any prefix and scaling means adding replicas. Partition only when it no longer fits, with boundaries from the real prefix distribution.' },
+    { q: 'What happens if an offensive term starts showing up in suggestions?', a: 'It goes on the block list, the query-time filter removes it within minutes and short prefixes are purged from the CDN. The next build also drops it from the trie, and counting distinct users makes the manipulation harder to repeat.' },
+  ]}
+/>
+
+<Related slugs={['case-studies/web-crawler-search', 'data/probabilistic-structures', 'data/caching', 'architecture/cdn-edge']} />
+
+## Further reading
+
+- Elastic, [*Search suggesters*](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/search-suggesters): the completion suggester, with weights and typo-tolerant queries.
+- MDN, [*AbortController*](https://developer.mozilla.org/en-US/docs/Web/API/AbortController): cancelling in-flight requests in the browser.

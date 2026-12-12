@@ -1,0 +1,155 @@
+---
+title: Projetando o autocompletar de uma busca
+description: Estudo de caso das sugestões que aparecem enquanto o usuário digita, com resposta em milissegundos, ranking por popularidade recente e filtro de termos proibidos.
+level: intermediate
+sidebar:
+  order: 12
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O autocompletar mostra as 10 buscas mais prováveis enquanto o usuário digita, e precisa responder antes da próxima tecla. O desenho separa dois caminhos. O **caminho de leitura** consulta uma **trie** (árvore de prefixos) em memória que já guarda o **top 10 de cada prefixo**, sem nenhum cálculo na hora. O **caminho de construção** agrega os logs de busca, aplica **decaimento por tempo** e filtros, e publica um novo snapshot da trie a cada hora. O cliente ajuda com espera entre teclas, cancelamento e cache.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Sugerir até 10 buscas que começam com o texto digitado, na busca de um e-commerce.
+- Ordenar por popularidade, com mais peso para o que foi buscado nos últimos dias.
+- Ignorar maiúsculas e acentos: "cafe" sugere "café".
+- Nunca sugerir termos ofensivos ou bloqueados, e remover um termo em minutos quando necessário.
+
+**Não funcionais**
+- Resposta do servidor em até ~20 ms no p99; a lista precisa aparecer em até ~100 ms depois que o pedido sai do cliente para parecer instantânea.
+- Alta disponibilidade com degradação graciosa: se as sugestões caírem, a busca continua funcionando, só pior.
+- Atraso de até uma hora para um termo novo entrar nas sugestões; assuntos em alta, em minutos.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Buscas por dia | 50 milhões de usuários × 5 | 250 milhões |
+| Pedidos de sugestão | 250 milhões × ~4 (um a cada pausa na digitação) | 1 bilhão por dia |
+| Média | 1.000.000.000 ÷ 86.400 | ~11.600/s |
+| Pico | 3 × a média | ~35.000/s |
+| Nós da trie | ~10 milhões de termos distintos × ~5 nós próprios cada | ~50 milhões |
+| Memória da trie | 50 milhões de nós × ~100 bytes (10 IDs de termo, filhos e metadados) | ~5 GB |
+| Logs de busca | 250 milhões × ~50 bytes | ~12,5 GB por dia |
+
+Duas conclusões guiam o desenho. A trie inteira **cabe na memória** de um servidor comum, mesmo reservando espaço para duas versões durante a troca de snapshot. E cada leitura é simples, uma descida na árvore: o problema é **latência**, não armazenamento.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Arquitetura
+    accDescr: Elementos: Caminho de leitura, Navegador ou app, CDN, Serviço de sugestões trie em memória, Caminho de construção, Logs de busca, Agregação com decaimento, Construtor de trie, Lista de bloqueio, Snapshots no object storage, Contagem em alta últimos 15 min, busca feita, carrega a cada hora, termos em alta, filtro na consulta.
+    subgraph L["Caminho de leitura"]
+        U(["Navegador ou app"]) --> CDN["CDN"]
+        CDN --> SS["Serviço de sugestões<br/>trie em memória"]
+    end
+    subgraph B["Caminho de construção"]
+        LG[["Logs de busca"]] --> AG["Agregação<br/>com decaimento"]
+        AG --> CT["Construtor<br/>de trie"]
+        BL[("Lista de bloqueio")] --> CT
+        CT --> SN[("Snapshots<br/>no object storage")]
+        LG -.-> TR["Contagem em alta<br/>últimos 15 min"]
+    end
+    U -.->|"busca feita"| LG
+    SN -.->|"carrega a cada hora"| SS
+    TR -.->|"termos em alta"| SS
+    BL -.->|"filtro na consulta"| SS
+```
+
+1. O cliente espera uma pausa curta na digitação e pede as sugestões do prefixo atual.
+2. A **CDN** responde prefixos curtos, de 1 ou 2 letras, que são iguais para todos e ficam em cache por alguns minutos.
+3. O **serviço de sugestões** desce a trie até o nó do prefixo, devolve o top 10 que já está guardado ali e aplica o filtro de bloqueio.
+4. Cada busca concluída vai para os **logs**. Um job agrega as contagens, aplica decaimento e filtros e publica a trie nova como snapshot. Os servidores carregam o snapshot ao lado do antigo e trocam um ponteiro, sem parar de responder.
+
+## Aprofundamentos
+
+### A trie com top 10 em cada nó
+
+Uma trie guarda cada termo como um caminho de letras: "camiseta" passa pelos nós `c`, `ca`, `cam` e assim por diante. Achar o nó do prefixo custa uma descida por letra. O caro seria o passo seguinte: percorrer toda a subárvore de `ca` para achar os 10 termos mais buscados, que podem ser milhares. No diagrama, cada nó mostra só os 3 primeiros do seu top 10.
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: A trie com top 10 em cada nó
+    accDescr: Elementos: raiz, c camiseta, café, cama, ca camiseta, café, cama, cam camiseta, cama, câmera, caf café, cafeteira.
+    R(["raiz"]) --> N1["c<br/>camiseta, café, cama"]
+    N1 --> N2["ca<br/>camiseta, café, cama"]
+    N2 --> N3["cam<br/>camiseta, cama, câmera"]
+    N2 --> N4["caf<br/>café, cafeteira"]
+```
+
+A saída é **pré-calcular** o top 10 de cada nó durante a construção. A consulta vira descer poucas letras e ler uma lista pronta, em microssegundos. O preço é memória (cada nó guarda 10 referências) e uma construção pesada, feita fora do caminho de leitura. As chaves da trie são normalizadas (minúsculas, sem acento), e cada termo guarda a forma de exibição, como "café".
+
+Mecanismos de busca prontos seguem a mesma lógica: o completion suggester do Elasticsearch usa estruturas em memória otimizadas para velocidade, caras de construir, e aceita pesos e tolerância a erros de digitação.
+
+### Ranking com decaimento
+
+Contar todas as buscas da história favorece termos velhos. Com **decaimento exponencial**, cada busca perde metade do peso a cada período, por exemplo 7 dias: 1.000 buscas feitas há 14 dias valem 250 hoje, e 400 buscas de ontem valem ~360. Assim "fantasia de carnaval" sobe em fevereiro e desce sozinha em março.
+
+A construção de cada hora não reprocessa o histórico inteiro. Ela multiplica a pontuação anterior de cada termo pelo decaimento de uma hora (0,5^(1/168), cerca de 0,996) e soma as buscas da última hora.
+
+Para assuntos em alta, esperar a construção da próxima hora é tarde. Um fluxo paralelo conta as buscas dos últimos 15 minutos com um **Count-Min Sketch** (contador aproximado de memória fixa) e mantém ao lado um heap com os termos de maior contagem. Quando um desses termos passa muito do seu volume normal, ele entra na lista de alta. Na consulta, o serviço acrescenta ao top 10 da trie os termos em alta que começam com o prefixo digitado.
+
+### Replicar em vez de particionar
+
+Com ~5 GB, a trie cabe inteira em cada servidor. A escolha mais simples é **replicar tudo** e escalar a leitura somando réplicas atrás de um balanceador: qualquer servidor responde qualquer prefixo, e a queda de um não apaga letra nenhuma.
+
+Particionar só compensa quando a trie não cabe mais na memória. Nesse caso, dividir pela primeira letra gera partições muito desiguais, porque há muito mais termos começando com "c" ou "s" do que com "x". As fronteiras precisam vir da distribuição real dos prefixos, ou do hash de um prefixo de 2 ou 3 letras; os prefixos mais curtos que isso já saem da CDN.
+
+### O cliente faz metade do trabalho
+
+- **Espera entre teclas** (debounce): só pedir depois de uma pausa curta na digitação, de ~100 a 200 ms. Quem digita "camiseta" de uma vez gera 2 ou 3 pedidos, não 8.
+- **Cancelamento**: ao enviar um pedido novo, cancelar o anterior (no navegador, com `AbortController`) e descartar respostas de prefixos antigos.
+- **Cache local**: guardar as respostas por prefixo na sessão; apagar uma letra mostra a lista anterior sem rede.
+
+### Filtros e remoção rápida
+
+A lista de bloqueio é aplicada em dois pontos. Na construção, para que termos proibidos nem entrem na trie. Na consulta, como filtro final, para que uma remoção urgente (um termo ofensivo, uma ordem judicial) valha em minutos, sem esperar o próximo snapshot. Se o termo aparece em prefixos curtos, purgue esses prefixos da CDN em vez de esperar o TTL (tempo de vida do cache) vencer. Para a lista não ficar curta depois do filtro, guarde em cada nó alguns termos extras, como um top 15.
+
+<Tradeoffs
+  pros={[
+    'O top 10 pré-calculado em cada nó transforma a consulta numa descida de poucas letras, em microssegundos.',
+    'Separar construção de leitura deixa o trabalho pesado longe do caminho que precisa ser rápido.',
+    'Replicar a trie inteira em cada servidor simplifica a escala e tolera a perda de qualquer réplica.',
+  ]}
+  cons={[
+    'Guardar o top 10 em cada nó multiplica a memória da trie.',
+    'Termos novos esperam a próxima construção, a não ser pelo fluxo de alta, que é uma peça a mais.',
+    'O ranking por popularidade pode ser manipulado e exige filtros e contagem por usuário.',
+  ]}
+/>
+
+<Pitfall title="Ranking manipulado por robôs">
+Alguém dispara 100 mil buscas automáticas por um termo ofensivo ou pela marca de um concorrente, e o termo aparece no topo para todos. Conte usuários distintos por termo em vez de buscas: de forma exata na construção de cada hora e, no fluxo de alta, com um HyperLogLog (contador aproximado de itens distintos, de alguns KB) só para os termos candidatos. Ignore tráfego sem sessão válida e mantenha a lista de bloqueio aplicada também na consulta.
+</Pitfall>
+
+<Pitfall title="Respostas fora de ordem">
+O usuário digita "cam" e depois "cami". A resposta de "cami" chega primeiro, e a de "cam", mais lenta, chega depois e a substitui. Sem cancelar pedidos antigos e conferir o prefixo de cada resposta, a lista mostrada não corresponde ao que está escrito.
+</Pitfall>
+
+<Pitfall title="Partição pela primeira letra">
+Dividir a trie por letra inicial parece natural, mas o servidor de "c" ou "s" recebe dezenas de vezes mais tráfego que o de "x". Prefira replicar a trie inteira; se precisar particionar, defina as fronteiras pela distribuição real dos prefixos.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma trie com top-k por nó?', a: 'Uma árvore de prefixos em que cada nó já guarda os k termos mais populares que começam com aquele prefixo. A consulta só desce as letras e lê a lista pronta.' },
+    { q: 'Por que aplicar decaimento por tempo nas contagens?', a: 'Para que buscas recentes pesem mais que antigas. Sem decaimento, termos populares de anos atrás dominam as sugestões e assuntos sazonais nunca saem do topo.' },
+    { q: 'Replicar a trie inteira ou particionar por prefixo?', a: 'Replicar enquanto a trie couber na memória de um servidor: qualquer réplica responde qualquer prefixo e a escala é somar réplicas. Particionar só quando não couber, com fronteiras pela distribuição real dos prefixos.' },
+    { q: 'O que acontece se um termo ofensivo começa a aparecer nas sugestões?', a: 'Ele entra na lista de bloqueio, o filtro na consulta o remove em minutos e os prefixos curtos são purgados da CDN. A construção seguinte também o exclui da trie, e a contagem por usuários distintos dificulta repetir a manipulação.' },
+  ]}
+/>
+
+<Related slugs={['case-studies/web-crawler-search', 'data/probabilistic-structures', 'data/caching', 'architecture/cdn-edge']} />
+
+## Para aprofundar
+
+- Elastic, [*Search suggesters*](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/search-suggesters): o completion suggester, com pesos e consultas tolerantes a erro.
+- MDN, [*AbortController*](https://developer.mozilla.org/en-US/docs/Web/API/AbortController): cancelar pedidos em andamento no navegador.
