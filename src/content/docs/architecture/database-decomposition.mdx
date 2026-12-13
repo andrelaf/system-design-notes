@@ -1,0 +1,143 @@
+---
+title: Decompor o banco compartilhado
+description: Tirar dados de um banco compartilhado sem parar o sistema, com dono por tabela, cópia por CDC, troca de quem escreve e expandir e contrair.
+level: advanced
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Separar o código de um legado é a parte mais fácil; o difícil é o **banco compartilhado**, que dezenas de sistemas leem e gravam direto. A migração segura troca **uma coisa de cada vez**: define um **dono** para cada conjunto de dados, copia os dados para o banco novo com **CDC** enquanto o legado ainda escreve, e então **troca quem escreve**, com a cópia correndo no sentido contrário para quem ainda lê o banco antigo. Em todo o caminho existe **um só lugar que escreve** cada dado: gravar nos dois bancos pela aplicação (**dupla escrita**) é o erro clássico. Mudanças de esquema seguem o mesmo espírito, em três passos: **expandir, migrar e contrair**.
+</TLDR>
+
+## O problema
+
+O mainframe de apólices da seguradora guarda tudo num único banco. A tabela `TB_APOL` é lida por 40 sistemas: sinistros, cobrança, corretores, relatórios regulatórios e um data warehouse. Seis deles também gravam nela. O time de apólices está construindo um serviço novo de apólices, com banco próprio, e o serviço de sinistros, já reescrito, ainda faz `JOIN` direto com `TB_APOL`.
+
+Enquanto isso continuar, nada muda de verdade. O time de apólices não pode mudar o próprio modelo sem quebrar 40 sistemas, o legado não pode mexer numa coluna sem perguntar a todos, e uma consulta pesada de relatório deixa a emissão lenta. Migrar o código sem migrar os dados só criou mais um cliente do mesmo banco.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Etapas para tirar um conjunto de dados do banco compartilhado
+    accDescr: Elementos: Banco compartilhado, 1. Definir o dono e esconder o acesso, 2. Copiar por CDC, legado ainda escreve, 3. Trocar quem escreve, CDC no sentido inverso, 4. Desligar a cópia e a tabela antiga.
+    A[("Banco<br/>compartilhado")] --> B["1. Definir o dono<br/>e esconder o acesso"]
+    B --> C["2. Copiar por CDC<br/>legado ainda escreve"]
+    C --> D["3. Trocar quem escreve<br/>CDC no sentido inverso"]
+    D --> E["4. Desligar a cópia<br/>e a tabela antiga"]
+```
+
+As etapas 1 a 3 são reversíveis e cada uma vai para produção sozinha; a 4 é a única sem volta, por isso vem por último:
+
+1. **Definir o dono e esconder o acesso.** Liste quem lê e quem grava cada tabela; os logs de consulta do banco ajudam a achar os clientes esquecidos. Escolha o contexto dono de cada conjunto de dados (apólice é do contexto de apólices, não de sinistros). Os outros param de acessar a tabela direto. Quem grava passa a chamar a API do dono; quem só lê usa essa API ou, por um tempo, uma **view** (consulta salva que o banco expõe como se fosse tabela) que congela o formato que eles enxergam. A etapa 3 só começa quando nenhum outro sistema grava na tabela.
+2. **Copiar por CDC.** O banco novo do dono recebe cada mudança da tabela antiga por [CDC](../../data-advanced/cdc/) (captura de mudanças a partir do log do banco). O legado ainda é a **fonte da verdade**: o serviço novo de apólices lê do banco novo, mas toda escrita continua indo para o legado. Como a cópia tem alguns segundos de atraso, telas que gravam e releem na sequência devem ler do legado nessa fase.
+3. **Trocar quem escreve.** Quando a cópia está conferida, as escritas passam para o serviço novo de apólices, de preferência aos poucos, por linha de produto. A sincronização inverte o sentido: o banco novo alimenta a tabela antiga, para os sistemas que ainda não migraram. A volta atrás é inverter de novo.
+4. **Desligar.** Quando o último leitor da tabela antiga migra, a cópia reversa e a tabela saem.
+
+## Um único escritor
+
+O atalho tentador, na etapa 3, é fazer o serviço gravar nos dois bancos. Sem uma transação que cubra os dois, uma das gravações falha de vez em quando: o processo cai entre uma e outra, ou o segundo banco está fora. Os bancos divergem em silêncio, e ninguém sabe qual está certo. É o mesmo problema da dupla escrita entre banco e broker, descrito em [Saga e Outbox](../../distributed-patterns/saga/).
+
+A saída é ter sempre **um único escritor** por dado e deixar o outro lado **seguir** por um mecanismo confiável: CDC lendo o log do banco, ou uma tabela de outbox gravada na mesma transação. A cópia fica alguns segundos atrás e, depois de uma falha, retoma do ponto do log onde parou; o pipeline precisa de monitoração para isso não parar em silêncio.
+
+## Quem lê dados que não são seus
+
+Depois da separação, o `JOIN` de sinistros com apólices deixa de existir. Há três formas de substituí-lo:
+
+| Opção | Como funciona | Quando usar |
+|---|---|---|
+| **View no banco antigo** | O dono publica uma view estável; os leitores continuam no SQL | Só como passo de transição, porque mantém o acoplamento ao banco |
+| **API do dono** | O leitor chama o serviço de apólices quando precisa | Poucas leituras, dado que precisa estar sempre atual |
+| **Cópia local por eventos** | O leitor guarda só os campos que usa, atualizados por eventos do dono | Muitas leituras, consultas combinadas, tolerância a segundos de atraso |
+
+Sinistros escolheu a cópia local: guarda número, vigência e coberturas da apólice, que é tudo de que a regulação precisa, e ignora o resto.
+
+## Mudar o esquema sem parar
+
+A mesma ideia vale para mudar uma tabela que vários leitores usam. Danilo Sato, no bliki de Martin Fowler, chama de **parallel change** (mudança paralela): em vez de alterar a coluna de uma vez, a mudança passa por três fases. Exemplo: na tabela `apolice` do serviço novo, que herdou do legado o código numérico `cd_sit`, trocá-lo por um texto legível `situacao`.
+
+```sql
+-- 1. Expandir: o novo convive com o antigo
+ALTER TABLE apolice ADD COLUMN situacao VARCHAR(30);
+
+-- 2. Migrar: primeiro o código passa a gravar as duas colunas; depois, preencher o histórico
+UPDATE apolice SET situacao = CASE cd_sit
+    WHEN '01' THEN 'ativa'
+    WHEN '07' THEN 'cancelada_inadimplencia'
+    WHEN '09' THEN 'cancelada_pedido'
+    ELSE 'codigo_' || cd_sit
+END
+WHERE situacao IS NULL;
+-- Por fim, os leitores passam para a coluna nova, um a um
+
+-- 3. Contrair: quando ninguém mais lê cd_sit
+ALTER TABLE apolice DROP COLUMN cd_sit;
+```
+
+Entre a fase 1 e a 3, versões antigas e novas do código funcionam ao mesmo tempo, então cada deploy pode ser revertido. Escrever as duas colunas aqui não é a dupla escrita perigosa da seção anterior: as duas estão no mesmo banco e na mesma transação. Em tabelas grandes, o `UPDATE` da fase 2 roda em lotes, para não travar a tabela.
+
+## Conferir antes de virar
+
+A cópia por CDC pode perder eventos (log expirado antes de ser lido, carga inicial incompleta), aplicar fora de ordem ou traduzir errado. Antes de trocar quem escreve, compare os dois lados:
+
+- **Contagens e somas** por dia e por produto: quantas apólices, soma dos prêmios.
+- **Amostras** de registros comparados campo a campo, incluindo os casos estranhos do legado.
+- **Leituras em paralelo**: o serviço lê dos dois bancos, usa o antigo e registra divergências, como na [execução em paralelo](../legacy-migration/).
+
+A conferência continua depois da troca, agora no sentido inverso, até a tabela antiga ser desligada.
+
+<Pitfall title="Dupla escrita pela aplicação">
+O serviço grava a apólice no banco novo e no antigo, em sequência. Uma queda entre as duas gravações deixa os bancos diferentes, sem erro visível. Mantenha um único escritor e propague a mudança por CDC ou outbox.
+</Pitfall>
+
+<Pitfall title="O leitor esquecido">
+A tabela antiga é desligada e, no fim do mês, o relatório regulatório falha: ele lia direto do banco e não estava na lista. Antes de desligar, use os logs de consulta do banco para confirmar que ninguém mais lê, e revogue o acesso e espere um ciclo completo de fechamento (um mês, ou um trimestre se houver relatório trimestral) antes de apagar a tabela.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cada contexto passa a mudar o próprio modelo sem coordenar com dezenas de sistemas.',
+    'Cada etapa é pequena e reversível, e sempre há um único dono de cada dado.',
+    'Cargas pesadas, como relatórios, deixam de disputar o banco da operação.',
+  ]}
+  cons={[
+    'Consultas que eram um JOIN viram chamadas de API ou cópias com atraso.',
+    'A sincronização em dois sentidos é infraestrutura extra para operar e conferir.',
+    'Transações que cobriam várias tabelas viram fluxos com consistência eventual.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'O banco compartilhado impede que times mudem o próprio modelo.',
+    'Um serviço extraído do monolito ainda depende das tabelas do legado.',
+    'Cargas diferentes, como operação e relatório, disputam o mesmo banco.',
+  ]}
+  avoid={[
+    'Dados que mudam sempre juntos, numa mesma transação: talvez pertençam ao mesmo serviço.',
+    'Um sistema pequeno, com um único time, em que o banco compartilhado não atrapalha ninguém.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é expandir, migrar e contrair?', a: 'Uma forma de mudar um esquema sem parar: acrescentar o novo ao lado do antigo, mover dados e leitores para o novo e só então remover o antigo, com cada passo reversível.' },
+    { q: 'Por que copiar por CDC antes de trocar quem escreve?', a: 'Porque o banco novo fica pronto e conferido enquanto o legado continua sendo a fonte da verdade. A troca vira um passo pequeno e reversível, sem uma carga de dados no dia da virada.' },
+    { q: 'API do dono ou cópia local por eventos para ler dados de outro contexto?', a: 'API quando são poucas leituras e o dado precisa estar sempre atual. Cópia local quando são muitas leituras ou consultas combinadas e alguns segundos de atraso são aceitáveis.' },
+    { q: 'O que acontece se o serviço gravar a apólice no banco novo e no antigo, em sequência?', a: 'Uma falha entre as duas gravações deixa os bancos diferentes, sem erro visível. É preciso um único escritor, com a outra cópia atualizada por CDC ou outbox.' },
+  ]}
+/>
+
+<Related slugs={['architecture/legacy-migration', 'architecture/strangler-fig', 'data-advanced/cdc', 'distributed-patterns/saga']} />
+
+## Para aprofundar
+
+- Danilo Sato, [*ParallelChange*](https://martinfowler.com/bliki/ParallelChange.html) (2014): expandir, migrar e contrair.
+- Pramod Sadalage e Martin Fowler, [*Evolutionary Database Design*](https://martinfowler.com/articles/evodb.html): migrações de esquema pequenas e versionadas.
+- Chris Richardson, [*Database per service*](https://microservices.io/patterns/data/database-per-service.html): por que cada serviço deve ser dono dos próprios dados.
+- Debezium, [*Outbox Event Router*](https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html): outbox lido por CDC.

@@ -1,0 +1,144 @@
+---
+title: Splitting a shared database
+description: Moving data out of a shared database without stopping the system, with an owner per table, CDC copies, a writer switch and expand and contract.
+level: advanced
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Splitting a legacy system's code is the easier part; the hard part is the **shared database** that dozens of systems read and write directly. A safe migration changes **one thing at a time**: it gives each data set an **owner**, copies the data to the new database with **CDC** while the legacy system still writes, and then **switches the writer**, with the copy running in reverse for whoever still reads the old database. Throughout, each piece of data has **a single writer**: having the application write to both databases (**dual writes**) is the classic mistake. Schema changes follow the same spirit, in three steps: **expand, migrate and contract**.
+</TLDR>
+
+## The problem
+
+The insurer's policy mainframe keeps everything in a single database. The `TB_APOL` table is read by 40 systems: claims, billing, brokers, regulatory reports and a data warehouse. Six of them also write to it. The policy team is building a new policy service with its own database, and the claims service, already rewritten, still runs a direct `JOIN` against `TB_APOL`.
+
+As long as that continues, nothing really changes. The policy team cannot change its model without breaking 40 systems, the legacy system cannot touch a column without asking everyone, and a heavy report query slows down policy issuing. Migrating the code without migrating the data just added one more client to the same database.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Steps to move a data set out of the shared database
+    accDescr: Elements: Shared database, 1. Choose the owner and hide access, 2. Copy through CDC, legacy still writes, 3. Switch the writer, CDC in reverse, 4. Switch off the copy and the old table.
+    A[("Shared<br/>database")] --> B["1. Choose the owner<br/>and hide access"]
+    B --> C["2. Copy through CDC<br/>legacy still writes"]
+    C --> D["3. Switch the writer<br/>CDC in reverse"]
+    D --> E["4. Switch off the copy<br/>and the old table"]
+```
+
+Steps 1 to 3 are reversible and each reaches production on its own; step 4 is the only one-way door, which is why it comes last:
+
+1. **Choose the owner and hide access.** List who reads and who writes each table; the database's query logs help find forgotten clients. Pick the context that owns each data set (a policy belongs to the policy context, not to claims). The others stop reading and writing the table directly: writes go through the owner's API, and reads use that API or, for a while, a **view** (a saved query the database exposes as if it were a table) that freezes the shape they see. Step 3 only starts once no other system writes to the table.
+2. **Copy through CDC.** The owner's new database receives every change to the old table through [CDC](../../data-advanced/cdc/) (change data capture from the database log). The legacy system is still the **source of truth**: the new policy service reads from the new database, but every write still goes to the legacy one. Because the copy lags a few seconds, screens that write and immediately reread should read from the legacy database in this phase.
+3. **Switch the writer.** Once the copy has been checked, writes move to the new policy service, ideally gradually, by product line. The sync reverses direction: the new database feeds the old table, for the systems that have not migrated yet. Rolling back means reversing it again.
+4. **Switch off.** When the last reader of the old table migrates, the reverse copy and the table go away.
+
+## A single writer
+
+The tempting shortcut in step 3 is to have the service write to both databases. Without a transaction covering both, one of the writes fails now and then: the process crashes between them, or the second database is down. The databases drift apart silently, and nobody knows which one is right. It is the same dual-write problem between a database and a broker, described in [Saga and Outbox](../../distributed-patterns/saga/).
+
+The way out is to always have **a single writer** per piece of data and let the other side **follow** through a reliable mechanism: CDC reading the database log, or an outbox table written in the same transaction. The copy lags a few seconds behind and, after a failure, resumes from the log position where it stopped; the pipeline needs monitoring so it does not stall silently.
+
+## Reading data you do not own
+
+After the split, the `JOIN` between claims and policies no longer exists. There are three ways to replace it:
+
+| Option | How it works | When to use |
+|---|---|---|
+| **View in the old database** | The owner publishes a stable view; readers stay on SQL | Only as a transitional step, because it keeps the coupling to the database |
+| **Owner's API** | The reader calls the policy service when it needs to | Few reads, data that must always be current |
+| **Local copy through events** | The reader keeps only the fields it uses, updated by the owner's events | Many reads, combined queries, tolerance for a few seconds of lag |
+
+Claims chose the local copy: it keeps the policy number, coverage period and coverages, which is all claims adjustment needs, and ignores the rest.
+
+## Changing the schema without stopping
+
+The same idea applies to changing a table that several readers use. Danilo Sato, on Martin Fowler's bliki, calls it **parallel change**: instead of altering the column at once, the change goes through three phases. Example, in the new policy database, which kept the legacy code during the copy: replacing the numeric code `cd_sit` with a readable text column `status`.
+
+```sql
+-- 1. Expand: the new lives alongside the old
+ALTER TABLE policy ADD COLUMN status VARCHAR(30);
+
+-- 2. Migrate: first deploy code that writes both columns, then fill in the history
+
+UPDATE policy SET status = CASE cd_sit
+    WHEN '01' THEN 'active'
+    WHEN '07' THEN 'canceled_nonpayment'
+    WHEN '09' THEN 'canceled_by_request'
+    ELSE 'unknown_' || cd_sit
+END
+WHERE status IS NULL;
+-- Readers then move to the new column, one by one
+
+-- 3. Contract: once nobody reads cd_sit
+ALTER TABLE policy DROP COLUMN cd_sit;
+```
+
+Between phase 1 and phase 3, old and new versions of the code work at the same time, so each deploy can be rolled back. Writing both columns here is not the dangerous dual write from the previous section: both are in the same database and the same transaction. On large tables, the phase 2 `UPDATE` runs in batches, so it does not lock the table.
+
+## Checking before the switch
+
+The CDC copy can lose events (log expired before it was read, an incomplete initial load), apply them out of order or translate them wrongly. Before switching the writer, compare both sides:
+
+- **Counts and sums** per day and per product: how many policies, total premiums.
+- **Samples** of records compared field by field, including the legacy system's odd cases.
+- **Parallel reads**: the service reads from both databases, uses the old one and logs mismatches, as in a [parallel run](../legacy-migration/).
+
+Checking continues after the switch, now in the reverse direction, until the old table is switched off.
+
+<Pitfall title="Dual writes from the application">
+The service writes the policy to the new database and to the old one, in sequence. A crash between the two writes leaves the databases different, with no visible error. Keep a single writer and propagate the change through CDC or an outbox.
+</Pitfall>
+
+<Pitfall title="The forgotten reader">
+The old table is switched off and, at the end of the month, the regulatory report fails: it read straight from the database and was not on the list. Before switching off, use the database's query logs to confirm nobody reads it anymore, and revoke access, then wait a full closing cycle (a month, or a quarter if there is a quarterly report) before dropping the table.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Each context can change its own model without coordinating with dozens of systems.',
+    'Each step is small and reversible, and each piece of data always has a single owner.',
+    'Heavy workloads, such as reports, stop competing for the operational database.',
+  ]}
+  cons={[
+    'Queries that were a JOIN become API calls or copies with lag.',
+    'Two-way sync is extra infrastructure to run and check.',
+    'Transactions that spanned several tables become flows with eventual consistency.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'The shared database stops teams from changing their own model.',
+    'A service extracted from the monolith still depends on legacy tables.',
+    'Different workloads, such as operations and reporting, compete for the same database.',
+  ]}
+  avoid={[
+    'Data that always changes together, in one transaction: it may belong to the same service.',
+    'A small system with a single team, where the shared database gets in nobody\'s way.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is expand, migrate and contract?', a: 'A way to change a schema without stopping: add the new beside the old, move data and readers to the new, and only then remove the old, with each step reversible.' },
+    { q: 'Why copy through CDC before switching the writer?', a: 'Because the new database is ready and checked while the legacy one is still the source of truth. The switch becomes a small, reversible step, with no data load on cutover day.' },
+    { q: 'Owner\'s API or local copy through events to read another context\'s data?', a: 'API when reads are few and the data must always be current. Local copy when reads are many or queries combine data, and a few seconds of lag are acceptable.' },
+    { q: 'What happens if the service writes the policy to the new database and the old one, in sequence?', a: 'A failure between the two writes leaves the databases different, with no visible error. You need a single writer, with the other copy updated through CDC or an outbox.' },
+  ]}
+/>
+
+<Related slugs={['architecture/legacy-migration', 'architecture/strangler-fig', 'data-advanced/cdc', 'distributed-patterns/saga']} />
+
+## Further reading
+
+- Danilo Sato, [*ParallelChange*](https://martinfowler.com/bliki/ParallelChange.html) (2014): expand, migrate and contract.
+- Pramod Sadalage and Martin Fowler, [*Evolutionary Database Design*](https://martinfowler.com/articles/evodb.html): small, versioned schema migrations.
+- Chris Richardson, [*Database per service*](https://microservices.io/patterns/data/database-per-service.html): why each service should own its data.
+- Debezium, [*Outbox Event Router*](https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html): an outbox read through CDC.

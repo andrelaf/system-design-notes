@@ -1,0 +1,175 @@
+---
+title: Camada anticorrupção (ACL)
+description: Como funciona uma camada anticorrupção por dentro, com fachada, adaptador e tradutor, nas versões síncrona e por eventos, e quando ela é permanente ou temporária.
+level: intermediate
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quando um contexto precisa de um sistema cujo modelo é ruim, instável ou simplesmente diferente (um legado, um fornecedor, outro time), adotar esse modelo contamina o próprio domínio. A **camada anticorrupção** (ACL, de *anti-corruption layer*) é um isolamento do lado de quem consome, o **downstream**: ela oferece a funcionalidade do outro sistema **nos termos do seu modelo** e conversa com ele pela interface que já existe, sem exigir mudanças lá. Por dentro, ela costuma ter três peças: uma **fachada** que simplifica a interface do outro sistema, um **adaptador** que implementa a sua porta usando essa fachada, e um **tradutor** que converte conceitos entre os dois modelos. A ACL é **permanente** com fornecedores externos e **temporária** numa migração, quando some junto com o legado.
+</TLDR>
+
+## O problema
+
+Antes de aprovar um sinistro, os reguladores da seguradora consultam um bureau externo de fraude. A resposta do bureau tem um `score_risco` de 0 a 1.000, uma lista de `flags` com códigos como `DOC_DIVERGENTE` e um `status` que pode ser `OK` ou `INCONCLUSIVO`. A primeira integração passou esses campos direto para o agregado `Sinistro`: a regra de aprovação comparava `score_risco >= 800`, e telas mostravam os códigos crus.
+
+Quando o bureau lançou a versão 3 da API, com o score de 0 a 100 e flags renomeadas, a mudança atravessou a regra de aprovação, três telas e um relatório. O modelo do fornecedor tinha virado parte do domínio núcleo (a parte do negócio que diferencia a seguradora), justo a parte que a seguradora mais queria proteger.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Sinistros chama o bureau pela camada anticorrupção, com adaptador, tradutor e fachada
+    accDescr: Elementos: Contexto Sinistros, Regra de aprovação, Porta IAnaliseDeFraude, Camada anticorrupção, Adaptador, Tradutor, Fachada do bureau, implementada por, score_risco, flags, Bureau de fraude.
+    subgraph SI["Contexto Sinistros"]
+        UC["Regra de aprovação"] --> PT["Porta IAnaliseDeFraude"]
+        subgraph ACL["Camada anticorrupção"]
+            AD["Adaptador"] --> TR["Tradutor"]
+            AD --> FA["Fachada do bureau"]
+        end
+        PT -. "implementada por" .-> AD
+    end
+    FA -->|"score_risco, flags"| BU(["Bureau de fraude"])
+```
+
+A regra de aprovação só conhece a **porta** `IAnaliseDeFraude`, uma interface definida pelo próprio contexto que esconde quem a implementa (ver [Clean Architecture](../../app-architecture/clean-architecture/)). Ela fala a linguagem de Sinistros: um `ParecerDeFraude` com um nível de risco e motivos legíveis.
+
+Os nomes das três peças seguem Eric Evans:
+
+- **Adaptador**: implementa a porta. Recebe o pedido nos termos de Sinistros, usa a fachada e o tradutor, e devolve a resposta nos mesmos termos.
+- **Fachada**: simplifica o bureau, mas ainda fala o modelo dele: uma chamada só, com a rota, o formato e os erros de transporte do bureau, no lugar das várias operações que a API oferece. Não confunda com a fachada de roteamento do [Strangler Fig](../../architecture/strangler-fig/): esta vive dentro do seu serviço.
+- **Tradutor**: converte a resposta do bureau em conceitos do domínio.
+
+Na definição de Evans, a ACL é criada pelo **cliente downstream**, conversa com o outro sistema pela interface que ele já tem, com pouca ou nenhuma mudança do lado dele, e traduz entre os dois modelos em um ou nos dois sentidos.
+
+## Em código
+
+```csharp
+// Núcleo de Sinistros: a porta fala a linguagem do contexto
+public enum NivelDeRisco { Baixo, Medio, Alto, Indeterminado }
+public sealed record ParecerDeFraude(NivelDeRisco Nivel, IReadOnlyList<string> Motivos);
+
+public interface IAnaliseDeFraude
+{
+    Task<ParecerDeFraude> Avaliar(DadosParaAnalise dados, CancellationToken ct);
+}
+
+// ACL: o formato do bureau só existe aqui dentro
+internal sealed record BureauRequest(string cpf, string placa, string dt_evento);
+internal sealed record BureauResponse(int score_risco, string[] flags, string status);
+
+public sealed class AnaliseDeFraudeViaBureau(HttpClient http) : IAnaliseDeFraude   // adaptador
+{
+    public async Task<ParecerDeFraude> Avaliar(DadosParaAnalise dados, CancellationToken ct)
+    {
+        // Fachada: rota, formato e erros do bureau (num projeto real, uma classe própria)
+        var pedido = new BureauRequest(dados.Cpf, dados.Placa, dados.DataDoAcidente.ToString("yyyyMMdd"));
+        using var resposta = await http.PostAsJsonAsync("v2/score", pedido, ct);
+        resposta.EnsureSuccessStatusCode();
+        var dto = await resposta.Content.ReadFromJsonAsync<BureauResponse>(ct)
+                  ?? throw new InvalidDataException("Resposta vazia do bureau");
+        return TradutorDoBureau.Traduzir(dto);
+    }
+}
+
+internal static class TradutorDoBureau
+{
+    // Tradutor: as regras de tradução ficam num lugar só, testadas
+    public static ParecerDeFraude Traduzir(BureauResponse r)
+    {
+        var nivel = r.status == "INCONCLUSIVO"
+            ? NivelDeRisco.Indeterminado                 // o bureau não decidiu; o núcleo escolhe o que fazer
+            : r.score_risco switch { >= 800 => NivelDeRisco.Alto, >= 500 => NivelDeRisco.Medio, _ => NivelDeRisco.Baixo };
+        var motivos = r.flags.Select(f => f switch
+        {
+            "DOC_DIVERGENTE" => "Documento diverge do cadastro",
+            "SIN_RECENTE" => "Outro sinistro nos últimos 90 dias",
+            _ => $"Indício não mapeado do bureau: {f}",
+        }).ToList();
+        return new(nivel, motivos);
+    }
+}
+```
+
+Para o exemplo ficar curto, a fachada está dentro do método do adaptador; num projeto real, ela é uma classe própria (`ClienteDoBureau`), e o adaptador só liga a fachada ao tradutor. Os tipos do bureau são `internal`: nenhum código fora da ACL consegue usá-los. Quando a versão 3 chegar, mudam a fachada e o tradutor, e a regra de aprovação continua igual. O tradutor é uma função pura e ganha testes com respostas reais do bureau, inclusive as estranhas, como flags desconhecidas.
+
+## Por eventos
+
+A ACL também traduz mensagens. O sistema legado de apólices da seguradora não publica eventos; o time usa [CDC](../../data-advanced/cdc/) (captura de mudanças do banco) para ler as alterações na tabela de apólices `TB_APOL`, cujas colunas seguem os nomes curtos do mainframe: `CD_SIT` é o código de situação, `DT_FIM_VIG` a data de fim da vigência. Publicar essas linhas cruas faria todo consumidor aprender que `CD_SIT = 07` significa "cancelada por falta de pagamento". Em vez disso, um consumidor dentro da ACL lê as mudanças, traduz e publica eventos de domínio:
+
+| Linha do legado | Evento publicado |
+|---|---|
+| `CD_SIT` de `01` para `07` | `ApoliceCancelada { motivo: Inadimplencia }` |
+| `CD_SIT` de `01` para `09` | `ApoliceCancelada { motivo: PedidoDoSegurado }` |
+| `DT_FIM_VIG` adiada | `VigenciaProrrogada { novoFim }` |
+| Qualquer mudança em `NR_CTRL_INT` | Nada: é campo de controle interno do legado |
+
+Os consumidores só veem o vocabulário novo. A última linha mostra outra função da ACL: filtrar o que não interessa ao modelo.
+
+## Onde ela mora
+
+| Opção | Quando usar | Custo |
+|---|---|---|
+| **Módulo dentro do serviço** | Um único consumidor do sistema externo | Baixo: só código no próprio serviço |
+| **Serviço próprio** | Vários contextos consomem o mesmo legado e precisam da mesma tradução | Mais um serviço para operar, escalar e monitorar; mais latência |
+| **Consumidor de eventos** | O outro sistema muda dados que interessam a vários contextos | Consistência eventual e um pipeline de eventos para manter |
+
+Se vários contextos traduzem o mesmo legado do mesmo jeito, a tradução tende a ir para um serviço compartilhado. Se o outro sistema é da própria empresa e muitos consumidores dependem dele, vale o caminho contrário: ele mesmo publicar uma linguagem pública e estável (um **Open Host Service** com **Published Language**, ver [DDD estratégico](../strategic-ddd/)), e cada consumidor precisa de pouca tradução.
+
+## Permanente ou temporária
+
+Com um fornecedor externo, a ACL dura enquanto durar o contrato: o modelo de lá nunca vai ser o seu. Numa migração com [Strangler Fig](../../architecture/strangler-fig/), ela é **arquitetura de transição**: existe para o sistema novo conviver com o legado e deve sumir quando a última funcionalidade migrar. Escreva isso no ADR (registro de decisão de arquitetura) da migração, para que ninguém construa regras novas em cima dela.
+
+<Pitfall title="ACL com regra de negócio">
+Uma ACL que decide se o sinistro é aprovado, e não só traduz o parecer, vira um segundo domínio escondido na integração. A regra fica difícil de achar e some junto quando a ACL for removida. A camada traduz, filtra e adapta; decisões de negócio ficam no núcleo.
+</Pitfall>
+
+<Pitfall title="ACL que vaza">
+Se a porta devolve o DTO do bureau (o objeto que só carrega os campos da resposta), ou um enum com os códigos do legado, a ACL existe só no nome: o modelo de fora já atravessou. Verifique que nenhum tipo do outro sistema aparece fora da camada, deixando-os `internal` ou num projeto que o núcleo não referencia.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'O domínio núcleo não muda quando o fornecedor ou o legado mudam.',
+    'As regras de tradução ficam num lugar só, testadas com respostas reais.',
+    'Permite integrar com sistemas que não podem ou não vão mudar.',
+  ]}
+  cons={[
+    'Mais código de mapeamento, que precisa acompanhar cada versão do outro lado.',
+    'Como serviço próprio, acrescenta latência, um ponto de falha e custo de operação.',
+    'Quando o outro lado muda dados, a cópia traduzida fica atrás e pode discordar dele por alguns instantes.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Integrar com legado ou fornecedor cujo modelo é ruim ou instável, sobretudo a partir de um domínio núcleo.',
+    'Migrações incrementais, para o sistema novo conviver com o antigo.',
+    'Quando dois contextos usam a mesma palavra com significados diferentes.',
+  ]}
+  avoid={[
+    'Quando o modelo do outro lado é bom e estável: adotar como está (conformista) sai mais barato.',
+    'Integrações genéricas e passageiras, em que traduzir custa mais que o risco de contaminação.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma camada anticorrupção?', a: 'Um isolamento do lado de quem consome, que oferece a funcionalidade de outro sistema nos termos do próprio modelo e traduz entre os dois, sem exigir mudanças no outro sistema.' },
+    { q: 'Por que os tipos do fornecedor devem ser internos à ACL?', a: 'Porque é isso que impede o modelo de fora de atravessar: se outro código consegue usar o DTO do fornecedor, uma mudança na API dele volta a atingir o domínio.' },
+    { q: 'ACL ou conformista ao integrar com outro sistema?', a: 'Conformista quando o modelo de lá é bom e estável, e traduzir não compensa. ACL quando ele é ruim, instável ou diferente, sobretudo se contaminaria um domínio núcleo.' },
+    { q: 'O que acontece com a ACL quando a migração do legado termina?', a: 'Ela deve ser removida junto com o legado, porque era arquitetura de transição. Se regras de negócio foram parar nela, a remoção vira um projeto à parte.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'architecture/strangler-fig', 'architecture/legacy-migration', 'integration/transformation']} />
+
+## Para aprofundar
+
+- Eric Evans, [*Domain-Driven Design Reference*](https://www.domainlanguage.com/ddd/reference/) (2015): definições de camada anticorrupção, conformista e open host service.
+- Microsoft, [*Anti-corruption Layer pattern*](https://learn.microsoft.com/en-us/azure/architecture/patterns/anti-corruption-layer): considerações de latência, escala e consistência.

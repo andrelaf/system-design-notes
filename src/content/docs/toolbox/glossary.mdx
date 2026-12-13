@@ -208,5 +208,8 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Regra de dependência', def: 'Restrição da clean architecture: o código-fonte só aponta para dentro, e o domínio não conhece banco, framework nem UI.', see: 'app-architecture/clean-architecture' },
     { term: 'Vertical slice', def: 'Organização do código por funcionalidade, com tudo que um pedido precisa numa fatia, do endpoint ao acesso a dados.', see: 'app-architecture/vertical-slice' },
     { term: 'Checkpoint (lote)', def: 'Registro de até onde um step de lote chegou, gravado no mesmo commit de cada bloco, para retomar de onde parou.', see: 'app-architecture/batch-processing' },
+    { term: 'Camada anticorrupção (ACL)', def: 'Camada do lado de quem consome que traduz o modelo de outro sistema para o seu, sem exigir mudanças nele.', see: 'domains-teams/anti-corruption-layer' },
+    { term: 'Execução em paralelo', def: 'Rodar a implementação nova ao lado da antiga, usando o resultado da antiga e registrando as divergências.', see: 'architecture/legacy-migration' },
+    { term: 'Expandir e contrair', def: 'Mudar um esquema em três passos reversíveis: acrescentar o novo, migrar dados e leitores, remover o antigo.', see: 'architecture/database-decomposition' },
   ]}
 />

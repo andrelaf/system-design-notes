@@ -1,0 +1,175 @@
+---
+title: Anti-corruption layer (ACL)
+description: How an anti-corruption layer works inside, with a facade, an adapter and a translator, in synchronous and event-driven forms, and when it is permanent or temporary.
+level: intermediate
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+When a context needs a system whose model is poor, unstable or simply different (a legacy system, a vendor, another team), adopting that model pollutes your own domain. The **anti-corruption layer** (ACL) is an isolating layer on the consuming side, the **downstream**: it offers the other system's functionality **in terms of your model** and talks to it through the interface it already has, without asking it to change. Inside, it usually has three parts: a **facade** that simplifies the other system's interface, an **adapter** that implements your port using that facade, and a **translator** that converts concepts between the two models. The ACL is **permanent** with external vendors and **temporary** in a migration, where it goes away with the legacy.
+</TLDR>
+
+## The problem
+
+Before approving a claim, the insurer's adjusters check it with an external fraud bureau. The bureau is a Brazilian vendor, so its fields are in Portuguese: the response has a `score_risco` (risk score) from 0 to 1,000, a list of `flags` with codes such as `DOC_DIVERGENTE` (document mismatch), and a `status` that is either `OK` or `INCONCLUSIVO` (inconclusive). The first integration passed those fields straight into the `Claim` aggregate: the approval rule compared `score_risco >= 800`, and screens showed the raw codes.
+
+When the bureau released version 3 of its API, with the score from 0 to 100 and renamed flags, the change ran through the approval rule, three screens and a report. The vendor's model had become part of the core domain (the part of the business that sets the insurer apart), exactly the part the insurer most wanted to protect.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Claims calls the bureau through the anti-corruption layer, with an adapter, a translator and a facade
+    accDescr: Elements: Claims context, Approval rule, IFraudCheck port, Anti-corruption layer, Adapter, Translator, Bureau facade, implemented by, score_risco, flags, Fraud bureau.
+    subgraph SI["Claims context"]
+        UC["Approval rule"] --> PT["IFraudCheck port"]
+        subgraph ACL["Anti-corruption layer"]
+            AD["Adapter"] --> TR["Translator"]
+            AD --> FA["Bureau facade"]
+        end
+        PT -. "implemented by" .-> AD
+    end
+    FA -->|"score_risco, flags"| BU(["Fraud bureau"])
+```
+
+The approval rule only knows the `IFraudCheck` **port**, an interface defined by the context itself that hides who implements it (see [Clean Architecture](../../app-architecture/clean-architecture/)). It speaks the Claims language: a `FraudOpinion` with a risk level and readable reasons.
+
+The names of the three parts follow Eric Evans:
+
+- **Adapter**: implements the port. It takes the request in Claims terms, uses the facade and the translator, and returns the answer in the same terms.
+- **Facade**: simplifies the bureau, but still speaks its model: one call, with the bureau's route, format and transport errors, instead of the many operations its API offers. Do not confuse it with the routing facade of a [Strangler Fig](../../architecture/strangler-fig/): this one lives inside your service.
+- **Translator**: turns the bureau's response into domain concepts.
+
+Evans's definition also stresses who builds it: the **downstream** client, not the system being integrated. The translation can run in one direction or both.
+
+## In code
+
+```csharp
+// Claims core: the port speaks the context's language
+public enum RiskLevel { Low, Medium, High, Undetermined }
+public sealed record FraudOpinion(RiskLevel Level, IReadOnlyList<string> Reasons);
+
+public interface IFraudCheck
+{
+    Task<FraudOpinion> Assess(AssessmentData data, CancellationToken ct);
+}
+
+// ACL: the bureau's format only exists in here
+internal sealed record BureauRequest(string cpf, string placa, string dt_evento);
+internal sealed record BureauResponse(int score_risco, string[] flags, string status);
+
+public sealed class BureauFraudCheck(HttpClient http) : IFraudCheck   // adapter
+{
+    public async Task<FraudOpinion> Assess(AssessmentData data, CancellationToken ct)
+    {
+        // Facade: the bureau's route, format and errors (its own class in a real project)
+        var request = new BureauRequest(data.TaxId, data.Plate, data.AccidentDate.ToString("yyyyMMdd"));
+        using var response = await http.PostAsJsonAsync("v2/score", request, ct);
+        response.EnsureSuccessStatusCode();
+        var dto = await response.Content.ReadFromJsonAsync<BureauResponse>(ct)
+                  ?? throw new InvalidDataException("Empty response from the bureau");
+        return BureauTranslator.Translate(dto);
+    }
+}
+
+internal static class BureauTranslator
+{
+    // Translator: the translation rules live in one place, under test
+    public static FraudOpinion Translate(BureauResponse r)
+    {
+        var level = r.status == "INCONCLUSIVO"
+            ? RiskLevel.Undetermined                     // the bureau did not decide; the core chooses what to do
+            : r.score_risco switch { >= 800 => RiskLevel.High, >= 500 => RiskLevel.Medium, _ => RiskLevel.Low };
+        var reasons = r.flags.Select(f => f switch
+        {
+            "DOC_DIVERGENTE" => "Document does not match the records",
+            "SIN_RECENTE" => "Another claim in the last 90 days",
+            _ => $"Unmapped bureau signal: {f}",
+        }).ToList();
+        return new(level, reasons);
+    }
+}
+```
+
+To keep the example short, the facade lives inside the adapter's method; in a real project it is its own class (`BureauClient`), and the adapter only wires the facade to the translator. The bureau's types are `internal`: no code outside the ACL can use them. When version 3 arrives, the facade and translator change, and the approval rule stays the same. The translator is a pure function and gets tests with real bureau responses, including odd ones such as unknown flags.
+
+## With events
+
+The ACL also translates messages. The insurer's legacy policy system does not publish events; the team uses [CDC](../../data-advanced/cdc/) (change data capture from the database) to read changes to the `TB_APOL` table (policies), whose columns follow the mainframe's terse naming: `CD_SIT` is the status code, `DT_FIM_VIG` the coverage end date. Publishing those raw rows would make every consumer learn that `CD_SIT = 07` means "canceled for non-payment". Instead, a consumer inside the ACL reads the changes, translates them and publishes domain events:
+
+| Legacy row | Published event |
+|---|---|
+| `CD_SIT` from `01` to `07` | `PolicyCanceled { reason: NonPayment }` |
+| `CD_SIT` from `01` to `09` | `PolicyCanceled { reason: PolicyholderRequest }` |
+| `DT_FIM_VIG` moved later | `CoverageExtended { newEnd }` |
+| Any change to `NR_CTRL_INT` | Nothing: it is an internal legacy control field |
+
+Consumers only see the new vocabulary. The last row shows another job of the ACL: filtering out what does not matter to the model.
+
+## Where it lives
+
+| Option | When to use | Cost |
+|---|---|---|
+| **Module inside the service** | A single consumer of the external system | Low: just code inside the service |
+| **Its own service** | Several contexts consume the same legacy system and need the same translation | One more service to run, scale and monitor; more latency |
+| **Event consumer** | The other system changes data that several contexts care about | Eventual consistency and an event pipeline to maintain |
+
+If several contexts translate the same legacy system the same way, the translation tends to move to a shared service. If the other system belongs to your own company and many consumers depend on it, the opposite path pays off: it publishes a stable public language itself (an **Open Host Service** with a **Published Language**, see [strategic DDD](../strategic-ddd/)), and each consumer needs little translation.
+
+## Permanent or temporary
+
+With an external vendor, the ACL lasts as long as the contract: their model will never be yours. In a [Strangler Fig](../../architecture/strangler-fig/) migration, it is **transitional architecture**: it exists so the new system can live alongside the legacy one, and it should disappear when the last feature moves. Write that down in the migration's ADR (architecture decision record), so nobody builds new rules on top of it.
+
+<Pitfall title="ACL with business rules">
+An ACL that decides whether the claim is approved, instead of just translating the opinion, becomes a second domain hidden in the integration. The rule is hard to find and disappears when the ACL is removed. The layer translates, filters and adapts; business decisions stay in the core.
+</Pitfall>
+
+<Pitfall title="Leaky ACL">
+If the port returns the bureau's DTO (the object that only carries the response fields), or an enum with the legacy codes, the ACL exists in name only: the outside model has already crossed over. Check that no type from the other system appears outside the layer, by making them `internal` or keeping them in a project the core does not reference.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'The core domain does not change when the vendor or the legacy system changes.',
+    'Translation rules live in one place, tested against real responses.',
+    'It allows integrating with systems that cannot or will not change.',
+  ]}
+  cons={[
+    'More mapping code, which has to keep up with each version on the other side.',
+    'As its own service, it adds latency, a point of failure and operating cost.',
+    'When the other side changes data, the translated copy lags behind and can briefly disagree with it.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Integrating with a legacy system or vendor whose model is poor or unstable, especially from a core domain.',
+    'Incremental migrations, so the new system can live alongside the old one.',
+    'When two contexts use the same word with different meanings.',
+  ]}
+  avoid={[
+    'When the other model is good and stable: adopting it as is (conformist) is cheaper.',
+    'Generic, short-lived integrations, where translating costs more than the risk of pollution.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is an anti-corruption layer?', a: 'An isolating layer on the consuming side that offers another system\'s functionality in terms of your own model and translates between the two, without asking the other system to change.' },
+    { q: 'Why should the vendor\'s types be internal to the ACL?', a: 'Because that is what stops the outside model from crossing over: if other code can use the vendor\'s DTO, a change to its API hits the domain again.' },
+    { q: 'ACL or conformist when integrating with another system?', a: 'Conformist when the other model is good and stable, and translating does not pay off. ACL when it is poor, unstable or different, especially if it would pollute a core domain.' },
+    { q: 'What happens to the ACL when the legacy migration ends?', a: 'It should be removed along with the legacy system, because it was transitional architecture. If business rules ended up in it, removing it becomes a project of its own.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'architecture/strangler-fig', 'architecture/legacy-migration', 'integration/transformation']} />
+
+## Further reading
+
+- Eric Evans, [*Domain-Driven Design Reference*](https://www.domainlanguage.com/ddd/reference/) (2015): definitions of anti-corruption layer, conformist and open host service.
+- Microsoft, [*Anti-corruption Layer pattern*](https://learn.microsoft.com/en-us/azure/architecture/patterns/anti-corruption-layer): latency, scaling and consistency considerations.

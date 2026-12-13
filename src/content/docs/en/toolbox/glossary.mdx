@@ -208,5 +208,8 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Dependency rule', def: 'The clean architecture constraint: source code only points inward, and the domain knows nothing about database, framework or UI.', see: 'app-architecture/clean-architecture' },
     { term: 'Vertical slice', def: 'Organizing code by feature, with everything one request needs in a slice, from the endpoint to data access.', see: 'app-architecture/vertical-slice' },
     { term: 'Checkpoint (batch)', def: 'A record of how far a batch step got, written in the same commit as each chunk, so it can resume where it stopped.', see: 'app-architecture/batch-processing' },
+    { term: 'Anti-corruption layer (ACL)', def: 'A layer on the consuming side that translates another system\'s model into yours, without asking it to change.', see: 'domains-teams/anti-corruption-layer' },
+    { term: 'Parallel run', def: 'Running the new implementation beside the old one, using the old result and logging mismatches.', see: 'architecture/legacy-migration' },
+    { term: 'Expand and contract', def: 'Changing a schema in three reversible steps: add the new, migrate data and readers, remove the old.', see: 'architecture/database-decomposition' },
   ]}
 />

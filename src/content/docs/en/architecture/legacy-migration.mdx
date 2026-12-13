@@ -1,0 +1,181 @@
+---
+title: Legacy migration patterns
+description: Beyond the Strangler Fig, how to intercept events, swap implementations behind an abstraction, compare new and old in production, and switch the legacy off.
+level: advanced
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The [Strangler Fig](../strangler-fig/) says **what** to do: replace the legacy system gradually. These patterns say **how** to take each step safely. **Intercepting** traffic or events creates the point where the new system comes in. **Branch by abstraction** swaps one implementation for another behind an interface, with the system working throughout. A **parallel run** executes the new system beside the old one on real data and compares the results before the switch. **Canary** releases move traffic over gradually, and **diverting the flow** keeps new activities from ever entering the legacy system. Everything that exists only for coexistence (facades, ACLs, data syncs) is **transitional architecture**: it has a cost, it is planned to go away, and it needs a date for that.
+</TLDR>
+
+## The problem
+
+The insurer's policy system has run on a mainframe for 15 years. It issues policies, calculates deductibles, generates installments and serves 40 other systems. The first modernization attempt was a full rewrite: two years later, the new system still lacked parity, the legacy system had received 300 changes the new one had to copy, and the project was canceled.
+
+The second attempt started with the deductible calculation, which changes often and holds back the product team. The challenge stopped being "rewrite everything" and became: how do you replace one piece of a system in production without stopping the insurer and without getting anyone's deductible wrong?
+
+## The four activities
+
+Ian Cartwright, Rob Horn and James Lewis organize legacy displacement into four activities, which happen together rather than in sequence:
+
+- **Understand the outcomes**: what the business gains from the migration (launching products in weeks, cutting mainframe costs). Without this, the migration becomes an end in itself.
+- **Break the problem down**: into business capabilities, product lines or value streams (the sequence of steps that delivers something to the customer, such as issuing a policy), so each part can be delivered on its own.
+- **Deliver the parts**: with the patterns in this note, each part reaches production and starts adding value.
+- **Change the organization**: teams, budget and governance that let this continue, instead of a project with an end date.
+
+## The patterns
+
+| Pattern | What it does | At the insurer |
+|---|---|---|
+| **Intercepting at the entry** | A facade in front of the legacy decides, call by call, who serves it | The gateway sends `/deductibles` to the new service |
+| **Event interception** | Captures state changes (messages, or CDC: reading changes from the database log) and forwards some of them to the new system | Changes to the policy table become events for the new service |
+| **Branch by abstraction** | Swaps the implementation behind an interface, in the code, without a long-lived Git branch | `IDeductibleCalculation` with the legacy and new versions |
+| **Parallel run** | Runs the new one alongside the old, uses the old result and compares | Both calculations run on every issued policy for a month |
+| **Dark launch** | Calls the new one without using its result, to measure performance and errors | The new service gets a copy of the traffic, with no effect |
+| **Canary** | Sends a growing share of traffic to the new one | 1%, 10%, 50% of car policies |
+| **Legacy mimic** | The new system talks to the legacy one the way it expects, and the legacy does not notice | The new service writes the deductible in the mainframe's format |
+| **Divert the flow** | Moves organization-wide activities off the legacy system first, so new work never lands there | The new broker channel is born outside the mainframe |
+
+For the deductible calculation, the insurer combined three of them (branch by abstraction, parallel run and canary) and then removed the legacy calculation.
+
+## Branch by abstraction
+
+Martin Fowler describes the technique in steps that keep the system compiling and working at all times:
+
+1. **Create an abstraction** that captures how one part of the code uses the current implementation.
+2. **Change that code** to call only through the abstraction. Repeat until all the code goes through it, writing tests along the way.
+3. **Build the new implementation** behind the same abstraction.
+4. **Switch over**, ideally with a feature flag, which lets you turn on the new one in one environment or for some cases.
+5. **Remove the old implementation** and, if it is no longer useful, the abstraction itself.
+
+Unlike a long-lived Git branch, the new code goes to the main branch from day one, switched off. There is no giant merge at the end.
+
+At the insurer, policy issuing already called the mainframe through a .NET service. The legacy implementation of `IDeductibleCalculation` is a thin client for that mainframe transaction; the new one is native code.
+
+## Parallel run
+
+```mermaid
+sequenceDiagram
+    accTitle: Parallel run: the comparer returns the legacy result and logs the mismatch
+    accDescr: Participants: Policy issuing, Comparer, Legacy calculation, New calculation. Steps: Policy issuing → Comparer: calculate deductible, Comparer → Legacy calculation: calculate, Legacy calculation → Comparer: $100.03, Comparer → New calculation: calculate, New calculation → Comparer: $100.02, mismatch: log and continue, Comparer → Policy issuing: $100.03 (the legacy one).
+    participant E as Policy issuing
+    participant P as Comparer
+    participant L as Legacy calculation
+    participant N as New calculation
+    E->>P: calculate deductible
+    P->>L: calculate
+    L-->>P: $100.03
+    P->>N: calculate
+    N-->>P: $100.02
+    Note over P: mismatch: log and continue
+    P-->>E: $100.03 (the legacy one)
+```
+
+The comparer implements the same abstraction. The legacy is the **control**: its result is the one that counts. The new one is the **candidate**: it runs, gets compared, and any mismatch or exception becomes a log entry, never an error for the user.
+
+```csharp
+public sealed class ParallelDeductible(
+    IDeductibleCalculation legacy, IDeductibleCalculation candidate, ILogger<ParallelDeductible> log) : IDeductibleCalculation
+{
+    public decimal Calculate(Policy policy, decimal damageAmount)
+    {
+        var control = legacy.Calculate(policy, damageAmount);       // the result that counts
+        try
+        {
+            var result = candidate.Calculate(policy, damageAmount); // only for comparison
+            if (result != control)
+                log.LogWarning("Deductible mismatch on policy {Policy}: legacy {L}, new {N}",
+                    policy.Number, control, result);
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "New calculation failed on policy {Policy}", policy.Number);
+        }
+        return control;
+    }
+}
+```
+
+At the insurer, the comparison found in two days what the tests had missed: the legacy system, in COBOL with `ROUNDED`, rounds a half cent up (100.025 becomes 100.03), while the new one used `Math.Round`, which by default rounds to the nearest even cent (100.02), known as banker's rounding. GitHub's Scientist library (in Ruby, with ports to .NET and other languages) generalizes the idea with custom comparison, sampling and metrics publishing, and warns that it is only safe for methods that **do not change data**. There are two reasons: the candidate may not run on every call, and running an operation that writes or sends something twice duplicates the effect.
+
+The candidate also runs on the request path: give it a short timeout, or run it asynchronously, or a slow new version slows down issuing.
+
+## Transitional architecture
+
+Facades, [ACLs](../../domains-teams/anti-corruption-layer/), data syncs and comparers exist only for coexistence. They cost money to build and run, and the argument for paying is that risk drops and value arrives sooner. The care needed is to treat them as temporary: each transitional piece has an owner and a removal date, and removal is part of the plan as much as building is. The hardest part is almost always the data, covered in [splitting a shared database](../database-decomposition/).
+
+## Worked problems
+
+**1. A parallel run that bills twice.** The team wants to use a parallel run to migrate installment generation, which writes to the database and registers payment slips with the bank. What goes wrong?
+
+<details>
+<summary>Worked answer</summary>
+
+Both sides would write installments and send slips: the policyholder would get billed twice. For operations with effects, the candidate has to run in a no-effect mode: calculate the installments, without writing or sending, and compare what would be written. Another option is a dark launch against a fake destination. Only after weeks with no mismatches do writes move to the new system, with a canary.
+
+</details>
+
+**2. Full parity.** The steering committee demands that the new policy system match all 1,200 mainframe features before any switch. What is the risk?
+
+<details>
+<summary>Worked answer</summary>
+
+It is the full rewrite under another name: nothing reaches production until the end, and the legacy system keeps changing. Many features are not even used; the first step is to measure actual use and decide what migrates, what is retired and what changes. Migrating by capability or product line (car first, then home) delivers value at every stage.
+
+</details>
+
+<Pitfall title="Parallel run with side effects">
+Comparing implementations that write data, send messages or charge customers duplicates every effect. Run the candidate only on read paths, or in a simulation mode that calculates without writing, and compare what would have been done.
+</Pitfall>
+
+<Pitfall title="Transition with no end date">
+Facades, comparers and syncs with no owner or removal date stay forever, and the team ends up running two systems plus the pieces in between. Record each transitional piece in an ADR (architecture decision record), with its removal criteria, and track how much traffic still reaches the legacy system.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Each step is small, reversible and reaches production on its own.',
+    'Comparing on real data finds mismatches that tests miss.',
+    'New code goes to the main branch from the start, without giant merges.',
+  ]}
+  cons={[
+    'Transitional architecture costs money to build and to run.',
+    'Running two systems in parallel increases infrastructure and monitoring costs.',
+    'It takes discipline to remove what was temporary.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Replacing parts of critical systems that cannot stop.',
+    'Swapping algorithms or integrations where a mistake is expensive, such as financial calculations.',
+    'Long migrations that need to deliver value along the way.',
+  ]}
+  avoid={[
+    'Small systems, where a direct swap with good tests is faster.',
+    'When calls cannot be intercepted and the code cannot be isolated behind an abstraction.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is branch by abstraction?', a: 'Swapping one implementation for another behind an interface, in small steps, with the system always working and the new code on the main branch, usually switched on by a feature flag.' },
+    { q: 'Why does the legacy result count in a parallel run?', a: 'Because the new one is not trusted yet: it is only compared. Mismatches and failures become log entries, and users are unaffected until the switch.' },
+    { q: 'Parallel run or dark launch?', a: 'Parallel run when results need comparing. Dark launch when it is enough to measure the new one\'s performance and errors on real traffic, without using what it returns.' },
+    { q: 'What happens if a parallel run covers an operation that sends payment slips?', a: 'Both sides send them, and the policyholder is billed twice. Operations with effects need a simulation mode in the candidate.' },
+  ]}
+/>
+
+<Related slugs={['architecture/strangler-fig', 'architecture/database-decomposition', 'domains-teams/anti-corruption-layer', 'delivery/deployment-strategies']} />
+
+## Further reading
+
+- Ian Cartwright, Rob Horn and James Lewis, [*Patterns of Legacy Displacement*](https://martinfowler.com/articles/patterns-legacy-displacement/) (2021 to 2024): the four activities and the pattern catalog.
+- Martin Fowler, [*Branch By Abstraction*](https://martinfowler.com/bliki/BranchByAbstraction.html) (2014).
+- GitHub, [*Scientist*](https://github.com/github/scientist): the parallel-run library, with control and candidate.

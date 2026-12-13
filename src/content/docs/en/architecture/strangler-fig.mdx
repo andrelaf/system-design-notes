@@ -1,6 +1,6 @@
 ---
-title: Strangler Fig and Anti-Corruption Layer
-description: Migrating a legacy system piece by piece, without a big bang, and shielding the new model from the old one's concepts.
+title: Strangler Fig
+description: Migrating a legacy system piece by piece, without a big bang, with a facade that hands each feature to the new system until the old one is empty.
 level: intermediate
 sidebar:
   order: 6
@@ -9,7 +9,7 @@ sidebar:
 import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
 
 <TLDR>
-The **Strangler Fig** replaces a legacy system piece by piece: a facade in front intercepts calls, and each migrated feature is routed to the new system until the old one has nothing left to do. The **Anti-Corruption Layer (ACL)** is the translation layer between them, so the legacy system's concepts and quirks do not leak into the new model.
+The **Strangler Fig** replaces a legacy system piece by piece: a facade in front intercepts calls, and each migrated feature is routed to the new system until the old one has nothing left to do. While they coexist, an [anti-corruption layer](../../domains-teams/anti-corruption-layer/) translates between them, so the legacy system's concepts do not leak into the new model.
 </TLDR>
 
 ## The problem
@@ -22,7 +22,7 @@ The name comes from fig trees that grow around a host tree until they fully repl
 
 ```mermaid
 flowchart LR
-    accTitle: Diagram: How it works
+    accTitle: Strangler Fig: the facade sends /orders to the new system and the rest to the legacy one
     accDescr: Elements: Clients, Facade / router, /orders, New system, everything else, Legacy, Anti-Corruption Layer.
     C["Clients"] --> F["Facade / router"]
     F -->|"/orders"| N["New system"]
@@ -32,33 +32,34 @@ flowchart LR
 
 1. **Put a facade** (gateway, proxy, event router) in front of the legacy, without changing behavior.
 2. **Pick a slice**: a feature with a clear boundary and business value.
-3. **Build it in the new system** and route only that slice to it, ideally gradually (canary).
+3. **Build it in the new system** and route only that slice to it, ideally gradually (canary: starting with a small share of traffic).
 4. **Repeat** until the legacy system has nothing left, then switch it off.
 
 In the diagram, the new system already serves `/orders` but still needs data that only the legacy system holds (customers, stock). It fetches that data through the ACL, which translates the legacy format into the new model.
 
 For data, the common options are: the new system reads the legacy database for a while through the ACL; or data is synchronized via **change data capture** (CDC: reading the legacy database's change log and applying each change to the new database) until ownership moves to the new system for good.
 
-## Anti-Corruption Layer
+## The translation layer
 
-The legacy has its own names, formats and implicit rules ("status 7 means canceled, unless field X is set"). The ACL translates both ways:
+The legacy has its own names, formats and implicit rules ("status 7 means canceled, unless field X is set"). The ACL keeps that translation in one place and goes away with the legacy, without the new model having to change. How it works inside (facade, adapter and translator, also for events) is covered in the note on the [anti-corruption layer](../../domains-teams/anti-corruption-layer/).
 
-- **Models**: converts legacy entities into new-domain concepts.
-- **Protocols**: SOAP, batch files or database calls become clean APIs or events.
-- **Semantics**: keeps the odd rules in one tested, documented place.
+## Beyond the facade
 
-When the legacy goes away, the ACL goes with it, and the new model does not have to change.
+The Strangler Fig is the strategy. Each of its steps has its own techniques:
+
+- **Swapping code safely**: branch by abstraction, parallel run and canary, in [legacy migration patterns](../legacy-migration/).
+- **Splitting the data**: choosing the owner, copying through CDC and switching the writer, in [splitting a shared database](../database-decomposition/).
 
 <Tradeoffs
   pros={[
     'Delivers value from the first slice, without waiting for a full rewrite.',
     'Risk split into many small, reversible changes.',
-    'The new model starts clean, isolated by the ACL.',
+    'The new model starts clean, isolated from the legacy by a translation layer.',
   ]}
   cons={[
     'Two systems in production for a long time, at double cost.',
     'Syncing data between legacy and new is the hardest part.',
-    'The facade and the ACL are extra components to maintain.',
+    'The facade and the translation layer are extra components to maintain.',
   ]}
 />
 
@@ -66,7 +67,7 @@ When the legacy goes away, the ACL goes with it, and the new model does not have
   use={[
     'Modernizing large systems that cannot stop.',
     'Moving from a monolith to services, slice by slice.',
-    'Integrating with third-party systems whose model you do not control (ACL).',
+    'Replacing a vendor or platform that many systems use, one feature at a time.',
   ]}
   avoid={[
     'Small systems, where a one-shot rewrite is fast and safe.',
@@ -83,17 +84,16 @@ The easy slices migrate fast; the hard ones get postponed, and the legacy surviv
 <Flashcards
   cards={[
     { q: 'What happens if the new /orders service starts failing right after the cutover?', a: 'The facade routes /orders back to the legacy system, which is still running. The rollback is quick as long as data written by the new system also reaches the legacy one.' },
-    { q: 'What is an Anti-Corruption Layer for?', a: 'Translating models, protocols and rules between two systems, keeping legacy concepts from polluting the new system\'s model.' },
+    { q: 'What is the facade for in a Strangler Fig?', a: 'It intercepts calls to the legacy and decides, feature by feature, who serves them. The migration moves forward, or back, just by changing the routing.' },
     { q: 'Strangler Fig or a full rewrite?', a: 'A full rewrite delivers value only at the end and puts all the risk on a single cutover. The Strangler Fig migrates slice by slice behind a facade; a one-shot rewrite only pays off for small systems.' },
     { q: 'What is the hardest part of a Strangler Fig?', a: 'Data: keeping legacy and new consistent while they coexist, until ownership of each piece of data moves over.' },
   ]}
 />
 
-<Related slugs={['architecture/monolith-microservices', 'architecture/api-gateway', 'delivery/deployment-strategies', 'distributed-patterns/saga']} />
+<Related slugs={['architecture/legacy-migration', 'architecture/database-decomposition', 'domains-teams/anti-corruption-layer', 'architecture/monolith-microservices']} />
 
 ## Further reading
 
 - Martin Fowler, [*StranglerFigApplication*](https://martinfowler.com/bliki/StranglerFigApplication.html) (2004, revised 2024).
-- Chris Richardson, [*Pattern: Strangler application*](https://microservices.io/patterns/refactoring/strangler-application.html) and [*Anti-corruption layer*](https://microservices.io/patterns/refactoring/anti-corruption-layer.html) (microservices.io).
+- Chris Richardson, [*Pattern: Strangler application*](https://microservices.io/patterns/refactoring/strangler-application.html) (microservices.io).
 - Microsoft, [*Strangler Fig pattern*](https://learn.microsoft.com/azure/architecture/patterns/strangler-fig) (Azure Architecture Center).
-- Eric Evans, *Domain-Driven Design* (2003), chapter on the Anti-Corruption Layer.

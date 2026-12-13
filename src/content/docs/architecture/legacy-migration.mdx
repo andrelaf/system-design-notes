@@ -1,0 +1,181 @@
+---
+title: Padrões de migração de legado
+description: Além do Strangler Fig, como interceptar eventos, trocar implementações atrás de uma abstração, comparar o novo com o antigo em produção e desligar o legado.
+level: advanced
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O [Strangler Fig](../strangler-fig/) diz **o que** fazer: substituir o legado aos poucos. Estes padrões dizem **como** fazer cada passo com segurança. **Interceptar** o tráfego ou os eventos cria o ponto onde o novo entra. **Branch by abstraction** troca uma implementação por outra atrás de uma interface, com o sistema sempre funcionando. A **execução em paralelo** roda o novo ao lado do antigo com dados reais e compara os resultados antes da virada. O **canary** passa o tráfego aos poucos, e o **desvio do fluxo** faz atividades novas nascerem fora do legado. Tudo que existe só para a convivência (fachadas, ACLs, sincronizações) é **arquitetura de transição**: tem custo, é planejada para sumir e precisa de data para isso.
+</TLDR>
+
+## O problema
+
+O sistema de apólices da seguradora roda há 15 anos num mainframe. Ele emite apólices, calcula franquias, gera parcelas e responde a 40 sistemas. A primeira tentativa de modernização foi uma reescrita completa: dois anos depois, o sistema novo ainda não tinha paridade, o legado tinha recebido 300 mudanças que o novo precisava copiar, e o projeto foi cancelado.
+
+A segunda tentativa começou pelo cálculo de franquia, que muda com frequência e trava a área de produtos. O desafio deixou de ser "reescrever tudo" e virou: como trocar um pedaço de um sistema em produção sem parar a seguradora e sem errar a franquia de ninguém?
+
+## As quatro atividades
+
+Ian Cartwright, Rob Horn e James Lewis organizam a substituição de legado em quatro atividades, que acontecem juntas e não em sequência:
+
+- **Entender os resultados**: o que o negócio ganha com a migração (lançar produtos em semanas, cortar o custo do mainframe). Sem isso, a migração vira um fim em si.
+- **Dividir o problema**: em capacidades de negócio, linhas de produto ou fluxos de valor (a sequência de passos que entrega algo ao cliente, como emitir uma apólice), para que cada parte possa ser entregue sozinha.
+- **Entregar as partes**: com os padrões desta nota, cada parte entra em produção e passa a gerar valor.
+- **Mudar a organização**: times, orçamento e governança que permitam continuar assim, em vez de um projeto com data para acabar.
+
+## Os padrões
+
+| Padrão | O que faz | Na seguradora |
+|---|---|---|
+| **Interceptação na entrada** | Uma fachada na frente do legado decide, chamada a chamada, quem atende | O gateway manda `/franquias` para o serviço novo |
+| **Interceptação de eventos** | Captura as mudanças de estado (mensagens, ou CDC: leitura das alterações no log do banco) e encaminha parte delas ao sistema novo | Mudanças na tabela de apólices viram eventos para o serviço novo |
+| **Branch by abstraction** | Troca a implementação atrás de uma interface, dentro do código, sem ramo longo no Git | `ICalculoDeFranquia` com a versão legada e a nova |
+| **Execução em paralelo** | Roda o novo junto com o antigo, usa o resultado do antigo e compara | Os dois cálculos rodam em toda emissão por um mês |
+| **Lançamento às escuras** | Chama o novo sem usar o resultado, para medir desempenho e erros | O serviço novo recebe cópia do tráfego, sem efeito |
+| **Canary** | Passa uma fração crescente do tráfego para o novo | 1%, 10%, 50% das apólices de automóvel |
+| **Imitação do legado** | O novo conversa com o legado do jeito que ele espera, e o legado não percebe a mudança | O serviço novo grava a franquia no formato do mainframe |
+| **Desvio do fluxo** | Tira primeiro do legado as atividades que cruzam a organização, para que o trabalho novo nunca chegue nele | O novo canal de corretores já nasce fora do mainframe |
+
+Para o cálculo de franquia, a seguradora combinou três deles (branch by abstraction, execução em paralelo e canary) e, no fim, removeu o cálculo legado.
+
+## Branch by abstraction
+
+Martin Fowler descreve a técnica em passos que mantêm o sistema compilando e funcionando o tempo todo:
+
+1. **Crie uma abstração** que capture como uma parte do código usa a implementação atual.
+2. **Mude esse código** para chamar só pela abstração. Repita até todo o código passar por ela, aproveitando para escrever testes.
+3. **Construa a implementação nova** atrás da mesma abstração.
+4. **Troque**, de preferência com um feature flag, que permite ligar a nova em um ambiente ou para parte dos casos.
+5. **Remova a implementação antiga** e, se não tiver mais utilidade, a própria abstração.
+
+Diferente de um ramo longo no Git, o código novo vai para a branch principal desde o primeiro dia, desligado. Não há uma fusão gigante no fim.
+
+Na seguradora, a emissão de apólices já chamava o mainframe por um serviço .NET. A implementação legada de `ICalculoDeFranquia` é um cliente fino dessa transação do mainframe; a nova é código nativo.
+
+## Execução em paralelo
+
+```mermaid
+sequenceDiagram
+    accTitle: Execução em paralelo: o comparador devolve o resultado do legado e registra a divergência
+    accDescr: Participantes: Emissão de apólice, Comparador, Cálculo legado, Cálculo novo. Passos: Emissão de apólice → Comparador: calcular franquia, Comparador → Cálculo legado: calcular, Cálculo legado → Comparador: R$ 100,03, Comparador → Cálculo novo: calcular, Cálculo novo → Comparador: R$ 100,02, diverge: registra e segue, Comparador → Emissão de apólice: R$ 100,03 (o do legado).
+    participant E as Emissão de apólice
+    participant P as Comparador
+    participant L as Cálculo legado
+    participant N as Cálculo novo
+    E->>P: calcular franquia
+    P->>L: calcular
+    L-->>P: R$ 100,03
+    P->>N: calcular
+    N-->>P: R$ 100,02
+    Note over P: diverge: registra e segue
+    P-->>E: R$ 100,03 (o do legado)
+```
+
+O comparador implementa a mesma abstração. O legado é o **controle**: o resultado dele é o que vale. O novo é o **candidato**: roda, é comparado, e qualquer divergência ou exceção vira registro, nunca erro para o usuário.
+
+```csharp
+public sealed class FranquiaEmParalelo(
+    ICalculoDeFranquia legado, ICalculoDeFranquia novo, ILogger<FranquiaEmParalelo> log) : ICalculoDeFranquia
+{
+    public decimal Calcular(Apolice apolice, decimal valorDoDano)
+    {
+        var controle = legado.Calcular(apolice, valorDoDano);      // o resultado que vale
+        try
+        {
+            var candidato = novo.Calcular(apolice, valorDoDano);   // só para comparar
+            if (candidato != controle)
+                log.LogWarning("Franquia diverge na apólice {Apolice}: legado {L}, novo {N}",
+                    apolice.Numero, controle, candidato);
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "Cálculo novo falhou na apólice {Apolice}", apolice.Numero);
+        }
+        return controle;
+    }
+}
+```
+
+No caso da seguradora, a comparação achou em dois dias o que os testes não acharam: o legado, em COBOL com `ROUNDED`, arredonda o meio centavo para cima (100,025 vira 100,03), e o novo usava `Math.Round`, que por padrão arredonda para o par mais próximo (100,02), o chamado arredondamento bancário. A biblioteca Scientist, do GitHub (em Ruby, com versões para .NET e outras linguagens), generaliza a ideia com comparação customizável, amostragem e publicação de métricas, e avisa que ela só é segura para métodos que **não alteram dados**. Há dois motivos: o candidato pode não rodar em toda chamada, e rodar duas vezes uma operação que grava ou envia algo duplica o efeito.
+
+O candidato também roda no caminho da requisição: dê a ele um timeout curto, ou rode-o de forma assíncrona, senão uma versão nova lenta deixa a emissão lenta.
+
+## Arquitetura de transição
+
+Fachadas, [ACLs](../../domains-teams/anti-corruption-layer/), sincronizações de dados e comparadores existem só para a convivência. Eles têm custo de construir e de operar, e o argumento para pagá-lo é que o risco cai e o valor chega mais cedo. O cuidado é tratá-los como temporários: cada peça de transição tem dono e data de remoção, e a remoção entra no plano tanto quanto a construção. A parte mais difícil quase sempre são os dados, tratada em [decompor o banco compartilhado](../database-decomposition/).
+
+## Problemas resolvidos
+
+**1. Paralelo que cobra duas vezes.** O time quer usar execução em paralelo para migrar a geração de parcelas, que grava no banco de dados e registra boletos na instituição financeira. O que dá errado?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Os dois lados gravariam parcelas e mandariam boletos: o segurado receberia duas cobranças. Para operações com efeito, o candidato precisa rodar em modo sem efeito: calcular as parcelas, sem gravar nem enviar, e comparar o que seria gravado. Outra opção é o lançamento às escuras com um destino falso. Só depois de semanas sem divergência a gravação passa para o novo, com canary.
+
+</details>
+
+**2. Paridade total.** O comitê exige que o sistema novo de apólices tenha todas as 1.200 funcionalidades do mainframe antes de qualquer virada. Qual o risco?
+
+<details>
+<summary>Resposta comentada</summary>
+
+É a reescrita completa com outro nome: nada vai para produção até o fim, e o legado continua mudando. Muitas funcionalidades nem são usadas; o primeiro passo é medir o uso real e decidir o que migra, o que é aposentado e o que muda. Migrar por capacidade ou linha de produto (primeiro automóvel, depois residencial) entrega valor a cada etapa.
+
+</details>
+
+<Pitfall title="Execução em paralelo com efeitos">
+Comparar implementações que gravam dados, enviam mensagens ou cobram clientes duplica cada efeito. Rode o candidato só em caminhos de leitura, ou em modo de simulação que calcula sem gravar, e compare o que seria feito.
+</Pitfall>
+
+<Pitfall title="Transição sem data para acabar">
+Fachadas, comparadores e sincronizações sem dono nem data de remoção ficam para sempre, e o time passa a operar dois sistemas mais as peças entre eles. Registre cada peça de transição num ADR (registro de decisão de arquitetura), com o critério de remoção, e acompanhe quanto tráfego ainda vai para o legado.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cada passo é pequeno, reversível e entra em produção sozinho.',
+    'A comparação com dados reais acha divergências que testes não acham.',
+    'O código novo vai para a branch principal desde o início, sem fusões gigantes.',
+  ]}
+  cons={[
+    'A arquitetura de transição custa para construir e para operar.',
+    'Rodar dois sistemas em paralelo aumenta custo de infraestrutura e de monitoração.',
+    'Exige disciplina para remover o que era temporário.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Substituir partes de sistemas críticos que não podem parar.',
+    'Trocar algoritmos ou integrações em que um erro custa caro, como cálculos financeiros.',
+    'Migrações longas, que precisam entregar valor no caminho.',
+  ]}
+  avoid={[
+    'Sistemas pequenos em que uma troca direta, com bons testes, é mais rápida.',
+    'Quando não há como interceptar chamadas nem isolar o código atrás de uma abstração.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é branch by abstraction?', a: 'Trocar uma implementação por outra atrás de uma interface, em passos pequenos, com o sistema sempre funcionando e o código novo na branch principal, em geral ligado por feature flag.' },
+    { q: 'Por que na execução em paralelo o resultado do legado é o que vale?', a: 'Porque o novo ainda não é confiável: ele só é comparado. Divergências e falhas viram registro, e o usuário não é afetado até a virada.' },
+    { q: 'Execução em paralelo ou lançamento às escuras?', a: 'Paralelo quando é preciso comparar resultados. Às escuras quando basta medir desempenho e erros do novo com tráfego real, sem usar o que ele devolve.' },
+    { q: 'O que acontece se a execução em paralelo envolver uma operação que envia boletos?', a: 'Os dois lados enviam, e o segurado recebe cobrança em dobro. Operações com efeito precisam de um modo de simulação no candidato.' },
+  ]}
+/>
+
+<Related slugs={['architecture/strangler-fig', 'architecture/database-decomposition', 'domains-teams/anti-corruption-layer', 'delivery/deployment-strategies']} />
+
+## Para aprofundar
+
+- Ian Cartwright, Rob Horn e James Lewis, [*Patterns of Legacy Displacement*](https://martinfowler.com/articles/patterns-legacy-displacement/) (2021 a 2024): as quatro atividades e o catálogo de padrões.
+- Martin Fowler, [*Branch By Abstraction*](https://martinfowler.com/bliki/BranchByAbstraction.html) (2014).
+- GitHub, [*Scientist*](https://github.com/github/scientist): a biblioteca de execução em paralelo, com controle e candidato.
