@@ -1,0 +1,145 @@
+---
+title: Vertical slice
+description: Organizing code by feature, with each request from front to database in one slice; how to share little, where the domain fits and when to prefer layers.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In a layered architecture, a new feature touches one file per layer: controller, service, repository, DTO. In a **vertical slice** architecture, code is organized by **request**: everything a feature needs, from the HTTP entry to data access, lives together in a **slice**. Jimmy Bogard's rule is to **minimize coupling between slices and maximize it within a slice**, because code changes together along a feature. Each slice picks its own implementation: a query can be a direct projection, and a command with rules calls the domain aggregate. It works well for teams that know how to refactor when code starts to smell.
+</TLDR>
+
+## The problem
+
+In the layered claims system, the feature "list open claims" needed a new method in the controller, another in `ClaimService`, another in `IClaimRepository`, its implementation and two DTOs. Six files in four folders for a five-line query. Worse, `ClaimService` already had 40 methods for unrelated features, and every change risked breaking another screen.
+
+Layers group code by technical type. But changes arrive by feature: a change rarely touches "all repositories" and usually touches "claim approval".
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Two independent slices, each with its own path to the database
+    accDescr: Elements: Slice: approve claim, POST endpoint, Handler, Claim aggregate, Slice: list open claims, GET endpoint, Handler with projection, Database.
+    subgraph F1["Slice: approve claim"]
+        E1["POST endpoint"] --> H1["Handler"] --> D1["Claim aggregate"]
+    end
+    subgraph F2["Slice: list open claims"]
+        E2["GET endpoint"] --> H2["Handler with projection"]
+    end
+    H1 --> DB[("Database")]
+    H2 --> DB
+```
+
+Each slice owns its own path to the database: the handler loads and saves. Approval has rules, so the handler calls the `Claim` aggregate, which remains the owner of the invariants. The listing has no rules at all, so it uses a direct projection, with no repository or entity. Both slices share the database and the domain model, but no services or DTOs.
+
+## In code
+
+One slice per file, in a folder per business area:
+
+```csharp
+// Features/Claims/ApproveClaim.cs
+public static class ApproveClaim
+{
+    public static void Map(IEndpointRouteBuilder app) =>
+        app.MapPost("/claims/{id:guid}/approval", Handle);
+
+    static async Task<IResult> Handle(Guid id, InsuranceDb db, CancellationToken ct)
+    {
+        var claim = await db.Claims.FindAsync([id], ct);
+        if (claim is null) return Results.NotFound();
+        claim.Approve();                  // the rule stays in the aggregate
+        await db.SaveChangesAsync(ct);
+        return Results.NoContent();
+    }
+}
+
+// Features/Claims/ListOpenClaims.cs
+public static class ListOpenClaims
+{
+    public sealed record Item(Guid Id, ClaimStatus Status);
+
+    public static void Map(IEndpointRouteBuilder app) =>
+        app.MapGet("/claims/open", Handle);
+
+    static async Task<List<Item>> Handle(InsuranceDb db, CancellationToken ct) =>
+        await db.Claims.AsNoTracking()
+            .Where(c => c.Status == ClaimStatus.Open)
+            .Select(c => new Item(c.Id, c.Status))   // direct projection, no repository
+            .ToListAsync(ct);
+}
+```
+
+Deleting a feature means deleting a file. Changing the listing does not touch approval. Mediator libraries such as MediatR are common in this style to dispatch the request to its handler, but they are not required: minimal API endpoints calling the handler directly, as above, give the same result.
+
+The split into commands (change state) and queries (only read) falls out naturally: each slice is one or the other. It is a light form of [CQRS](../../distributed-patterns/cqrs/), without separate databases.
+
+## Layers or slices?
+
+| Criterion | Layers, clean | Vertical slice |
+|---|---|---|
+| **Unit of organization** | Technical type (controller, service, repository) | Feature (request) |
+| **New feature** | One file per layer | One file or one folder |
+| **Shared abstractions** | Many: repositories, services | Few: the domain and basic infrastructure |
+| **Where rules live** | Entities and use cases | In the aggregate when there is a rule; in the handler when it is simple |
+| **Typical risk** | Pass-through layers, giant services | Duplication across slices, rules scattered in handlers |
+
+They are not mutually exclusive: many teams use vertical slices at the edge and a clean-style domain core for the rich rules. What slices remove are layers that only pass data along.
+
+## Share with care
+
+Two slices with similar code are not an immediate reason to extract a shared service. Small duplication is cheaper than the wrong coupling. Extract when the same **business rule** shows up in more than one slice: it moves into the aggregate or a domain service that both slices call. Infrastructure (logging, authentication, validation, transactions) comes in as cross-cutting behavior, through middleware or endpoint filters, not copied into each handler.
+
+<Pitfall title="Business rules inside the handler">
+With no domain to call, each handler implements its own version of the rule: approval through the app checks the coverage limit, bulk approval forgets it. Simple slices are great for queries, but commands that touch invariants should go through the aggregate.
+</Pitfall>
+
+<Pitfall title="Slices without refactoring">
+The style assumes the team notices when a handler has grown too large and refactors: extracts the domain model, splits the slice, moves the rule. Without that discipline, every slice becomes a long script unlike the others. Review large handlers in code reviews as you would review a large class.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'A new or removed feature touches one place, with no effect on the others.',
+    'Each slice picks the simplest implementation that works, from raw SQL to the aggregate.',
+    'Fewer shared abstractions mean less accidental coupling between screens.',
+  ]}
+  cons={[
+    'It takes maturity to spot duplicated rules and refactor in time.',
+    'Without conventions, slices become inconsistent with each other.',
+    'Business rules that apply across slices still need a well-built domain model.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Applications with many independent features, such as portals and back offices.',
+    'Systems with many queries and few complex rules.',
+    'Alongside a domain core, for the queries and simple commands.',
+  ]}
+  avoid={[
+    'Teams without a refactoring habit: slices degrade into long scripts.',
+    'Domains where almost every feature touches the same central invariants.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a vertical slice?', a: 'A slice of the system containing everything one request needs, from the entry point to data access, organized by feature rather than by technical layer.' },
+    { q: 'Why couple within the slice and not between slices?', a: 'Because code changes together along a feature. Grouping what changes together reduces the impact of each change on other features.' },
+    { q: 'Handler with a direct projection or a call to the aggregate?', a: 'A direct projection for queries with no rules. A call to the aggregate for commands that change state and must protect invariants.' },
+    { q: 'What happens if each slice reimplements the approval rule?', a: 'The versions drift and the system approves claims with different rules depending on the screen. The rule belongs in the aggregate, called by every slice.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/clean-architecture', 'app-architecture/styles-map', 'distributed-patterns/cqrs', 'domains-teams/tactical-ddd']} />
+
+## Further reading
+
+- Jimmy Bogard, [*Vertical Slice Architecture*](https://www.jimmybogard.com/vertical-slice-architecture/) (2018): the article that named the style.
+- Microsoft, [*Minimal APIs overview*](https://learn.microsoft.com/en-us/aspnet/core/fundamentals/minimal-apis/overview): minimal endpoints, which pair well with slices.

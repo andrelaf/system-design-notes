@@ -1,0 +1,140 @@
+---
+title: Command-line applications
+description: "The CLI as a thin adapter over the core: arguments and options, stdout and stderr, exit codes, script-friendly output, configuration and a .NET example."
+level: fundamental
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **CLI** (command-line interface) is used by people and by scripts at the same time, and its architecture has to serve both. Inside, it is a **thin adapter**: it reads arguments, calls the same use case the API calls and formats the result. Outside, it follows Unix conventions to be **composable**: the result goes to **standard output** (stdout), messages and errors to **standard error** (stderr), and the **exit code** says whether it worked (0) or which error happened (non-zero). Options such as `--json` and `--dry-run`, help with examples and honoring Ctrl-C round out a tool you can trust inside a script.
+</TLDR>
+
+## The problem
+
+The insurer's operations team used a script to reconcile the lines that the nightly job rejected. The script had its own copy of the reconciliation rule, printed progress and results mixed into the same output and always exited with code 0. When an automation script started calling it, failures went unnoticed, and `grep` on the result caught progress lines. One day the rule changed in the API but not in the script, and 300 installments were reconciled with the old rule.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: CLI as an adapter: parser, use case, stdout, stderr and exit code
+    accDescr: Elements: Person or script, arguments, Argument parser, reconcile command, Core use case, result, stdout, errors and progress, stderr, 0, 2 or 3, Exit code, 1: invalid usage.
+    U(["Person or script"]) -->|"arguments"| P["Argument<br/>parser"]
+    P --> H["reconcile command"]
+    H --> UC["Core<br/>use case"]
+    H -->|"result"| O["stdout"]
+    H -->|"errors and progress"| E["stderr"]
+    H -->|"0, 2 or 3"| X(["Exit code"])
+    P -. "1: invalid usage" .-> X
+```
+
+The CLI is one more primary (input) adapter of the [hexagonal architecture](../clean-architecture/): the parser turns text into a typed command, the command calls the core use case, and output goes back through three channels with different roles. The reconciliation rule lives in one place, and the CLI, the API and the [nightly batch](../batch-processing/) all use it.
+
+## Conventions that make a CLI composable
+
+| Convention | Rule | Why |
+|---|---|---|
+| **stdout and stderr** | Result on stdout; errors, warnings and progress on stderr | `tool > result.txt` keeps only the result, and the error stays visible |
+| **Exit code** | 0 means success; anything else is failure, with one code per failure type | Scripts and CI pipelines decide by the code, not by the text |
+| **Machine output** | `--json` (or plain line output) for whoever processes the result | Pretty text changes format; JSON is a contract |
+| **Terminal or pipe** | Colors, tables and progress bars only when output is a terminal | In a pipe or file, color codes turn into stray characters |
+| **Arguments and options** | Short options start with `-` (POSIX), long ones with `--` (GNU); a lone `--` ends options, and what follows is an operand (an argument that is not an option, such as a file name) | Conventions every terminal user already knows |
+| **Help** | `-h` and `--help` on every command, examples first | The tool explains itself without external docs |
+| **Interruption** | Ctrl-C exits quickly, cleaning up what it must, with a timeout | A tool that ignores Ctrl-C loses its users' trust |
+
+For configuration, the most common precedence, from highest to lowest, is: command-line flags, environment variables, project file, user file, system file. That way the caller can always override whatever is configured.
+
+## In code
+
+With the System.CommandLine 2.0 library, the operations tool looks like this:
+
+```csharp
+var file = new Argument<FileInfo>("file") { Description = "Bank return file" };
+var dryRun = new Option<bool>("--dry-run") { Description = "Show what would happen, without writing anything" };
+var json = new Option<bool>("--json") { Description = "JSON output, for scripts" };
+
+var reconcile = new Command("reconcile", "Reconcile a bank return file") { file, dryRun, json };
+reconcile.SetAction(async (parse, ct) =>          // ct is cancelled on Ctrl-C
+{
+    var path = parse.GetValue(file)!;
+    if (!path.Exists)
+    {
+        Console.Error.WriteLine($"error: file not found: {path.FullName}");          // stderr
+        return 2;
+    }
+    var summary = await Reconciliation.Execute(path, parse.GetValue(dryRun), ct);  // same use case as the API
+    Console.WriteLine(parse.GetValue(json)                                          // stdout: result only
+        ? JsonSerializer.Serialize(summary)
+        : $"{summary.Reconciled} reconciled, {summary.Rejected} rejected");
+    return summary.Rejected == 0 ? 0 : 3;
+});
+
+return await new RootCommand("Insurer operations tools") { reconcile }
+    .Parse(args).InvokeAsync();
+```
+
+The exit codes become a contract: 0 is all reconciled, 1 is a usage error or an unexpected exception (the library's default), 2 is file not found, 3 is reconciled with rejections. A script can run `tool reconcile return.ret --json > summary.json || alert` and trust the result.
+
+## Dangerous operations
+
+Operations tools touch production, so they deserve their own safeguards:
+
+- **Dry run**: `--dry-run` shows what would be done without doing it, to check first.
+- **Confirmation**: ask "are you sure?" only when input is a terminal; in scripts, require an explicit option such as `--confirm` instead of hanging on a prompt.
+- **Idempotency**: running the same command twice should not duplicate effects, because scripts get rerun when they fail.
+- **Audit**: commands that change production data record who ran them, when and with which arguments.
+
+<Pitfall title="Everything on standard output">
+Mixing progress, warnings and results on stdout breaks any script that redirects or filters the output. Send only the command's result to stdout, and everything else to stderr.
+</Pitfall>
+
+<Pitfall title="Always exit code 0">
+A tool that exits with 0 even when it fails makes scripts and pipelines carry on as if all were well. Define an exit code for each failure type, document them in the help and test them as part of the contract.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'A composable CLI becomes an automation building block: scripts, CI and schedulers use it as is.',
+    'As a thin adapter, it reuses the core use cases, with no duplicated rules.',
+    'It is the cheapest way to give operations safe, auditable tools.',
+  ]}
+  cons={[
+    'Output, options and exit codes become a public contract that is hard to change.',
+    'Serving people and scripts at once requires two output formats.',
+    'Distributing and updating the tool on users\' machines takes effort.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Operations and support tools that touch production data.',
+    'Tasks that will be automated in scripts, CI or schedulers.',
+    'Developer tools such as generators, migrations and diagnostics.',
+  ]}
+  avoid={[
+    'End users who are not comfortable with a terminal: a simple screen serves them better.',
+    'Highly interactive, visual flows that call for a graphical interface.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What makes a CLI composable?', a: 'Following Unix conventions: the result on stdout, errors and progress on stderr and an exit code that says whether it worked, so scripts can chain it.' },
+    { q: 'Why should the CLI call the core use case instead of having its own logic?', a: 'So the rule exists in one place. A copy in the tool drifts from the API over time and produces different results for the same operation.' },
+    { q: 'Text or JSON output?', a: 'Readable text by default, for people, and --json for scripts. Text may change format; JSON is a contract scripts can rely on.' },
+    { q: 'What happens if the tool always exits with code 0?', a: 'Scripts and pipelines treat failures as success and carry on. Each failure type needs its own non-zero code.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/clean-architecture', 'app-architecture/styles-map', 'app-architecture/batch-processing', 'operations/runbooks']} />
+
+## Further reading
+
+- Aanand Prasad, Ben Firshman, Carl Tashian and Eva Parish, [*Command Line Interface Guidelines*](https://clig.dev/): a guide to CLI design, from output and errors to configuration.
+- The Open Group, [*Utility Conventions*](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html) (POSIX.1-2024): the standard syntax for options and operands.
+- Microsoft, [*System.CommandLine overview*](https://learn.microsoft.com/en-us/dotnet/standard/commandline/): the library used in the example.

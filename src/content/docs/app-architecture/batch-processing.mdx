@@ -1,0 +1,146 @@
+---
+title: Processamento em lote (batch)
+description: "Batch independente de ferramenta: job, step, chunk, checkpoint e retomada, idempotência, particionamento e janela, com Spring Batch e .NET como exemplos."
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **batch** processa um conjunto **finito** de dados de uma vez, com começo e fim: o arquivo do dia, as apólices do mês. O vocabulário é o mesmo em qualquer ferramenta. Um **job** tem **steps** em sequência; cada step de itens lê, processa e grava em **chunks** (blocos), e cada bloco é uma transação. Ao fim de cada bloco, um **checkpoint** registra até onde se chegou, para que um job que caiu **retome** de onde parou. Como rodar o mesmo arquivo de novo repete trabalho, a escrita precisa ser **idempotente**. Volumes grandes são **particionados** entre vários processos, e o job precisa caber na **janela** de tempo disponível.
+</TLDR>
+
+## O problema
+
+Toda madrugada o banco entrega à seguradora o arquivo de retorno com os pagamentos de prêmio do dia: cerca de 2 milhões de linhas. A primeira versão da conciliação lia o arquivo inteiro, cruzava com as parcelas em aberto e gravava tudo numa transação só. Numa noite, o processo caiu na linha 1,6 milhão por falta de memória. Ao rodar de novo, começou do zero, terminou depois das 8h e atrasou a emissão de apólices. Em outra noite, alguém rodou de novo um arquivo de reenvio com 40 mil linhas que já tinham sido processadas, e as 40 mil parcelas foram baixadas (registradas como pagas) em dobro.
+
+## O vocabulário
+
+Os conceitos abaixo vêm da especificação Jakarta Batch, padrão aberto do Java corporativo, e aparecem com outros nomes em quase toda ferramenta de lote.
+
+| Conceito | O que é | Na conciliação |
+|---|---|---|
+| **Job** | O processo inteiro, com seus steps em ordem | Conciliar o retorno do banco |
+| **Instância do job** | Uma execução lógica do job; retomar reaproveita a instância (no Spring Batch, ela é identificada pelos parâmetros) | A conciliação do arquivo de 13/12 |
+| **Execução** | Uma tentativa de rodar a instância; reexecutar cria outra execução da mesma instância | A tentativa das 2h que caiu e a das 3h que terminou |
+| **Step** | Uma fase independente do job | Validar o arquivo, conciliar, gerar o relatório |
+| **Chunk** | Bloco de itens lido, processado e gravado numa transação | 500 linhas por vez |
+| **Checkpoint** | Registro de até onde o step chegou, gravado a cada bloco | "1.000 linhas conciliadas" |
+| **Step de tarefa** | Step que não processa itens, só executa uma ação | Mover o arquivo para a pasta de processados |
+
+```mermaid
+flowchart LR
+    accTitle: Ciclo de um step em blocos: ler, processar, gravar e registrar o checkpoint
+    accDescr: Elementos: Ler 500 linhas, Processar cada linha, Gravar o bloco, Checkpoint no mesmo commit, Acabou o arquivo?, não, sim, Step concluído.
+    R["Ler 500 linhas"] --> P["Processar cada linha"]
+    P --> W["Gravar o bloco"]
+    W --> K[("Checkpoint<br/>no mesmo commit")]
+    K --> Q{"Acabou o arquivo?"}
+    Q -->|"não"| R
+    Q -->|"sim"| F(["Step concluído"])
+```
+
+O ciclo de um step em blocos: lê um bloco, processa item por item, grava o bloco e registra o checkpoint **na mesma transação**. Se o processo cair no meio de um bloco, a transação desfaz o bloco inteiro e o checkpoint continua apontando para o fim do bloco anterior. Na retomada, o step pula o que já foi feito e refaz só o bloco perdido.
+
+## Em código, sem framework
+
+A ideia cabe em poucas linhas, sem depender de ferramenta. Este é o step de conciliação, com o checkpoint numa tabela do mesmo banco:
+
+```csharp
+// Concilia em blocos de 500 linhas, retomando de onde a última tentativa parou
+int ponto = LerCheckpoint(db, instancia);
+foreach (var bloco in arquivo.Skip(ponto).Chunk(500))
+{
+    using var tx = db.BeginTransaction();
+    foreach (var linha in bloco)
+        // Idempotente (sintaxe de PostgreSQL e SQLite): a mesma linha não é baixada duas vezes
+        Executar(tx, """
+            INSERT INTO pagamentos_conciliados (nosso_numero, valor) VALUES ($n, $v)
+            ON CONFLICT (nosso_numero) DO NOTHING
+            """, linha.NossoNumero, linha.Valor);
+    ponto += bloco.Length;
+    GravarCheckpoint(tx, instancia, ponto);  // no mesmo commit do bloco
+    tx.Commit();
+}
+```
+
+Duas proteções diferentes estão aí. O **checkpoint** evita refazer trabalho quando a mesma instância é retomada, numa nova execução. A **chave única** no `nosso_numero` (o identificador do boleto) evita a baixa em dobro quando alguém roda o mesmo arquivo de novo como uma instância nova, ou quando o step grava em outro sistema (uma API, outro banco), fora da transação do checkpoint, e a retomada repete um bloco. Por exemplo, com 1.750 linhas, uma queda depois do segundo bloco deixa 1.000 linhas gravadas; a retomada grava as 750 restantes, e rodar o arquivo de novo não duplica nenhuma.
+
+## Em ferramentas de lote
+
+Frameworks entregam esse ciclo pronto, com o repositório de execuções, a retomada e as políticas de erro:
+
+| Conceito | Jakarta Batch / Spring Batch | .NET sem framework | Orquestradores de dados (ex.: Airflow) |
+|---|---|---|---|
+| Ler, processar, gravar | `ItemReader`, `ItemProcessor`, `ItemWriter` | Um laço com `Chunk(n)` | Tarefas de um DAG (grafo de tarefas com dependências e sem ciclos) |
+| Tamanho do bloco | Intervalo de commit (`item-count`, padrão de 10 itens no Jakarta Batch) | O `n` do `Chunk` | Partição de dados por tarefa |
+| Checkpoint | Contexto de execução salvo a cada commit | Tabela de checkpoints | Estado da tarefa no orquestrador |
+| Erros por item | Limites de *skip* e *retry* por tipo de exceção | Tratamento no laço e tabela de rejeitados | Novas tentativas por tarefa |
+| Retomada | Reiniciar a mesma instância do job | Rodar de novo com a mesma chave de instância | Reexecutar a partir da tarefa que falhou |
+
+A regra prática: com poucos jobs simples, um laço bem feito resolve. Com muitos jobs, dependências entre eles e necessidade de auditoria das execuções, uma ferramenta paga o custo.
+
+## Volume, tempo e erros
+
+- **Janela**: o tempo em que o job pode rodar sem atrapalhar ninguém, como das 0h às 6h. Meça quanto o job leva e com que velocidade o volume cresce; o job que hoje leva 4 h estoura a janela de 6 h antes de o volume dobrar.
+- **Particionamento**: dividir os dados em faixas independentes (por agência, por intervalo de `nosso_numero`) e processar cada faixa em paralelo, cada uma com seu checkpoint. Funciona quando as faixas não disputam os mesmos registros.
+- **Retardatários**: num job particionado, a duração é a da partição mais lenta. O MapReduce do Google resolve isso disparando cópias de reserva das últimas tarefas e ficando com a que terminar primeiro; no artigo original, desligar esse mecanismo deixou uma ordenação 44% mais lenta.
+- **Item ruim**: uma linha malformada não deve derrubar 2 milhões. Defina quais erros pulam o item (e o gravam numa tabela de rejeitados) e quantos pulos são aceitáveis antes de parar o job.
+- **Conferência de totais**: ao fim, confira linhas lidas, conciliadas, rejeitadas e o valor somado contra o trailer do arquivo (o registro final, com a contagem e a soma das linhas). Divergência é motivo para alerta, não para seguir em frente.
+
+Batch e streaming tratam dados diferentes: o batch assume um conjunto **limitado**, que em algum momento acaba; o streaming assume dados **ilimitados**, que nunca acabam e chegam fora de ordem. Quando a pergunta é "o que aconteceu ontem", batch costuma ser mais simples e mais barato.
+
+<Pitfall title="Tudo numa transação">
+Gravar o arquivo inteiro numa transação parece seguro, mas uma falha perto do fim desfaz horas de trabalho, segura bloqueios no banco a noite toda e pode estourar o log de transações. Grave em blocos, com checkpoint, e aceite que o job fica parcialmente concluído até a retomada.
+</Pitfall>
+
+<Pitfall title="Job que não pode rodar duas vezes">
+Se reexecutar o job duplica efeitos (baixas, e-mails, cobranças), toda falha vira um incidente manual. Faça a escrita idempotente com chaves de negócio, e impeça que duas execuções da mesma instância rodem ao mesmo tempo, com uma trava no banco ou no agendador.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Processar em blocos usa memória constante, qualquer que seja o tamanho do arquivo.',
+    'Checkpoint e idempotência transformam falhas em retomadas, sem trabalho manual.',
+    'Volumes grandes saem mais baratos que item a item, com escrita em blocos e paralelismo.',
+  ]}
+  cons={[
+    'O resultado só aparece depois do job, com atraso de horas em relação aos dados.',
+    'Falhas aparecem tarde, muitas vezes fora do horário comercial.',
+    'Janelas de tempo ficam apertadas à medida que o volume cresce.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Arquivos e extrações periódicas: retornos bancários, folhas, faturamento mensal.',
+    'Recalcular ou migrar grandes volumes de dados existentes.',
+    'Relatórios e consolidações em que um atraso de horas é aceitável.',
+  ]}
+  avoid={[
+    'Quando o negócio precisa reagir em segundos: use eventos ou streaming.',
+    'Tarefas avulsas disparadas por usuários: use um worker com fila.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um chunk num job de lote?', a: 'Um bloco de itens lido, processado e gravado numa única transação. Ao fim de cada bloco, o checkpoint registra até onde o step chegou.' },
+    { q: 'Por que o checkpoint precisa ir no mesmo commit do bloco?', a: 'Para nunca apontar para dados que não foram gravados, nem deixar de apontar para dados gravados. Se os dois commits fossem separados, a retomada perderia ou repetiria um bloco.' },
+    { q: 'Checkpoint ou idempotência: qual protege contra rodar o arquivo duas vezes?', a: 'A idempotência. O checkpoint só vale para a mesma instância do job; rodar o arquivo de novo como uma instância nova começa do zero, e só a chave de negócio impede a baixa em dobro.' },
+    { q: 'O que acontece se o job cai no meio do bloco 3?', a: 'A transação do bloco 3 é desfeita, o checkpoint continua no fim do bloco 2, e a retomada refaz só o bloco 3 em diante.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/background-workers', 'app-architecture/styles-map', 'case-studies/job-scheduler', 'distributed-patterns/idempotent-consumer']} />
+
+## Para aprofundar
+
+- Eclipse Foundation, [*Jakarta Batch*](https://jakarta.ee/specifications/batch/): a especificação aberta de jobs, steps, chunks e retomada.
+- Jeffrey Dean e Sanjay Ghemawat, [*MapReduce: Simplified Data Processing on Large Clusters*](https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/) (OSDI 2004): particionamento, reexecução e tarefas de reserva.
+- Spring, [*Chunk-oriented Processing*](https://docs.spring.io/spring-batch/reference/step/chunk-oriented-processing.html): o ciclo de leitura, processamento e escrita numa implementação real.
+- Microsoft, [*Background jobs*](https://learn.microsoft.com/en-us/azure/architecture/best-practices/background-jobs): gatilhos, idempotência e checkpoints em tarefas de segundo plano.

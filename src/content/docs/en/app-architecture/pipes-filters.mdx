@@ -1,0 +1,141 @@
+---
+title: Pipes and filters
+description: Splitting processing into independent stages joined by channels, from the Unix pipe to queue-based pipelines; backpressure, ordering, idempotency and failures.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Pipes and filters** splits processing into **filters**, stages that do one thing each, joined by **pipes**, channels that carry one stage's output to the next stage's input. Each filter only knows the format of what it receives and what it delivers, so stages can be replaced, reordered and scaled on their own. It is the same style as the Unix `|`, and it can run in one process (in-memory channels) or distributed (queues between services). **Throughput is that of the slowest stage**, which is why the style needs **backpressure** (slowing down producers that run too fast), **idempotent** stages and a place for messages that cannot be processed.
+</TLDR>
+
+## The problem
+
+In the insurer's digital inspection, every uploaded photo goes through four steps: resize the image, read the car's license plate, classify the damage and attach it to the claim. The first version did all of it in one method, inside the upload. Reading the plate takes about 2 s per photo, so the app sat waiting. After a hailstorm, thousands of inspections arrived within hours, and the whole server had to scale just because of plate reading, and switching plate-reading providers meant editing the method that did everything.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Photo pipeline of four filters joined by channels, with a failure queue
+    accDescr: Elements: Uploaded photo, channel, Resize, Read plate, Classify damage, Attach to claim, failed 5 times, DLQ: failed messages.
+    F(["Uploaded photo"]) -->|"channel"| R["Resize"]
+    R -->|"channel"| L["Read plate"]
+    L -->|"channel"| C["Classify damage"]
+    C -->|"channel"| A["Attach to claim"]
+    L -. "failed 5 times" .-> DL[["DLQ: failed<br/>messages"]]
+```
+
+Each filter reads from its input channel, does its step and writes to its output channel. Filters are usually **stateless**: everything they need comes in the message. That allows running many instances of the slow filter (read plate) and one of each fast one.
+
+A filter's contract is not just the message format. It includes side effects (attaching writes to the claim) and guarantees (plate reading can return "no plate"). Two filters with the same input and output format are not interchangeable if they do different things to the outside world.
+
+## In one process
+
+Inside one service, in-memory channels are enough. In .NET, a bounded `System.Threading.Channels` channel already gives backpressure: when the channel is full, the writer waits.
+
+```csharp
+// One filter: reads from input, applies a step, writes to output, closes output at the end
+static async Task Filter<TIn, TOut>(
+    ChannelReader<TIn> input, ChannelWriter<TOut> output,
+    Func<TIn, CancellationToken, ValueTask<TOut>> step, CancellationToken ct)
+{
+    try
+    {
+        await foreach (var item in input.ReadAllAsync(ct))
+            await output.WriteAsync(await step(item, ct), ct);   // waits if the next one is full
+        output.Complete();
+    }
+    catch (Exception ex) { output.Complete(ex); throw; }       // propagate the failure downstream
+}
+
+var received = Channel.CreateBounded<Photo>(100);   // bound = backpressure
+var resized  = Channel.CreateBounded<Photo>(100);
+var plateRead = Channel.CreateBounded<Photo>(100);
+
+var stages = new[]
+{
+    Filter(received.Reader, resized.Writer, Resize, ct),
+    Filter(resized.Reader, plateRead.Writer, ReadPlate, ct),
+    // classify and attach follow the same pattern
+};
+// The source runs alongside whoever reads the end of the pipeline
+var source = Task.Run(async () =>
+{
+    foreach (var photo in uploaded) await received.Writer.WriteAsync(photo, ct);
+    received.Writer.Complete();
+}, ct);
+```
+
+One detail that deadlocks real pipelines: the source has to run **concurrently** with whoever consumes the end. If the code writes every photo before it starts reading the final output, the bounded channels fill up and everything stops, each stage waiting on the next.
+
+## Distributed
+
+When stages need to scale, fail or deploy separately, each pipe becomes a queue or topic and each filter a service or function. The model stays the same; the concerns grow:
+
+| Concern | What happens | What to do |
+|---|---|---|
+| **Slowest stage** | Pipeline throughput is its throughput; the queue before it grows without end | More instances of that stage, if what comes after can take it; throttle producers |
+| **Ordering** | Parallel instances and retries shuffle messages | Partition by a business key (the claim) where order matters |
+| **Duplicates** | A filter delivers its output and crashes before acknowledging (ack) its input message; the queue delivers it again | [Idempotent](../../distributed-patterns/idempotent-consumer/) filters |
+| **Message that always fails** | A corrupted photo returns to the queue forever, ties up workers and, in ordered queues, blocks the ones behind it | A retry limit and a monitored dead-letter queue (DLQ) |
+| **Large messages** | 8 MB photos in every queue cost money and hit limits | Store the photo in object storage and send only the reference (the [claim check](../../communication/messaging-patterns/) pattern, unrelated to insurance claims) |
+| **Failure midway** | The pipeline is not a transaction: earlier stages already had effects | Compensating actions (operations that undo an earlier step's effect, such as removing the attachment) when a later step fails for good |
+
+Message [routing and composition](../../integration/routing/) offer more tools for distributed pipelines, such as content filters and splitters.
+
+<Pitfall title="A pipeline for request and response">
+Chaining queues to serve a synchronous request makes the user wait for the sum of every queue and every retry. Pipes and filters is for processing that may finish later. If the client needs the answer, reply `202 Accepted` with a status URL, or keep the operation synchronous and simple.
+</Pitfall>
+
+<Pitfall title="A filter with hidden state">
+A filter that keeps counters or local caches between messages can no longer scale: each instance sees something different. If the stage needs state, keep it outside (database, distributed cache) or partition messages by key so the same instance always gets the same group.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Each stage scales, fails and deploys on its own, according to its own load.',
+    'Replacing, adding or reordering stages does not require touching the others.',
+    'Small, stateless filters are easy to test in isolation.',
+  ]}
+  cons={[
+    'Total latency adds up every stage and queue; it does not suit immediate responses.',
+    'Ordering, duplicates and failed messages need explicit handling.',
+    'There is no transaction across stages: failures midway require compensation.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Processing in stages with different responsibilities and paces, such as media and documents.',
+    'When stages need to be swapped or reordered often.',
+    'Ingesting data that arrives continuously and can be processed later.',
+  ]}
+  avoid={[
+    'Synchronous request and response.',
+    'Work that must be one atomic transaction from start to finish.',
+    'Steps so small that the cost of the queues exceeds the cost of the processing.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What are filters and pipes?', a: 'Filters are stages that do one thing each and do not know about each other. Pipes are the channels carrying one filter\'s output to the next one\'s input.' },
+    { q: 'Why is pipeline throughput that of the slowest stage?', a: 'Because every item has to pass through every stage. The slowest one sets the pace, and the queue before it grows unless someone slows the producer down.' },
+    { q: 'In-memory channels or queues between services?', a: 'In-memory channels when the stages can live in the same process. Queues when they must scale, fail or be deployed separately.' },
+    { q: 'What happens if a corrupted photo keeps returning to the queue?', a: 'It is reprocessed forever, wastes resources and can hold up the others. Limit retries and send the message to a monitored DLQ.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/styles-map', 'app-architecture/background-workers', 'reliability/backpressure', 'integration/routing']} />
+
+## Further reading
+
+- Microsoft, [*Pipes and Filters pattern*](https://learn.microsoft.com/en-us/azure/architecture/patterns/pipes-and-filters): the pattern with its ordering, idempotency and failure considerations.
+- David Garlan and Mary Shaw, [*An Introduction to Software Architecture*](https://www.cs.cmu.edu/afs/cs/project/able/ftp/intro_softarch/intro_softarch.pdf) (1994): pipes and filters as a classic style.
+- Microsoft, [*Channels*](https://learn.microsoft.com/en-us/dotnet/core/extensions/channels): bounded and unbounded channels in .NET.

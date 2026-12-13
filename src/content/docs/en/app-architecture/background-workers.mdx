@@ -1,0 +1,164 @@
+---
+title: Workers and background tasks
+description: "Moving long work out of the request with Web-Queue-Worker: triggers, ack after the work, retries, DLQ, graceful shutdown and a worker in .NET."
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **worker** is a process separate from the web application that runs tasks in the background. In the **Web-Queue-Worker** style, the web part receives the request, puts a message on a **queue** and answers immediately; the worker consumes the queue at its own pace and can scale by queue depth (how many messages are waiting). The trigger is a **message**, an event from another system or a **schedule**. Because most queues deliver at least once, so the same message can arrive twice, the task must be **idempotent**, the acknowledgement (**ack**) only comes after the work is done, and messages that fail too often go to a dead-letter queue (**DLQ**). When it receives the shutdown signal, the worker finishes or returns the current item.
+</TLDR>
+
+## The problem
+
+In the insurer's digital inspection, generating a claim's report takes 20 s to 2 min: download the photos, call the image analysis service, build the PDF and attach it. The first version did this inside `POST /inspections`. The policyholder's app waited, the load balancer cut the connection at 60 s, and the policyholder resubmitted, producing duplicate reports. During one deploy, the server instances restarted with dozens of half-built reports that nobody resumed.
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    accTitle: API answers 202 and the worker builds the report from the queue
+    accDescr: Participants: Policyholder app, Web API, Queue, Worker. Steps: Policyholder app → Web API: POST /inspections, Web API → Queue: publish GenerateReport, Web API → Policyholder app: 202 Accepted + /inspections/123, Queue → Worker: deliver GenerateReport, Worker → Worker: generate report (idempotent), Worker → Queue: ack, Policyholder app → Web API: GET /inspections/123, Web API → Policyholder app: status: completed.
+    participant A as Policyholder app
+    participant W as Web API
+    participant Q as Queue
+    participant K as Worker
+    A->>W: POST /inspections
+    W->>Q: publish GenerateReport
+    W-->>A: 202 Accepted + /inspections/123
+    Q->>K: deliver GenerateReport
+    K->>K: generate report (idempotent)
+    K->>Q: ack
+    A->>W: GET /inspections/123
+    W-->>A: status: completed
+```
+
+The API answers `202 Accepted` with the status URL, and the app polls it (or gets a notification) when the report is ready. The web part and the worker share no memory or session: only the queue and the database. That lets each part scale on its own: the web by request count, the worker by queue length.
+
+## Triggers
+
+| Trigger | Example | Watch out for |
+|---|---|---|
+| **Message on a queue** | `GenerateReport` published by the API | Repeated deliveries; no ordering guarantee |
+| **Event from another system** | A new file in object storage, a database change | The event may arrive before the data is visible |
+| **Schedule** | Expire unaccepted quotes every hour | Two instances firing the same routine at once |
+
+For scheduled tasks, make sure only one instance runs each firing, with a database lock or a [dedicated scheduler](../../case-studies/job-scheduler/). If the scheduled task processes a large volume with a start and an end, it is a [batch](../batch-processing/) job and needs chunks and checkpoints.
+
+## A worker in .NET
+
+In .NET, a worker is a class that inherits from `BackgroundService` and implements `ExecuteAsync`. The host calls the method on startup and cancels the token on shutdown:
+
+```csharp
+public sealed class InspectionWorker(
+    IInspectionQueue queue, IInspectionProcessor processor, ILogger<InspectionWorker> log) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stopping)
+    {
+        await foreach (var msg in queue.Read(stopping))
+        {
+            try
+            {
+                await processor.Process(msg.Body, stopping);   // must be idempotent
+                await queue.Ack(msg, stopping);                // ack only after finishing
+            }
+            catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+            {
+                break;      // shutting down: no ack, the message returns to the queue
+            }
+            catch (Exception ex) when (msg.Attempts >= 5)
+            {
+                log.LogError(ex, "Inspection {Id} failed {N} times; sending to DLQ", msg.Id, msg.Attempts);
+                await queue.SendToDlq(msg, stopping);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "Inspection {Id} failed; retrying", msg.Id);
+                await queue.Requeue(msg, stopping);
+            }
+        }
+    }
+}
+
+// Registration in the host
+builder.Services.AddHostedService<InspectionWorker>();
+```
+
+Three decisions live in that code. **Acking after the work** ensures a crash midway does not lose the message; the price is that it may be processed again, which is why processing is idempotent (the report is stored under the claim's key). **Limited retries** stop a corrupted photo from coming back forever. And **cancellation** on shutdown stops the current item without acking it; the queue delivers it again, and because processing is idempotent, redoing it from the start is safe.
+
+In production, the time between the shutdown signal (SIGTERM, in Kubernetes) and the forced kill is limited, 30 s by default in Kubernetes. A 2-minute report does not fit in that window: either it is split into smaller steps with checkpoints, or the grace period is raised.
+
+## Worked problems
+
+**1. Two workers, one email.** The notification worker sends the "claim approved" email and crashes before the ack. Another instance receives the same message. Does the policyholder get two emails?
+
+<details>
+<summary>Worked answer</summary>
+
+Without care, yes: delivery is at least once. Record the send in a table keyed by `(claimId, notification type)` before acking. On receiving the message, the worker checks the table and, if the send is already recorded, just acks. A small window remains (send, then crash before recording), which closes only if the email provider accepts an idempotency key.
+
+</details>
+
+**2. Growing queue.** After a hailstorm, the report queue went from 50 to 30,000 messages. Is it enough to raise the worker count from 3 to 60, each running 10 reports at a time?
+
+<details>
+<summary>Worked answer</summary>
+
+Only if whatever sits behind the workers can take it. The image analysis service accepts 200 concurrent calls; 60 workers running 10 reports each would send 600, three times the limit, and turn the backlog into errors. The ceiling is 20 workers (200 ÷ 10). With reports of about 1 min, that is roughly 200 reports a minute, and the 30,000 backlog clears in about 2.5 h. Scale by queue length, but with a ceiling set by the dependency's capacity.
+
+</details>
+
+<Pitfall title="Ack before the work">
+Acknowledging the message as soon as it arrives and only then processing it feels faster, but any crash midway loses the task without a trace. Ack after the work and make processing idempotent.
+</Pitfall>
+
+<Pitfall title="A worker hidden in the web app">
+Running background tasks inside the API process saves a deployment, but the heavy work competes with requests for CPU and dies on every web deploy. When tasks grow, move the worker to its own process, with its own scaling.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'The API answers fast, even when the work takes minutes.',
+    'Web and worker scale separately, each by its own load.',
+    'Spikes become a backlog: work is delayed, not lost.',
+  ]}
+  cons={[
+    'The result arrives later; the client has to track the status.',
+    'Repeated deliveries require idempotency in every task.',
+    'One more piece to monitor: queue depth, age of the oldest message and the DLQ.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Tasks that take more than a few seconds: documents, media, slow integrations.',
+    'Work that can wait, such as emails, notifications and recalculations.',
+    'Load spikes that a queue can absorb.',
+  ]}
+  avoid={[
+    'When the user needs the result to continue on the same screen.',
+    'Large volumes with a defined start and end: that is a batch job.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the Web-Queue-Worker style?', a: 'A web part that receives requests and publishes messages to a queue, and a separate worker that consumes the queue and does the slow work, each scaling on its own.' },
+    { q: 'Why ack the message only after the work?', a: 'So a crash midway does not lose the task: without an ack, the queue delivers it again. The cost is processing the same message more than once, so the task must be idempotent.' },
+    { q: 'Worker inside the web app or in a separate process?', a: 'Separate when tasks are heavy or long: they stop competing with requests for CPU, scale by the queue and do not die on every web deploy.' },
+    { q: 'What happens if a message always fails and there is no retry limit?', a: 'It returns to the queue forever, wastes resources and can delay the others. Limit retries and send the message to a monitored DLQ.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/batch-processing', 'app-architecture/pipes-filters', 'distributed-patterns/idempotent-consumer', 'communication/messaging']} />
+
+## Further reading
+
+- Microsoft, [*Web-Queue-Worker architecture style*](https://learn.microsoft.com/en-us/azure/architecture/guide/architecture-styles/web-queue-worker): components, benefits and challenges.
+- Microsoft, [*Worker services in .NET*](https://learn.microsoft.com/en-us/dotnet/core/extensions/workers): `BackgroundService`, lifecycle and deployment.
+- Microsoft, [*Competing Consumers pattern*](https://learn.microsoft.com/en-us/azure/architecture/patterns/competing-consumers): several workers consuming the same queue.

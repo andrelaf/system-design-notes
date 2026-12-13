@@ -1,0 +1,140 @@
+---
+title: Aplicações de linha de comando
+description: "A CLI como adaptador fino sobre o núcleo: argumentos e opções, stdout e stderr, códigos de saída, saída para scripts, configuração e um exemplo em .NET."
+level: fundamental
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma **CLI** (interface de linha de comando) é usada por pessoas e por scripts ao mesmo tempo, e a arquitetura precisa servir aos dois. Por dentro, ela é um **adaptador fino**: lê argumentos, chama o mesmo caso de uso que a API chama e formata o resultado. Por fora, segue as convenções do Unix para ser **composável**: o resultado vai para a **saída padrão** (stdout), mensagens e erros para a **saída de erro** (stderr), e o **código de saída** diz se deu certo (0) ou qual erro aconteceu (diferente de 0). Opções como `--json` e `--simular`, ajuda com exemplos e respeito ao Ctrl-C completam uma ferramenta em que dá para confiar dentro de um script.
+</TLDR>
+
+## O problema
+
+O time de operação da seguradora usava um script para conciliar as linhas que o lote noturno rejeitava. O script tinha sua própria cópia da regra de conciliação, imprimia progresso e resultado misturados na mesma saída e sempre terminava com código 0. Quando um script de automação passou a chamá-lo, as falhas não eram detectadas, e o `grep` no resultado pegava linhas de progresso. Um dia a regra mudou na API e não no script, e 300 parcelas foram conciliadas com a regra antiga.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: CLI como adaptador: parser, caso de uso, stdout, stderr e código de saída
+    accDescr: Elementos: Pessoa ou script, argumentos, Parser de argumentos, Comando conciliar, Caso de uso do núcleo, resultado, stdout, erros e progresso, stderr, 0, 2 ou 3, Código de saída, 1: uso inválido.
+    U(["Pessoa ou script"]) -->|"argumentos"| P["Parser de<br/>argumentos"]
+    P --> H["Comando conciliar"]
+    H --> UC["Caso de uso<br/>do núcleo"]
+    H -->|"resultado"| O["stdout"]
+    H -->|"erros e progresso"| E["stderr"]
+    H -->|"0, 2 ou 3"| X(["Código de saída"])
+    P -. "1: uso inválido" .-> X
+```
+
+A CLI é mais um adaptador primário (de entrada) da [arquitetura hexagonal](../clean-architecture/): o parser converte texto em um comando tipado, o comando chama o caso de uso do núcleo, e a saída volta por três canais com papéis diferentes. A regra de conciliação mora num lugar só, e a CLI, a API e o [lote noturno](../batch-processing/) a usam.
+
+## Convenções que tornam uma CLI composável
+
+| Convenção | Regra | Por quê |
+|---|---|---|
+| **stdout e stderr** | Resultado em stdout; erros, avisos e progresso em stderr | `ferramenta > resultado.txt` guarda só o resultado, e o erro continua visível |
+| **Código de saída** | 0 é sucesso; qualquer outro valor é falha, com um código para cada tipo | Scripts e pipelines de CI decidem pelo código, não pelo texto |
+| **Saída para máquinas** | `--json` (ou saída em linhas simples) para quem vai processar o resultado | Texto bonito muda de formato; JSON é um contrato |
+| **Terminal ou pipe** | Cores, tabelas e barras de progresso só quando a saída é um terminal | Num pipe ou arquivo, os códigos de cor viram caracteres estranhos |
+| **Argumentos e opções** | Opções curtas com `-` (POSIX) e longas com `--` (GNU); um `--` sozinho encerra as opções, e o que vem depois é operando (argumento que não é opção, como o nome do arquivo) | Convenções que todo usuário de terminal já conhece |
+| **Ajuda** | `-h` e `--help` em todo comando, com exemplos primeiro | A ferramenta se explica sem documentação externa |
+| **Interrupção** | Ctrl-C encerra rápido, limpando o que precisar, com tempo limite | Uma ferramenta que ignora Ctrl-C perde a confiança de quem usa |
+
+Para configuração, a ordem de precedência mais comum, da maior para a menor, é: opções na linha de comando, variáveis de ambiente, arquivo do projeto, arquivo do usuário, arquivo do sistema. Assim, quem chama sempre consegue sobrescrever o que estiver configurado.
+
+## Em código
+
+Com a biblioteca System.CommandLine 2.0, a ferramenta de operação fica assim:
+
+```csharp
+var arquivo = new Argument<FileInfo>("arquivo") { Description = "Arquivo de retorno do banco" };
+var simular = new Option<bool>("--simular") { Description = "Mostra o que faria, sem gravar nada" };
+var json = new Option<bool>("--json") { Description = "Saída em JSON, para scripts" };
+
+var conciliar = new Command("conciliar", "Concilia um arquivo de retorno do banco") { arquivo, simular, json };
+conciliar.SetAction(async (parse, ct) =>          // ct é cancelado no Ctrl-C
+{
+    var caminho = parse.GetValue(arquivo)!;
+    if (!caminho.Exists)
+    {
+        Console.Error.WriteLine($"erro: arquivo não encontrado: {caminho.FullName}");   // stderr
+        return 2;
+    }
+    var resumo = await Conciliacao.Executar(caminho, parse.GetValue(simular), ct);    // mesmo caso de uso da API
+    Console.WriteLine(parse.GetValue(json)                                              // stdout: só o resultado
+        ? JsonSerializer.Serialize(resumo)
+        : $"{resumo.Conciliadas} conciliadas, {resumo.Rejeitadas} rejeitadas");
+    return resumo.Rejeitadas == 0 ? 0 : 3;
+});
+
+return await new RootCommand("Ferramentas de operação da seguradora") { conciliar }
+    .Parse(args).InvokeAsync();
+```
+
+Os códigos de saída viram contrato: 0 é tudo conciliado, 1 é erro de uso ou exceção inesperada (o padrão da biblioteca), 2 é arquivo não encontrado, 3 é conciliado com rejeições. Um script pode fazer `ferramenta conciliar retorno.ret --json > resumo.json || alerta` e confiar no resultado.
+
+## Operações perigosas
+
+Ferramentas de operação mexem em produção, então merecem proteções próprias:
+
+- **Simulação**: `--simular` (ou `--dry-run`) mostra o que seria feito sem fazer, para conferir antes.
+- **Confirmação**: pedir "tem certeza?" só quando a entrada é um terminal; em scripts, exigir uma opção explícita como `--confirmar`, em vez de travar esperando resposta.
+- **Idempotência**: rodar o mesmo comando duas vezes não deve duplicar efeitos, porque scripts são reexecutados quando falham.
+- **Registro**: comandos que mudam dados de produção registram quem rodou, quando e com quais argumentos.
+
+<Pitfall title="Tudo na saída padrão">
+Misturar progresso, avisos e resultado em stdout quebra qualquer script que redireciona ou filtra a saída. Mande para stdout só o que é o resultado do comando, e todo o resto para stderr.
+</Pitfall>
+
+<Pitfall title="Sempre código 0">
+Uma ferramenta que termina com 0 mesmo quando falha faz scripts e pipelines seguirem em frente como se tudo estivesse bem. Defina códigos de saída para cada tipo de falha, documente-os na ajuda e teste-os como parte do contrato.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Uma CLI composável vira peça de automação: scripts, CI e agendadores a usam sem adaptação.',
+    'Como adaptador fino, ela reaproveita os casos de uso do núcleo, sem regra duplicada.',
+    'É a forma mais barata de dar à operação ferramentas seguras e auditáveis.',
+  ]}
+  cons={[
+    'Saída, opções e códigos de saída viram contrato público, difícil de mudar.',
+    'Servir pessoas e scripts ao mesmo tempo exige dois formatos de saída.',
+    'Distribuir e atualizar a ferramenta nas máquinas de quem usa dá trabalho.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Ferramentas de operação e suporte que mexem em dados de produção.',
+    'Tarefas que serão automatizadas em scripts, CI ou agendadores.',
+    'Ferramentas para desenvolvedores, como geradores, migrações e diagnósticos.',
+  ]}
+  avoid={[
+    'Usuários finais sem familiaridade com terminal: uma tela simples serve melhor.',
+    'Fluxos muito interativos e visuais, que pedem uma interface gráfica.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que torna uma CLI composável?', a: 'Seguir as convenções do Unix: resultado em stdout, erros e progresso em stderr e um código de saída que diz se deu certo, para que scripts possam encadeá-la.' },
+    { q: 'Por que a CLI deve chamar o caso de uso do núcleo em vez de ter sua própria lógica?', a: 'Para que a regra exista num lugar só. Uma cópia na ferramenta diverge da API com o tempo e produz resultados diferentes para a mesma operação.' },
+    { q: 'Saída em texto ou em JSON?', a: 'Texto legível por padrão, para pessoas, e --json para scripts. O texto pode mudar de formato; o JSON é um contrato que scripts podem usar.' },
+    { q: 'O que acontece se a ferramenta sempre termina com código 0?', a: 'Scripts e pipelines tratam falhas como sucesso e seguem em frente. Cada tipo de falha precisa de um código diferente de 0.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/clean-architecture', 'app-architecture/styles-map', 'app-architecture/batch-processing', 'operations/runbooks']} />
+
+## Para aprofundar
+
+- Aanand Prasad, Ben Firshman, Carl Tashian e Eva Parish, [*Command Line Interface Guidelines*](https://clig.dev/): guia de projeto de CLIs, de saída e erros a configuração.
+- The Open Group, [*Utility Conventions*](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html) (POSIX.1-2024): a sintaxe padrão de opções e operandos.
+- Microsoft, [*System.CommandLine overview*](https://learn.microsoft.com/en-us/dotnet/standard/commandline/): a biblioteca usada no exemplo.

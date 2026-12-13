@@ -205,5 +205,8 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Service granularity', def: 'How much of the business a service covers, from monolith to function; a balance between forces that split and forces that merge.', see: 'domains-teams/service-sizing' },
     { term: 'Disintegrators and integrators', def: 'Forces that justify splitting a service (scale, pace of change, security) or merging it (transactions, related data).', see: 'domains-teams/service-sizing' },
     { term: 'Shared persistence', def: 'An antipattern where several services access the same database or table, coupling their deploys.', see: 'domains-teams/service-boundaries' },
+    { term: 'Dependency rule', def: 'The clean architecture constraint: source code only points inward, and the domain knows nothing about database, framework or UI.', see: 'app-architecture/clean-architecture' },
+    { term: 'Vertical slice', def: 'Organizing code by feature, with everything one request needs in a slice, from the endpoint to data access.', see: 'app-architecture/vertical-slice' },
+    { term: 'Checkpoint (batch)', def: 'A record of how far a batch step got, written in the same commit as each chunk, so it can resume where it stopped.', see: 'app-architecture/batch-processing' },
   ]}
 />

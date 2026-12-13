@@ -1,0 +1,146 @@
+---
+title: Batch processing
+description: "Tool-agnostic batch: job, step, chunk, checkpoint and restart, idempotency, partitioning and the batch window, with Spring Batch and .NET as examples."
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **batch** job processes a **finite** set of data in one go, with a start and an end: today's file, this month's policies. The vocabulary is the same in any tool. A **job** has **steps** in sequence; each item step reads, processes and writes in **chunks**, and each chunk is one transaction. At the end of each chunk, a **checkpoint** records how far it got, so a job that crashed can **restart** where it stopped. Because running the same file again repeats work, writes have to be **idempotent**. Large volumes are **partitioned** across several processes, and the job has to fit in its **batch window**.
+</TLDR>
+
+## The problem
+
+Every night the bank delivers the insurer's return file (the bank's daily list of which payment slips were paid) with the day's premium payments: about 2 million lines. The first reconciliation read the whole file, matched it against open installments and wrote everything in a single transaction. One night the process died at line 1.6 million from running out of memory. On the rerun it started from zero, finished after 8 a.m. and delayed policy issuance. Another night, someone reran a resend file with 40,000 lines that had already been processed, and those 40,000 installments were marked paid twice.
+
+## The vocabulary
+
+The concepts below come from the Jakarta Batch specification, an open enterprise Java standard, and appear under other names in almost every batch tool.
+
+| Concept | What it is | In the reconciliation |
+|---|---|---|
+| **Job** | The whole process, with its steps in order | Reconcile the bank's return file |
+| **Job instance** | One logical run of the job; restarting reuses the instance (in Spring Batch, it is identified by its parameters) | Reconciling the file of December 13 |
+| **Execution** | One attempt to run the instance; rerunning creates another execution of the same instance | The 2 a.m. attempt that crashed and the 3 a.m. one that finished |
+| **Step** | An independent phase of the job | Validate the file, reconcile, produce the report |
+| **Chunk** | A block of items read, processed and written in one transaction | 500 lines at a time |
+| **Checkpoint** | A record of how far the step got, written at every chunk | "1,000 lines reconciled" |
+| **Task step** | A step that does not process items, just performs an action | Move the file to the processed folder |
+
+```mermaid
+flowchart LR
+    accTitle: Chunked step cycle: read, process, write and record the checkpoint
+    accDescr: Elements: Read 500 lines, Process each line, Write the chunk, Checkpoint in the same commit, End of file?, no, yes, Step completed.
+    R["Read 500 lines"] --> P["Process each line"]
+    P --> W["Write the chunk"]
+    W --> K[("Checkpoint<br/>in the same commit")]
+    K --> Q{"End of file?"}
+    Q -->|"no"| R
+    Q -->|"yes"| F(["Step completed"])
+```
+
+The cycle of a chunked step: read a chunk, process item by item, write the chunk and record the checkpoint **in the same transaction**. If the process dies mid-chunk, the transaction rolls back the whole chunk, and the checkpoint still points at the end of the previous one. On restart, the step skips what is done and redoes only the lost chunk.
+
+## In code, without a framework
+
+The idea fits in a few lines, with no tool required. This is the reconciliation step, with the checkpoint in a table of the same database:
+
+```csharp
+// Reconcile in chunks of 500 lines, resuming where the last attempt stopped
+int position = ReadCheckpoint(db, instance);
+foreach (var chunk in file.Skip(position).Chunk(500))
+{
+    using var tx = db.BeginTransaction();
+    foreach (var line in chunk)
+        // Idempotent (PostgreSQL and SQLite syntax): the same line is never marked paid twice
+        Execute(tx, """
+            INSERT INTO reconciled_payments (slip_number, amount) VALUES ($n, $a)
+            ON CONFLICT (slip_number) DO NOTHING
+            """, line.SlipNumber, line.Amount);
+    position += chunk.Length;
+    WriteCheckpoint(tx, instance, position); // in the same commit as the chunk
+    tx.Commit();
+}
+```
+
+There are two different safeguards here. The **checkpoint** avoids redoing work when the same job instance restarts, in a new execution. The **unique key** on `slip_number` (the payment slip identifier) prevents a double payment when someone reruns the same file as a new instance, or when the step writes to another system (an API, another database), outside the checkpoint's transaction, and a restart repeats a chunk. For example, with 1,750 lines, a crash after the second chunk leaves 1,000 lines written; the restart writes the remaining 750, and running the file again duplicates nothing.
+
+## In batch tools
+
+Frameworks deliver this cycle ready-made, with an execution repository, restarts and error policies:
+
+| Concept | Jakarta Batch / Spring Batch | .NET without a framework | Data orchestrators (e.g. Airflow) |
+|---|---|---|---|
+| Read, process, write | `ItemReader`, `ItemProcessor`, `ItemWriter` | A loop with `Chunk(n)` | Tasks in a DAG (a task graph with dependencies and no cycles) |
+| Chunk size | Commit interval (`item-count`, 10 items by default in Jakarta Batch) | The `n` in `Chunk` | Data partition per task |
+| Checkpoint | Execution context saved at every commit | A checkpoint table | Task state in the orchestrator |
+| Per-item errors | *Skip* and *retry* limits per exception type | Handling in the loop and a rejects table | Retries per task |
+| Restart | Restart the same job instance | Run again with the same instance key | Rerun from the failed task |
+
+The rule of thumb: with a few simple jobs, a well-written loop is enough. With many jobs, dependencies between them and a need to audit executions, a tool pays for itself.
+
+## Volume, time and errors
+
+- **Window**: the time in which the job can run without getting in anyone's way, such as midnight to 6 a.m. Measure how long the job takes and how fast the volume grows; the job that takes 4 h today blows the 6 h window before volume doubles.
+- **Partitioning**: split the data into independent ranges (by branch, by `slip_number` range) and process each range in parallel, each with its own checkpoint. It works when ranges do not contend for the same records.
+- **Stragglers**: in a partitioned job, the duration is that of the slowest partition. Google's MapReduce handles this by launching backup copies of the last tasks and keeping whichever finishes first; in the original paper, turning the mechanism off made a sort 44% slower.
+- **Bad items**: one malformed line should not take down 2 million. Decide which errors skip the item (and write it to a rejects table) and how many skips are acceptable before the job stops.
+- **Control totals**: at the end, check lines read, reconciled, rejected and the summed amount against the file trailer (the last record, holding the line count and total amount). A mismatch is a reason to alert, not to carry on.
+
+Batch and streaming handle different data: batch assumes a **bounded** set that eventually ends; streaming assumes **unbounded** data that never ends and arrives out of order. When the question is "what happened yesterday", batch is usually simpler and cheaper.
+
+<Pitfall title="Everything in one transaction">
+Writing the whole file in one transaction feels safe, but a failure near the end rolls back hours of work, holds database locks all night and can overflow the transaction log. Write in chunks, with a checkpoint, and accept that the job is partly done until it restarts.
+</Pitfall>
+
+<Pitfall title="A job that cannot run twice">
+If rerunning the job duplicates effects (payments, emails, charges), every failure becomes a manual incident. Make writes idempotent with business keys, and stop two executions of the same instance from running at once, with a lock in the database or the scheduler.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Processing in chunks uses constant memory, whatever the size of the file.',
+    'Checkpoints and idempotency turn failures into restarts, with no manual work.',
+    'Bulk writes and parallelism make large volumes cheaper than processing item by item.',
+  ]}
+  cons={[
+    'Results only appear after the job, hours behind the data.',
+    'Failures show up late, often outside working hours.',
+    'Windows get tight as volume grows.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Periodic files and extracts: bank return files, payroll, monthly billing.',
+    'Recomputing or migrating large volumes of existing data.',
+    'Reports and consolidations where a delay of hours is acceptable.',
+  ]}
+  avoid={[
+    'When the business needs to react in seconds: use events or streaming.',
+    'Individual tasks triggered by users: use a worker with a queue.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a chunk in a batch job?', a: 'A block of items read, processed and written in a single transaction. At the end of each chunk, the checkpoint records how far the step got.' },
+    { q: 'Why must the checkpoint go in the same commit as the chunk?', a: 'So it never points at data that was not written, nor fails to point at data that was. With separate commits, a restart would lose or repeat a chunk.' },
+    { q: 'Checkpoint or idempotency: which protects against running the file twice?', a: 'Idempotency. The checkpoint only applies to restarts of the same job instance; a new instance starts from zero, and only the business key prevents the double payment.' },
+    { q: 'What happens if the job dies in the middle of chunk 3?', a: 'Chunk 3\'s transaction rolls back, the checkpoint stays at the end of chunk 2, and the restart redoes chunk 3 onward.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/background-workers', 'app-architecture/styles-map', 'case-studies/job-scheduler', 'distributed-patterns/idempotent-consumer']} />
+
+## Further reading
+
+- Eclipse Foundation, [*Jakarta Batch*](https://jakarta.ee/specifications/batch/): the open specification for jobs, steps, chunks and restarts.
+- Jeffrey Dean and Sanjay Ghemawat, [*MapReduce: Simplified Data Processing on Large Clusters*](https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/) (OSDI 2004): partitioning, re-execution and backup tasks.
+- Spring, [*Chunk-oriented Processing*](https://docs.spring.io/spring-batch/reference/step/chunk-oriented-processing.html): the read, process and write cycle in a real implementation.
+- Microsoft, [*Background jobs*](https://learn.microsoft.com/en-us/azure/architecture/best-practices/background-jobs): triggers, idempotency and checkpoints in background tasks.

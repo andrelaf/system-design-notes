@@ -1,0 +1,145 @@
+---
+title: Vertical slice
+description: Organizar o código por funcionalidade, com cada pedido do front ao banco numa fatia; como compartilhar pouco, onde o domínio entra e quando preferir camadas.
+level: intermediate
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Numa arquitetura em camadas, uma funcionalidade nova toca um arquivo em cada camada: controller, serviço, repositório, DTO. Na **vertical slice**, o código se organiza por **requisição** (cada comando ou consulta que o sistema atende): tudo que uma funcionalidade precisa, da entrada HTTP ao acesso a dados, fica junto numa **fatia**. A regra de Jimmy Bogard é **minimizar o acoplamento entre fatias e maximizar dentro da fatia**, porque é ao longo de uma funcionalidade que o código muda junto. Cada fatia escolhe a própria implementação: uma consulta pode ser uma projeção direta, e um comando com regras chama o agregado do domínio. Funciona bem com times que sabem refatorar quando o código começa a cheirar mal.
+</TLDR>
+
+## O problema
+
+No sistema de sinistros organizado em camadas, a funcionalidade "listar sinistros abertos" exigiu um método novo no controller, outro no `SinistroService`, outro no `ISinistroRepository`, sua implementação e dois DTOs. Seis arquivos em quatro pastas, para uma consulta de cinco linhas. Pior: o `SinistroService` já tinha 40 métodos de funcionalidades sem relação, e cada mudança arriscava quebrar outra tela.
+
+As camadas agrupam código pelo tipo técnico. Mas as mudanças chegam por funcionalidade: quase nunca alguém muda "todos os repositórios", e quase sempre muda "a aprovação de sinistro".
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Duas fatias independentes, cada uma com seu caminho até o banco
+    accDescr: Elementos: Fatia: aprovar sinistro, Endpoint POST, Handler, Agregado Sinistro, Fatia: listar abertos, Endpoint GET, Handler com projeção, Banco.
+    subgraph F1["Fatia: aprovar sinistro"]
+        E1["Endpoint POST"] --> H1["Handler"] --> D1["Agregado Sinistro"]
+    end
+    subgraph F2["Fatia: listar abertos"]
+        E2["Endpoint GET"] --> H2["Handler com projeção"]
+    end
+    H1 --> DB[("Banco")]
+    H2 --> DB
+```
+
+Cada fatia é dona do próprio caminho até o banco: é o handler que carrega e grava. A aprovação tem regras, então o handler chama o agregado `Sinistro`, que continua sendo o dono das invariantes. A listagem não tem regra nenhuma, então faz uma projeção direta, sem repositório nem entidade. As duas fatias compartilham o banco e o modelo de domínio, mas não compartilham serviços nem DTOs.
+
+## Em código
+
+Uma fatia por arquivo, numa pasta por área de negócio:
+
+```csharp
+// Funcionalidades/Sinistros/AprovarSinistro.cs
+public static class AprovarSinistro
+{
+    public static void Mapear(IEndpointRouteBuilder app) =>
+        app.MapPost("/sinistros/{id:guid}/aprovacao", Tratar);
+
+    static async Task<IResult> Tratar(Guid id, SeguradoraDb db, CancellationToken ct)
+    {
+        var sinistro = await db.Sinistros.FindAsync([id], ct);
+        if (sinistro is null) return Results.NotFound();
+        sinistro.Aprovar();               // a regra continua no agregado
+        await db.SaveChangesAsync(ct);
+        return Results.NoContent();
+    }
+}
+
+// Funcionalidades/Sinistros/ListarSinistrosAbertos.cs
+public static class ListarSinistrosAbertos
+{
+    public sealed record Item(Guid Id, StatusSinistro Status);
+
+    public static void Mapear(IEndpointRouteBuilder app) =>
+        app.MapGet("/sinistros/abertos", Tratar);
+
+    static async Task<List<Item>> Tratar(SeguradoraDb db, CancellationToken ct) =>
+        await db.Sinistros.AsNoTracking()
+            .Where(s => s.Status == StatusSinistro.Aberto)
+            .Select(s => new Item(s.Id, s.Status))   // projeção direta, sem repositório
+            .ToListAsync(ct);
+}
+```
+
+Apagar uma funcionalidade é apagar um arquivo. Mudar a listagem não toca a aprovação. Bibliotecas de mediator, como MediatR, são comuns nesse estilo para enviar o pedido ao handler, mas não são obrigatórias: endpoints de minimal API que chamam o handler diretamente, como acima, dão o mesmo resultado.
+
+A divisão em comandos (mudam estado) e consultas (só leem) aparece naturalmente: cada fatia é uma coisa ou outra. É uma forma leve de [CQRS](../../distributed-patterns/cqrs/), sem bancos separados.
+
+## Camadas ou fatias?
+
+| Critério | Camadas, clean | Vertical slice |
+|---|---|---|
+| **Unidade de organização** | Tipo técnico (controller, serviço, repositório) | Funcionalidade (pedido) |
+| **Funcionalidade nova** | Um arquivo em cada camada | Um arquivo ou uma pasta |
+| **Abstrações compartilhadas** | Muitas: repositórios, serviços | Poucas: o domínio e a infraestrutura básica |
+| **Onde mora a regra** | Entidades e casos de uso | No agregado, quando há regra; no handler, quando é simples |
+| **Risco típico** | Camadas de repasse, serviços gigantes | Duplicação entre fatias, regras espalhadas em handlers |
+
+Os dois não se excluem: muitas equipes usam fatias verticais na borda e um núcleo de domínio no estilo clean para as regras ricas. O que a fatia elimina são as camadas que só repassam dados.
+
+## Compartilhar com cuidado
+
+Duas fatias com código parecido não são motivo imediato para extrair um serviço comum. A duplicação pequena é mais barata que um acoplamento errado. Extraia quando a mesma **regra de negócio** aparecer em mais de uma fatia: ela vai para o agregado ou para um serviço de domínio, que as duas fatias chamam. Infraestrutura (logging, autenticação, validação, transação) entra como comportamento transversal, por middleware ou filtro de endpoint, não copiada em cada handler.
+
+<Pitfall title="Regra de negócio dentro do handler">
+Sem um domínio para chamar, cada handler implementa sua versão da regra: a aprovação pelo app checa o limite da cobertura, a aprovação em lote esquece. Fatias simples são ótimas para consultas, mas comandos que mexem em invariantes devem passar pelo agregado.
+</Pitfall>
+
+<Pitfall title="Fatias sem refatoração">
+O estilo assume que o time percebe quando um handler cresceu demais e refatora: extrai o modelo de domínio, divide a fatia, move a regra. Sem essa disciplina, cada fatia vira um script longo e diferente das outras. Revise handlers grandes nas revisões de código, como revisaria uma classe grande.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Uma funcionalidade nova ou removida toca um lugar só, sem efeito nas outras.',
+    'Cada fatia escolhe a implementação mais simples que resolve, do SQL direto ao agregado.',
+    'Menos abstrações compartilhadas significa menos acoplamento acidental entre telas.',
+  ]}
+  cons={[
+    'Exige maturidade para reconhecer duplicação de regra e refatorar a tempo.',
+    'Sem convenções, as fatias ficam inconsistentes entre si.',
+    'Regras de negócio que valem para várias fatias ainda precisam de um modelo de domínio bem feito.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Aplicações com muitas funcionalidades independentes, como portais e back-offices.',
+    'Sistemas com muitas consultas e poucas regras complexas.',
+    'Junto com um núcleo de domínio, para a parte de consultas e comandos simples.',
+  ]}
+  avoid={[
+    'Times sem hábito de refatorar: as fatias degeneram em scripts longos.',
+    'Domínios em que quase toda funcionalidade mexe nas mesmas invariantes centrais.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma vertical slice?', a: 'Uma fatia do sistema que contém tudo que um pedido precisa, da entrada ao acesso a dados, organizada por funcionalidade e não por camada técnica.' },
+    { q: 'Por que acoplar dentro da fatia e não entre fatias?', a: 'Porque o código muda junto ao longo de uma funcionalidade. Agrupar o que muda junto reduz o impacto de cada mudança nas outras funcionalidades.' },
+    { q: 'Handler com projeção direta ou chamada ao agregado?', a: 'Projeção direta para consultas sem regra. Chamada ao agregado para comandos que mudam estado e precisam proteger invariantes.' },
+    { q: 'O que acontece se cada fatia reimplementa a regra de aprovação?', a: 'As versões divergem e o sistema aprova sinistros com regras diferentes conforme a tela. A regra deve ficar no agregado, chamado por todas as fatias.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/clean-architecture', 'app-architecture/styles-map', 'distributed-patterns/cqrs', 'domains-teams/tactical-ddd']} />
+
+## Para aprofundar
+
+- Jimmy Bogard, [*Vertical Slice Architecture*](https://www.jimmybogard.com/vertical-slice-architecture/) (2018): o artigo que nomeou o estilo.
+- Microsoft, [*Minimal APIs overview*](https://learn.microsoft.com/en-us/aspnet/core/fundamentals/minimal-apis/overview): endpoints mínimos, que combinam bem com fatias.

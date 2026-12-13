@@ -1,0 +1,164 @@
+---
+title: Workers e tarefas em segundo plano
+description: "Tirar trabalho longo da requisição com Web-Queue-Worker: gatilhos, ack depois do trabalho, novas tentativas, DLQ, desligamento gracioso e um worker em .NET."
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **worker** é um processo separado da aplicação web que executa tarefas em segundo plano. No estilo **Web-Queue-Worker**, a parte web recebe o pedido, coloca uma mensagem numa **fila** e responde na hora; o worker consome a fila no seu ritmo e pode escalar pela profundidade dela (quantas mensagens esperam). O gatilho é uma **mensagem**, um evento de outro sistema ou uma **agenda**. Como a maioria das filas entrega pelo menos uma vez, e a mesma mensagem pode chegar repetida, a tarefa precisa ser **idempotente**, a confirmação (**ack**) só vem depois do trabalho feito, e mensagens que falham demais vão para uma fila de mensagens mortas (**DLQ**). Ao receber o sinal de desligamento, o worker termina ou devolve o item atual.
+</TLDR>
+
+## O problema
+
+Na vistoria digital, gerar o laudo de um sinistro leva de 20 s a 2 min: baixar as fotos, chamar o serviço de análise de imagem, montar o PDF e anexar. A primeira versão fazia isso dentro do `POST /vistorias`. O app do segurado esperava, o balanceador cortava a conexão em 60 s, e o segurado reenviava, gerando laudos duplicados. Num deploy, as instâncias do servidor foram reiniciadas com dezenas de laudos pela metade, que ninguém retomou.
+
+## Como funciona
+
+```mermaid
+sequenceDiagram
+    accTitle: API responde 202 e o worker gera o laudo a partir da fila
+    accDescr: Participantes: App do segurado, API web, Fila, Worker. Passos: App do segurado → API web: POST /vistorias, API web → Fila: publica GerarLaudo, API web → App do segurado: 202 Accepted + /vistorias/123, Fila → Worker: entrega GerarLaudo, Worker → Worker: gera o laudo (idempotente), Worker → Fila: ack, App do segurado → API web: GET /vistorias/123, API web → App do segurado: status: concluída.
+    participant A as App do segurado
+    participant W as API web
+    participant Q as Fila
+    participant K as Worker
+    A->>W: POST /vistorias
+    W->>Q: publica GerarLaudo
+    W-->>A: 202 Accepted + /vistorias/123
+    Q->>K: entrega GerarLaudo
+    K->>K: gera o laudo (idempotente)
+    K->>Q: ack
+    A->>W: GET /vistorias/123
+    W-->>A: status: concluída
+```
+
+A API responde `202 Accepted` com o endereço do status, e o app consulta esse endereço (ou recebe uma notificação) quando o laudo fica pronto. A web e o worker não compartilham memória nem sessão: só a fila e o banco. Isso deixa cada parte escalar sozinha: a web pelo número de requisições, o worker pelo tamanho da fila.
+
+## Gatilhos
+
+| Gatilho | Exemplo | Cuidado |
+|---|---|---|
+| **Mensagem numa fila** | `GerarLaudo` publicado pela API | Entregas repetidas; ordem não garantida |
+| **Evento de outro sistema** | Arquivo novo no armazenamento de objetos, mudança no banco | O evento pode chegar antes do dado estar visível |
+| **Agenda** | Expirar propostas não aceitas a cada hora | Duas instâncias disparando a mesma rotina ao mesmo tempo |
+
+Para tarefas agendadas, garanta que só uma instância execute cada disparo, com uma trava no banco ou um [agendador dedicado](../../case-studies/job-scheduler/). Se a tarefa agendada processa um volume grande com começo e fim, ela é um [batch](../batch-processing/), e precisa de blocos e checkpoint.
+
+## Um worker em .NET
+
+Em .NET, um worker é uma classe que herda de `BackgroundService` e implementa `ExecuteAsync`. O host chama o método ao iniciar e cancela o token ao desligar:
+
+```csharp
+public sealed class VistoriaWorker(
+    IFilaDeVistorias fila, IProcessadorDeVistoria processador, ILogger<VistoriaWorker> log) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken parar)
+    {
+        await foreach (var msg in fila.Ler(parar))
+        {
+            try
+            {
+                await processador.Processar(msg.Conteudo, parar);   // precisa ser idempotente
+                await fila.Confirmar(msg, parar);                   // ack só depois de terminar
+            }
+            catch (OperationCanceledException) when (parar.IsCancellationRequested)
+            {
+                break;      // desligando: sem ack, a mensagem volta para a fila
+            }
+            catch (Exception ex) when (msg.Tentativas >= 5)
+            {
+                log.LogError(ex, "Vistoria {Id} falhou {N} vezes; indo para a DLQ", msg.Id, msg.Tentativas);
+                await fila.MandarParaDlq(msg, parar);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "Vistoria {Id} falhou; nova tentativa", msg.Id);
+                await fila.Devolver(msg, parar);
+            }
+        }
+    }
+}
+
+// Registro no host
+builder.Services.AddHostedService<VistoriaWorker>();
+```
+
+Três decisões estão no código. A **confirmação depois do trabalho** garante que uma queda no meio não perca a mensagem; o preço é que ela pode ser processada de novo, e por isso o processamento é idempotente (o laudo é gravado com a chave do sinistro). As **novas tentativas limitadas** evitam que uma foto corrompida volte para sempre. E o **cancelamento** no desligamento interrompe o item atual sem confirmá-lo; a fila o entrega de novo, e como o processamento é idempotente, refazer do começo é seguro.
+
+Em produção, o tempo entre o sinal de desligamento (SIGTERM, no Kubernetes) e o encerramento forçado é limitado, 30 s por padrão no Kubernetes. Um laudo de 2 min não cabe nesse prazo: ou ele é dividido em passos menores com checkpoint, ou o prazo de desligamento é aumentado.
+
+## Problemas resolvidos
+
+**1. Dois workers, um e-mail.** O worker de notificações envia o e-mail de "sinistro aprovado" e cai antes do ack. Outra instância recebe a mesma mensagem. O segurado recebe dois e-mails?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Sem cuidado, sim: a entrega é pelo menos uma vez. Registre o envio numa tabela com a chave `(sinistroId, tipo de notificação)` antes de confirmar. Ao receber a mensagem, o worker checa a tabela e, se o envio já foi registrado, só confirma. Ainda sobra uma janela pequena (enviar e cair antes de registrar), que se fecha só se o provedor de e-mail aceitar uma chave de idempotência.
+
+</details>
+
+**2. Fila crescendo.** Depois de uma chuva de granizo, a fila de laudos passou de 50 para 30 mil mensagens. Basta subir o número de workers de 3 para 60, cada um com 10 laudos em paralelo?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Só se o que está atrás dos workers aguentar. O serviço de análise de imagem aceita 200 chamadas simultâneas; 60 workers com 10 laudos cada mandariam 600, três vezes o limite, e transformariam o atraso em erros. O teto é de 20 workers (200 ÷ 10). Com laudos de cerca de 1 min, isso dá uns 200 laudos por minuto, e a fila de 30 mil zera em cerca de 2,5 h. Escale pelo tamanho da fila, mas com um teto definido pela capacidade da dependência.
+
+</details>
+
+<Pitfall title="Ack antes do trabalho">
+Confirmar a mensagem assim que ela chega e só depois processar parece mais rápido, mas qualquer queda no meio perde a tarefa sem deixar rastro. Confirme depois do trabalho e torne o processamento idempotente.
+</Pitfall>
+
+<Pitfall title="Worker escondido na web">
+Rodar tarefas em segundo plano dentro do mesmo processo da API economiza uma implantação, mas o trabalho pesado disputa CPU com as requisições e morre a cada deploy da web. Quando as tarefas crescem, separe o worker em seu próprio processo, com sua própria escala.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'A API responde rápido, mesmo quando o trabalho leva minutos.',
+    'Web e worker escalam separadamente, cada um pela sua carga.',
+    'Picos viram fila: o trabalho atrasa, mas não se perde.',
+  ]}
+  cons={[
+    'O resultado chega depois; o cliente precisa acompanhar o status.',
+    'Entregas repetidas exigem idempotência em toda tarefa.',
+    'Mais uma peça para monitorar: profundidade da fila, idade da mensagem mais antiga e DLQ.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Tarefas que levam mais que poucos segundos: documentos, mídia, integrações lentas.',
+    'Trabalho que pode esperar, como e-mails, notificações e recálculos.',
+    'Picos de carga que podem ser absorvidos por uma fila.',
+  ]}
+  avoid={[
+    'Quando o usuário precisa do resultado para continuar a mesma tela.',
+    'Volumes grandes com começo e fim definidos: aí o estilo é batch.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é o estilo Web-Queue-Worker?', a: 'Uma parte web que recebe pedidos e publica mensagens numa fila, e um worker separado que consome a fila e faz o trabalho demorado, cada um escalando sozinho.' },
+    { q: 'Por que confirmar a mensagem só depois do trabalho?', a: 'Para que uma queda no meio não perca a tarefa: sem ack, a fila entrega de novo. O custo é processar a mesma mensagem mais de uma vez, então a tarefa precisa ser idempotente.' },
+    { q: 'Worker na mesma aplicação web ou em processo separado?', a: 'Separado quando as tarefas são pesadas ou longas: elas param de disputar CPU com as requisições, escalam pela fila e não morrem a cada deploy da web.' },
+    { q: 'O que acontece se uma mensagem falha sempre e não há limite de tentativas?', a: 'Ela volta para a fila sem fim, gasta recursos e pode atrasar as outras. Limite as tentativas e mande a mensagem para uma DLQ monitorada.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/batch-processing', 'app-architecture/pipes-filters', 'distributed-patterns/idempotent-consumer', 'communication/messaging']} />
+
+## Para aprofundar
+
+- Microsoft, [*Web-Queue-Worker architecture style*](https://learn.microsoft.com/en-us/azure/architecture/guide/architecture-styles/web-queue-worker): componentes, benefícios e desafios.
+- Microsoft, [*Worker services in .NET*](https://learn.microsoft.com/en-us/dotnet/core/extensions/workers): `BackgroundService`, ciclo de vida e implantação.
+- Microsoft, [*Competing Consumers pattern*](https://learn.microsoft.com/en-us/azure/architecture/patterns/competing-consumers): vários workers consumindo a mesma fila.

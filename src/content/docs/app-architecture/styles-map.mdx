@@ -1,0 +1,117 @@
+---
+title: Mapa dos estilos de arquitetura
+description: O que é um estilo de arquitetura, os dois eixos de escolha (como o código se organiza e como o trabalho chega) e qual estilo serve para cada caso.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **estilo de arquitetura** é um conjunto de restrições sobre os componentes e suas conexões, como "dependências só apontam para dentro", que dão ao sistema propriedades previsíveis. A escolha tem **dois eixos**. O primeiro é **como o trabalho chega**: uma requisição por vez (API), um fluxo de etapas (pipes and filters), um volume grande de uma vez (batch), tarefas em segundo plano (worker) ou uma pessoa no terminal (CLI). O segundo é **como o código se organiza por dentro**: com o domínio protegido no centro (clean, hexagonal) ou em fatias por funcionalidade (vertical slice). Um mesmo sistema combina vários estilos.
+</TLDR>
+
+## O problema
+
+A seguradora tem um sistema de sinistros com uma API, uma rotina noturna que concilia os pagamentos com o arquivo de retorno do banco, um processamento das fotos da vistoria e uma ferramenta de linha de comando que o time de operação usa para reprocessar sinistros. No começo, tudo foi escrito do mesmo jeito: controllers que chamam serviços que chamam repositórios.
+
+O resultado foi ruim em cada ponta. A conciliação carregava 2 milhões de linhas em memória pelo mesmo serviço da API e caía no meio sem saber onde parou. As fotos eram processadas dentro da requisição de upload, que estourava o tempo limite. A ferramenta de operação copiava regras da API e divergia dela. Cada tipo de trabalho tem uma forma, e o estilo precisa respeitar essa forma.
+
+## Como funciona
+
+Roy Fielding define estilo como um conjunto coordenado de restrições sobre os elementos da arquitetura e suas relações. O ponto central é que cada restrição troca liberdade por uma propriedade: proibir o domínio de conhecer o banco deixa o domínio testável, e obrigar cada etapa a falar só por canal permite trocar e escalar etapas sozinhas.
+
+```mermaid
+flowchart LR
+    accTitle: Escolha do estilo pela forma como o trabalho chega e pela organização do código
+    accDescr: Elementos: Como o trabalho chega?, uma requisição, resposta na hora, API ou aplicação web, fluxo de etapas independentes, Pipes and filters, volume grande, com começo e fim, Batch, tarefa longa, fora da requisição, Worker, pessoa ou script no terminal, CLI, Como organizar o código?, domínio rico, vida longa, Clean ou hexagonal, muitas funcionalidades independentes, Vertical slice.
+    Q{"Como o trabalho chega?"}
+    Q -->|"uma requisição, resposta na hora"| A["API ou aplicação web"]
+    Q -->|"fluxo de etapas independentes"| P["Pipes and filters"]
+    Q -->|"volume grande, com começo e fim"| B["Batch"]
+    Q -->|"tarefa longa, fora da requisição"| W["Worker"]
+    Q -->|"pessoa ou script no terminal"| C["CLI"]
+    A --> O{"Como organizar o código?"}
+    W --> O
+    C --> O
+    P --> O
+    B --> O
+    O -->|"domínio rico, vida longa"| CL["Clean ou hexagonal"]
+    O -->|"muitas funcionalidades independentes"| VS["Vertical slice"]
+```
+
+O diagrama mostra os dois eixos. O primeiro decide a forma de execução: quem dispara o trabalho, quanto dado entra de uma vez e quanto tempo ele pode levar. O segundo decide a organização interna do código de qualquer uma dessas formas, e pesa mais nas que executam regras de negócio. A API, o worker e a CLI da seguradora podem compartilhar o mesmo núcleo em estilo clean, cada um como um adaptador de entrada diferente.
+
+## Os estilos lado a lado
+
+| Estilo | Restrição principal | Quem dispara | Na seguradora |
+|---|---|---|---|
+| **Camadas** | Cada camada só depende da camada de baixo, até a de dados | Qualquer entrada | O sistema de sinistros original |
+| **Clean, hexagonal, onion** | Dependências apontam para o domínio; infraestrutura fica na borda | Qualquer entrada | O núcleo de regulação de sinistros |
+| **Vertical slice** | Cada funcionalidade é uma fatia completa; pouco compartilhamento entre fatias | Qualquer entrada; cada fatia atende um tipo de requisição | Telas de consulta e cadastros simples |
+| **Pipes and filters** | Cada etapa faz uma coisa e só fala com a próxima por um canal | Chegada de dados | Fotos: redimensionar, ler placa, classificar |
+| **Batch** | Processa um conjunto finito, em blocos, com ponto de retomada | Agenda ou chegada de um arquivo | Conciliação do arquivo de retorno do banco |
+| **Worker** | Processo separado consome tarefas de uma fila, fora do pedido | Mensagem ou agenda | Gerar o laudo da vistoria |
+| **CLI** | Interface de texto composável: argumentos, saída padrão, código de saída | Pessoa ou script | Reprocessar sinistros, conciliar um arquivo à mão |
+
+## Como combinar
+
+Os estilos não competem: um sistema real usa vários, e a pergunta certa é qual forma cada parte tem.
+
+- **Núcleo único, várias entradas**: a regra de aprovação mora no núcleo (clean). A API, o worker e a CLI são adaptadores que chamam o mesmo caso de uso. Ninguém copia regra.
+- **Fatias por cima do núcleo**: funcionalidades de consulta e CRUD viram fatias verticais simples; as que mexem em regras do agregado chamam o domínio.
+- **Execução fora do pedido**: o que demora mais que alguns segundos sai da requisição e vai para um worker ou um batch. A API responde `202 Accepted` e o cliente acompanha o status.
+- **Etapas com ritmos diferentes**: quando partes do processamento escalam de forma diferente, um pipeline de filtros separados por filas deixa cada etapa crescer sozinha.
+
+<Pitfall title="Um estilo para tudo">
+Usar a mesma estrutura de controller, serviço e repositório para API, rotina noturna e ferramenta de terminal ignora a forma de cada trabalho. O batch fica sem ponto de retomada, o upload fica preso esperando o processamento e a ferramenta de terminal copia regras. Escolha o estilo pela forma de execução e compartilhe só o núcleo.
+</Pitfall>
+
+<Pitfall title="Estilo pelo nome, sem a restrição">
+Criar pastas chamadas `Domain` e `Infrastructure` não faz um sistema clean se o domínio ainda referencia o ORM. O que define o estilo é a restrição respeitada, não a estrutura de pastas. Verifique as dependências reais, de preferência com um teste de arquitetura no build (um teste automatizado que falha se o domínio referenciar o ORM ou outro pacote de infraestrutura).
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Nomear o estilo deixa explícitas as restrições e as propriedades que o time quer garantir.',
+    'Separar forma de execução e organização do código permite combinar estilos sem conflito.',
+    'Um núcleo compartilhado por API, worker e CLI evita regras duplicadas e divergentes.',
+  ]}
+  cons={[
+    'Cada estilo extra traz um tipo de implantação, de monitoração e de falha para operar.',
+    'Restrições custam código: portas, adaptadores, canais e pontos de retomada a mais.',
+    'Escolher pelo modismo, e não pela forma do trabalho, traz o custo sem o benefício.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Ao começar um sistema, para decidir como cada parte executa e como o código se organiza.',
+    'Quando uma rotina lenta está presa dentro de requisições síncronas.',
+    'Quando a mesma regra aparece copiada na API, em rotinas e em scripts.',
+  ]}
+  avoid={[
+    'Como checklist para usar todos os estilos: um sistema pequeno pode ser só uma API simples.',
+    'Para justificar reescritas: um estilo novo entra pela parte que mais dói, aos poucos.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um estilo de arquitetura?', a: 'Um conjunto de restrições sobre os componentes e as conexões entre eles. Cada restrição troca liberdade por uma propriedade, como testabilidade ou escala independente.' },
+    { q: 'Por que separar "como o trabalho chega" de "como o código se organiza"?', a: 'Porque são decisões independentes: uma API, um worker e uma CLI podem compartilhar o mesmo núcleo clean, cada um como um adaptador de entrada diferente.' },
+    { q: 'Worker ou batch para processar 2 milhões de linhas de um arquivo diário?', a: 'Batch: é um conjunto finito, com começo e fim, que precisa de blocos e ponto de retomada. Worker serve para tarefas avulsas que chegam continuamente por uma fila.' },
+    { q: 'O que acontece se a ferramenta de terminal reimplementa a regra de aprovação?', a: 'As duas versões divergem com o tempo e a operação aprova sinistros com regras diferentes da API. A CLI deve chamar o mesmo caso de uso do núcleo.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/clean-architecture', 'app-architecture/batch-processing', 'app-architecture/background-workers', 'architecture/monolith-microservices']} />
+
+## Para aprofundar
+
+- Roy Fielding, [*Software Architecture*](https://ics.uci.edu/~fielding/pubs/dissertation/software_arch.htm) (2000): capítulo 1 da tese, com a definição de estilo como conjunto de restrições.
+- David Garlan e Mary Shaw, [*An Introduction to Software Architecture*](https://www.cs.cmu.edu/afs/cs/project/able/ftp/intro_softarch/intro_softarch.pdf) (1994): o catálogo clássico de estilos, com pipes and filters e camadas.
+- Microsoft, [*Architecture styles*](https://learn.microsoft.com/en-us/azure/architecture/guide/architecture-styles/): guia de estilos para aplicações em nuvem.

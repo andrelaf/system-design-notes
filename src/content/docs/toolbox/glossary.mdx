@@ -205,5 +205,8 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Granularidade de serviço', def: 'Quanto do negócio um serviço cobre, do monólito à função; é um equilíbrio entre forças que dividem e forças que juntam.', see: 'domains-teams/service-sizing' },
     { term: 'Desintegradores e integradores', def: 'Forças que justificam dividir um serviço (escala, ritmo de mudança, segurança) ou juntá-lo (transações, dados relacionados).', see: 'domains-teams/service-sizing' },
     { term: 'Persistência compartilhada', def: 'Antipadrão em que vários serviços acessam o mesmo banco ou a mesma tabela, acoplando seus deploys.', see: 'domains-teams/service-boundaries' },
+    { term: 'Regra de dependência', def: 'Restrição da clean architecture: o código-fonte só aponta para dentro, e o domínio não conhece banco, framework nem UI.', see: 'app-architecture/clean-architecture' },
+    { term: 'Vertical slice', def: 'Organização do código por funcionalidade, com tudo que um pedido precisa numa fatia, do endpoint ao acesso a dados.', see: 'app-architecture/vertical-slice' },
+    { term: 'Checkpoint (lote)', def: 'Registro de até onde um step de lote chegou, gravado no mesmo commit de cada bloco, para retomar de onde parou.', see: 'app-architecture/batch-processing' },
   ]}
 />

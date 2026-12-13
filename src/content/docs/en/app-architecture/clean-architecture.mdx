@@ -1,0 +1,168 @@
+---
+title: Layers, hexagonal, onion and clean
+description: "From layered architecture to the dependency rule: ports and adapters, onion and clean architecture, with a C# use case and when the cost pays off."
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In a traditional **layered** architecture, business logic depends on the data layer, so swapping the database or testing the rule without it is hard. **Hexagonal** (ports and adapters), **onion** and **clean** are variations of one idea: the domain sits at the center and knows nothing outside it, and infrastructure depends on it, not the other way round. That is the **dependency rule**: source code only points inward. The core declares **ports** (interfaces), and the edge has **adapters** that implement them for HTTP, databases, queues or tests. It pays off in rich, long-lived domains; for simple CRUD it is ceremony.
+</TLDR>
+
+## The problem
+
+In the claims system, approval started in a `ClaimService` that received the `DbContext`, built SQL, called the payment provider's API and returned an `IActionResult`. Testing the rule "the payout never exceeds the coverage limit" required a database and a mocked API. When the insurer switched payment providers, the change touched the approval rule, because both lived in the same method.
+
+The business layer depended on the data layer, which depended on the framework. Any change at the edge cut through the center.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Edge adapters depending on the core, which declares the IClaims port
+    accDescr: Elements: Edge: adapters, HTTP endpoint, Terminal command, EF Core repository, In-memory repository, Core, Use case ApproveClaim, Port IClaims, Claim entity, implements.
+    subgraph EX["Edge: adapters"]
+        HTTP["HTTP endpoint"]
+        CLI["Terminal command"]
+        EF["EF Core repository"]
+        FAKE["In-memory repository"]
+    end
+    subgraph NU["Core"]
+        UC["Use case<br/>ApproveClaim"]
+        PT["Port IClaims"]
+        DO["Claim entity"]
+    end
+    HTTP --> UC
+    CLI --> UC
+    UC --> DO
+    UC --> PT
+    EF -. "implements" .-> PT
+    FAKE -. "implements" .-> PT
+```
+
+Every dependency arrow enters the core. The use case uses the `IClaims` port, an interface **defined in the core**. The EF Core repository and the in-memory repository used in tests live at the edge and implement that port. At run time, control flows from the use case to the repository and on to the database, but source code points from the EF Core repository to the core: that is **dependency inversion**.
+
+The three variations say nearly the same thing with different names:
+
+| Variation | Author and year | Emphasis |
+|---|---|---|
+| **Hexagonal** (ports and adapters) | Alistair Cockburn, 2005 | The application is driven equally by people, programs, tests or scripts. **Primary** or driving ports (for whoever drives the application) and **secondary** or driven ports (for what the application drives, such as the database) |
+| **Onion** | Jeffrey Palermo, 2008 | All coupling points to the center; the domain model in the middle, repository interfaces in the core, infrastructure and UI in the outer shell |
+| **Clean** | Robert C. Martin, 2012 | Four circles (entities, use cases, interface adapters, frameworks and drivers), which may be more, and an explicit dependency rule |
+
+## In code
+
+The core references no EF Core, no ASP.NET and no infrastructure package:
+
+```csharp
+// Core
+public interface IClaims                          // secondary (output) port, defined in the core
+{
+    Task<Claim?> Get(Guid id, CancellationToken ct);
+    Task Save(Claim claim, CancellationToken ct);
+}
+
+public sealed record ApproveClaimCommand(Guid ClaimId);
+
+public sealed class ApproveClaim(IClaims claims)  // use case
+{
+    public async Task<Result> Execute(ApproveClaimCommand command, CancellationToken ct)
+    {
+        var claim = await claims.Get(command.ClaimId, ct);
+        if (claim is null) return Result.NotFound;
+        claim.Approve();                              // the rule (payout up to the limit) lives in the aggregate
+        await claims.Save(claim, ct);
+        return Result.Ok;
+    }
+}
+```
+
+The edge translates the outside world for the core. The endpoint turns HTTP into a command and the result into a status; the repository turns the aggregate into rows:
+
+```csharp
+// Output adapter
+public sealed class EfClaims(InsuranceDb db) : IClaims
+{
+    public async Task<Claim?> Get(Guid id, CancellationToken ct) =>
+        await db.Claims.FindAsync([id], ct);
+    public Task Save(Claim claim, CancellationToken ct) =>
+        db.SaveChangesAsync(ct);                      // EF already tracks the claim loaded in Get
+}
+
+// Composition root: the only place that knows both core and adapters
+builder.Services.AddScoped<IClaims, EfClaims>();
+builder.Services.AddScoped<ApproveClaim>();
+
+// Input adapter
+app.MapPost("/claims/{id:guid}/approval",
+    async (Guid id, ApproveClaim useCase, CancellationToken ct) =>
+        await useCase.Execute(new(id), ct) switch
+        {
+            Result.Ok => Results.NoContent(),
+            _ => Results.NotFound(),
+        });
+```
+
+In tests, an `InMemoryClaims` implements the same port, and the use case runs with no database or server. At the insurer, the operations terminal tool is another input adapter calling the same `ApproveClaim`.
+
+Only simple structures cross the boundary: the command, the result, DTOs (data-only objects with no behavior). Database types (rows, `DbContext`, `IQueryable`) and HTTP objects do not enter the core, and the domain entity does not leave raw in the HTTP response. EF can map the entity, as long as the mapping configuration stays in infrastructure.
+
+## Projects and enforcement
+
+In .NET, the usual split is into projects: `Core` (entities, use cases, ports), `Infrastructure` (EF Core, HTTP clients, queues), which references the core, and `Web`, which references the core and infrastructure and wires everything at the composition root. The compiler then stops the core from using infrastructure, because no reference exists in that direction. An architecture test in the build, which fails if the core references an infrastructure package, guards the rule against slips.
+
+<Pitfall title="Pass-through layers">
+Creating a controller, application service, use case, domain service and repository for a form that only saves what it receives produces five files passing the same data along. The dependency rule does not require empty layers: if there is no rule to protect, a simple slice does the job (see [vertical slice](../vertical-slice/)).
+</Pitfall>
+
+<Pitfall title="A port shaped like the database">
+A port such as `IRepository<T>` exposing `IQueryable<T>` leaks the ORM into the core: the use case starts building queries that only work with that provider. Design the port in domain vocabulary (`Get`, `OpenClaimsFor(policyholder)`) and keep the query in the implementation.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Business rules run and are tested without a database, server or network.',
+    'Swapping database, provider or framework changes only one adapter, without touching the core.',
+    'API, worker and CLI share the same use cases, without copying rules.',
+  ]}
+  cons={[
+    'More types and mappings: ports, DTOs and adapters for each edge.',
+    'In CRUD applications, the layers just pass data along and hide what matters.',
+    'Abstractions designed too early may not fit when the second implementation shows up.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Domains with rich rules and a long life, such as the claims core.',
+    'When the same rule must be triggered by API, queue, schedule and terminal.',
+    'When providers and infrastructure change more often than the business.',
+  ]}
+  avoid={[
+    'Forms and queries with no rules: the ceremony costs more than it returns.',
+    'Prototypes and short-lived systems.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does the dependency rule say?', a: 'That source code only points inward: the core knows nothing about the edge, and database, framework and UI depend on it, never the reverse.' },
+    { q: 'Why is the port defined in the core and not in infrastructure?', a: 'Because that is what inverts the dependency: the core states what it needs, and infrastructure adapts. If the interface lived in infrastructure, the core would depend on it.' },
+    { q: 'Hexagonal or clean architecture?', a: 'They are the same idea with different emphasis: hexagonal speaks of ports and adapters; clean names four circles and the dependency rule. Pick the vocabulary the team understands.' },
+    { q: 'What happens if the use case receives an IQueryable from the ORM?', a: 'The ORM leaks into the core: queries depend on the provider, the in-memory test stops being valid, and swapping the database touches the rule again.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/styles-map', 'app-architecture/vertical-slice', 'domains-teams/tactical-ddd', 'domains-teams/aggregates-persistence']} />
+
+## Further reading
+
+- Alistair Cockburn, [*Hexagonal Architecture*](https://alistair.cockburn.us/hexagonal-architecture/) (2005): the original ports and adapters text.
+- Jeffrey Palermo, [*The Onion Architecture: part 1*](https://jeffreypalermo.com/2008/07/the-onion-architecture-part-1/) (2008).
+- Robert C. Martin, [*The Clean Architecture*](https://blog.cleancoder.com/uncle-bob/2012/08/13/the-clean-architecture.html) (2012): the circles and the dependency rule.
+- Microsoft, [*Common web application architectures*](https://learn.microsoft.com/en-us/dotnet/architecture/modern-web-apps-azure/common-web-application-architectures): the project split in .NET.

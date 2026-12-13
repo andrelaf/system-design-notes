@@ -1,0 +1,141 @@
+---
+title: Pipes and filters
+description: Dividir um processamento em etapas independentes ligadas por canais, do pipe do Unix ao pipeline com filas; backpressure, ordem, idempotência e falhas.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Pipes and filters** divide um processamento em **filtros**, etapas que fazem uma coisa só, ligadas por **pipes**, canais que levam a saída de uma à entrada da próxima. Cada filtro só conhece o formato do que recebe e do que entrega, então dá para trocar, reordenar e escalar etapas sozinhas. É o mesmo estilo do `|` do Unix, e pode rodar num processo só (canais em memória) ou distribuído (filas entre serviços). A **vazão é a da etapa mais lenta**, e por isso o estilo precisa de **backpressure** (frear quem produz rápido demais), etapas **idempotentes** e um lugar para as mensagens que não conseguem ser processadas.
+</TLDR>
+
+## O problema
+
+Na vistoria digital da seguradora, cada foto enviada passa por quatro passos: reduzir a imagem, ler a placa do carro, classificar os danos e anexar ao sinistro. A primeira versão fazia tudo num método só, dentro do upload. Ler a placa leva cerca de 2 s por foto, então o app ficava esperando. Depois de uma chuva de granizo, chegaram milhares de vistorias em poucas horas, e o servidor inteiro precisou escalar só por causa da leitura de placa, e trocar o fornecedor de leitura de placas exigiu mexer no método que fazia tudo.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Pipeline de fotos em quatro filtros ligados por canais, com fila de falhas
+    accDescr: Elementos: Foto enviada, canal, Reduzir, Ler placa, Classificar danos, Anexar ao sinistro, falhou 5 vezes, DLQ: mensagens com falha.
+    F(["Foto enviada"]) -->|"canal"| R["Reduzir"]
+    R -->|"canal"| L["Ler placa"]
+    L -->|"canal"| C["Classificar danos"]
+    C -->|"canal"| A["Anexar ao sinistro"]
+    L -. "falhou 5 vezes" .-> DL[["DLQ: mensagens<br/>com falha"]]
+```
+
+Cada filtro lê do canal de entrada, faz seu passo e escreve no canal de saída. Filtros costumam ser **sem estado**: tudo que precisam vem na mensagem. Isso permite rodar várias instâncias do filtro lento (ler placa) e uma só dos rápidos.
+
+O contrato de um filtro não é só o formato da mensagem. Ele inclui os efeitos colaterais (o anexo grava no sinistro) e as garantias (a leitura de placa pode devolver "sem placa"). Dois filtros com o mesmo formato de entrada e saída não são intercambiáveis se fazem coisas diferentes com o mundo de fora.
+
+## Num processo só
+
+Dentro de um serviço, canais em memória bastam. Em .NET, `System.Threading.Channels` com capacidade limitada já dá backpressure: quando o canal está cheio, quem escreve espera.
+
+```csharp
+// Um filtro: lê da entrada, aplica um passo, escreve na saída e fecha a saída no fim
+static async Task Filtro<TEntrada, TSaida>(
+    ChannelReader<TEntrada> entrada, ChannelWriter<TSaida> saida,
+    Func<TEntrada, CancellationToken, ValueTask<TSaida>> passo, CancellationToken ct)
+{
+    try
+    {
+        await foreach (var item in entrada.ReadAllAsync(ct))
+            await saida.WriteAsync(await passo(item, ct), ct);   // espera se o próximo estiver cheio
+        saida.Complete();
+    }
+    catch (Exception ex) { saida.Complete(ex); throw; }        // propaga a falha para a próxima etapa
+}
+
+var recebidas = Channel.CreateBounded<Foto>(100);   // limite = backpressure
+var reduzidas = Channel.CreateBounded<Foto>(100);
+var lidas     = Channel.CreateBounded<Foto>(100);
+
+var etapas = new[]
+{
+    Filtro(recebidas.Reader, reduzidas.Writer, Reduzir, ct),
+    Filtro(reduzidas.Reader, lidas.Writer, LerPlaca, ct),
+    // classificar e anexar seguem o mesmo padrão
+};
+// A fonte roda junto com quem lê o fim do pipeline
+var fonte = Task.Run(async () =>
+{
+    foreach (var foto in enviadas) await recebidas.Writer.WriteAsync(foto, ct);
+    recebidas.Writer.Complete();
+}, ct);
+```
+
+Um detalhe que trava pipelines reais: a fonte precisa rodar **em paralelo** com quem consome o fim. Se o código escreve todas as fotos antes de começar a ler a saída final, os canais limitados enchem e tudo para, cada etapa esperando a seguinte.
+
+## Distribuído
+
+Quando as etapas precisam escalar, falhar ou ser implantadas separadamente, cada pipe vira uma fila ou tópico, e cada filtro vira um serviço ou função. O modelo é o mesmo; as preocupações crescem:
+
+| Preocupação | O que acontece | O que fazer |
+|---|---|---|
+| **Etapa mais lenta** | A vazão do pipeline é a dela; a fila antes dela cresce sem parar | Mais instâncias dessa etapa, se o que vem depois aguentar; limitar quem produz |
+| **Ordem** | Instâncias paralelas e novas tentativas embaralham as mensagens | Particionar por uma chave de negócio (o sinistro) quando a ordem importa |
+| **Duplicatas** | Um filtro entrega a saída e cai antes de confirmar (ack) a mensagem de entrada; a fila a entrega de novo | Filtros [idempotentes](../../distributed-patterns/idempotent-consumer/) |
+| **Mensagem que sempre falha** | Uma foto corrompida volta para a fila para sempre, ocupa workers e, em filas ordenadas, bloqueia as que vêm atrás | Limite de tentativas e uma fila de mensagens mortas (DLQ, *dead-letter queue*), monitorada |
+| **Mensagens grandes** | Fotos de 8 MB em cada fila custam caro e estouram limites | Guardar a foto no armazenamento de objetos e mandar só a referência (padrão [claim check](../../communication/messaging-patterns/), sem relação com sinistros) |
+| **Falha no meio** | O pipeline não é uma transação: etapas anteriores já tiveram efeito | Ações de compensação (operações que desfazem o efeito de um passo anterior, como remover o anexo) quando um passo posterior falha de vez |
+
+O [roteamento e a composição](../../integration/routing/) de mensagens dão mais ferramentas para pipelines distribuídos, como filtros de conteúdo e divisores.
+
+<Pitfall title="Pipeline para pedido e resposta">
+Encadear filas para atender uma requisição síncrona faz o usuário esperar a soma de todas as filas e de todas as novas tentativas. Pipes and filters serve para processamento que pode terminar depois. Se o cliente precisa da resposta, responda `202 Accepted` com um endereço de status, ou mantenha a operação síncrona e simples.
+</Pitfall>
+
+<Pitfall title="Filtro com estado escondido">
+Um filtro que guarda contadores ou caches locais entre mensagens deixa de poder escalar: cada instância tem uma visão diferente. Se a etapa precisa de estado, guarde-o fora (banco, cache distribuído) ou particione as mensagens por chave para que a mesma instância receba sempre o mesmo grupo.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cada etapa escala, falha e é implantada sozinha, conforme sua própria carga.',
+    'Trocar, adicionar ou reordenar etapas não exige mexer nas outras.',
+    'Filtros pequenos e sem estado são fáceis de testar isoladamente.',
+  ]}
+  cons={[
+    'A latência total soma todas as etapas e filas; não serve para resposta imediata.',
+    'Ordem, duplicatas e mensagens com falha precisam de tratamento explícito.',
+    'Não há transação entre etapas: falhas no meio exigem compensação.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Processamento em etapas com responsabilidades e ritmos diferentes, como mídia e documentos.',
+    'Quando etapas precisam ser trocadas ou reordenadas com frequência.',
+    'Ingestão de dados que chegam continuamente e podem ser processados depois.',
+  ]}
+  avoid={[
+    'Requisição e resposta síncronas.',
+    'Trabalho que precisa ser uma transação atômica do começo ao fim.',
+    'Passos tão pequenos que o custo das filas supera o do processamento.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que são filtros e pipes?', a: 'Filtros são etapas que fazem uma coisa só e não conhecem uns aos outros. Pipes são os canais que levam a saída de um filtro à entrada do próximo.' },
+    { q: 'Por que a vazão do pipeline é a da etapa mais lenta?', a: 'Porque cada item precisa passar por todas as etapas. A mais lenta limita o ritmo, e a fila antes dela cresce se ninguém frear quem produz.' },
+    { q: 'Canais em memória ou filas entre serviços?', a: 'Canais em memória quando as etapas podem viver no mesmo processo. Filas quando precisam escalar, falhar ou ser implantadas separadamente.' },
+    { q: 'O que acontece se uma foto corrompida volta sempre para a fila?', a: 'Ela é reprocessada sem fim, gasta recursos e pode bloquear as outras. Limite as tentativas e mande a mensagem para uma DLQ monitorada.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/styles-map', 'app-architecture/background-workers', 'reliability/backpressure', 'integration/routing']} />
+
+## Para aprofundar
+
+- Microsoft, [*Pipes and Filters pattern*](https://learn.microsoft.com/en-us/azure/architecture/patterns/pipes-and-filters): o padrão com as considerações de ordem, idempotência e falhas.
+- David Garlan e Mary Shaw, [*An Introduction to Software Architecture*](https://www.cs.cmu.edu/afs/cs/project/able/ftp/intro_softarch/intro_softarch.pdf) (1994): pipes and filters como estilo clássico.
+- Microsoft, [*Channels*](https://learn.microsoft.com/en-us/dotnet/core/extensions/channels): canais limitados e ilimitados em .NET.

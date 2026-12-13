@@ -1,0 +1,117 @@
+---
+title: A map of architecture styles
+description: What an architecture style is, the two axes of choice (how code is organized and how work arrives) and which style fits each case.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+An **architecture style** is a set of constraints on components and their connections, such as "dependencies only point inward", that give the system predictable properties. The choice has **two axes**. The first is **how work arrives**: one request at a time (API), a flow of stages (pipes and filters), a large volume at once (batch), background tasks (worker) or a person at a terminal (CLI). The second is **how the code is organized inside**: with the domain protected at the center (clean, hexagonal) or in slices per feature (vertical slice). One system combines several styles.
+</TLDR>
+
+## The problem
+
+The insurer has a claims system with an API, a nightly job that reconciles payments against the bank's return file (the bank's daily list of payment slips it received), a pipeline for inspection photos and a command-line tool the operations team uses to reprocess claims. At first, all of it was written the same way: controllers calling services calling repositories.
+
+Every part suffered. Reconciliation loaded 2 million lines into memory through the same service as the API and crashed halfway without knowing where it had stopped. Photos were processed inside the upload request, which timed out. The operations tool copied rules from the API and drifted away from it. Each kind of work has a shape, and the style has to respect that shape.
+
+## How it works
+
+Roy Fielding defines a style as a coordinated set of constraints on architectural elements and their relationships. The key point is that each constraint trades freedom for a property: forbidding the domain from knowing the database makes the domain testable, and forcing each stage to talk only through a channel lets stages be replaced and scaled on their own.
+
+```mermaid
+flowchart LR
+    accTitle: Choosing a style by how work arrives and by how the code is organized
+    accDescr: Elements: How does work arrive?, one request, answer now, API or web app, flow of independent stages, Pipes and filters, large volume, with start and end, Batch, long task, outside the request, Worker, person or script at a terminal, CLI, How to organize the code?, rich domain, long life, Clean or hexagonal, many independent features, Vertical slice.
+    Q{"How does work arrive?"}
+    Q -->|"one request, answer now"| A["API or web app"]
+    Q -->|"flow of independent stages"| P["Pipes and filters"]
+    Q -->|"large volume, with start and end"| B["Batch"]
+    Q -->|"long task, outside the request"| W["Worker"]
+    Q -->|"person or script at a terminal"| C["CLI"]
+    A --> O{"How to organize the code?"}
+    W --> O
+    C --> O
+    P --> O
+    B --> O
+    O -->|"rich domain, long life"| CL["Clean or hexagonal"]
+    O -->|"many independent features"| VS["Vertical slice"]
+```
+
+The diagram shows both axes. The first decides the execution shape: what triggers the work, how much data comes in at once and how long it may take. The second decides the internal organization of the code for any of those shapes, and matters most for those that run business rules. The insurer's API, worker and CLI can share the same clean-style core, each as a different input adapter.
+
+## The styles side by side
+
+| Style | Main constraint | Triggered by | At the insurer |
+|---|---|---|---|
+| **Layers** | Each layer depends only on the one below, down to data | Any entry point | The original claims system |
+| **Clean, hexagonal, onion** | Dependencies point to the domain; infrastructure stays at the edge | Any entry point | The claims adjustment core |
+| **Vertical slice** | Each feature is a complete slice; little sharing between slices | Any entry point; each slice serves one kind of request | Query screens and simple forms |
+| **Pipes and filters** | Each stage does one thing and only talks to the next through a channel | Arriving data | Photos: resize, read plate, classify |
+| **Batch** | Processes a finite set, in chunks, with a restart point | A schedule or an arriving file | Reconciling the bank's return file |
+| **Worker** | A separate process consumes tasks from a queue, outside the request | A message or a schedule | Generating the inspection report |
+| **CLI** | Composable text interface: arguments, standard output, exit code | A person or a script | Reprocessing claims, reconciling a file by hand |
+
+## How to combine them
+
+Styles do not compete: a real system uses several, and the right question is what shape each part has.
+
+- **One core, many entry points**: the approval rule lives in the core (clean). The API, the worker and the CLI are adapters calling the same use case. Nobody copies rules.
+- **Slices on top of the core**: query and CRUD features become simple vertical slices; those that touch aggregate rules call the domain.
+- **Execution outside the request**: anything that takes more than a few seconds leaves the request and goes to a worker or a batch job. The API answers `202 Accepted` and the client tracks the status.
+- **Stages with different paces**: when parts of the processing scale differently, a pipeline of filters separated by queues lets each stage grow on its own.
+
+<Pitfall title="One style for everything">
+Using the same controller, service and repository structure for the API, the nightly job and the terminal tool ignores the shape of each workload. The batch has no restart point, the upload waits on processing and the terminal tool copies rules. Pick the style by execution shape and share only the core.
+</Pitfall>
+
+<Pitfall title="The style's name without its constraint">
+Creating folders called `Domain` and `Infrastructure` does not make a system clean if the domain still references the ORM. What defines the style is the constraint being respected, not the folder layout. Check the real dependencies, ideally with an architecture test in the build (an automated test that fails if the domain references the ORM or another infrastructure package).
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Naming the style makes explicit the constraints and the properties the team wants to guarantee.',
+    'Separating execution shape from code organization lets styles combine without conflict.',
+    'A core shared by API, worker and CLI avoids duplicated, drifting rules.',
+  ]}
+  cons={[
+    'Each extra style brings another kind of deployment, monitoring and failure to operate.',
+    'Constraints cost code: extra ports, adapters, channels and restart points.',
+    'Choosing by fashion rather than by the shape of the work brings the cost without the benefit.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'When starting a system, to decide how each part runs and how the code is organized.',
+    'When a slow routine is stuck inside synchronous requests.',
+    'When the same rule shows up copied in the API, in jobs and in scripts.',
+  ]}
+  avoid={[
+    'As a checklist to use every style: a small system can be just a simple API.',
+    'To justify rewrites: a new style comes in through the part that hurts most, gradually.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is an architecture style?', a: 'A set of constraints on components and the connections between them. Each constraint trades freedom for a property, such as testability or independent scaling.' },
+    { q: 'Why separate "how work arrives" from "how code is organized"?', a: 'Because they are independent decisions: an API, a worker and a CLI can share the same clean core, each as a different input adapter.' },
+    { q: 'Worker or batch to process 2 million lines of a daily file?', a: 'Batch: it is a finite set, with a start and an end, that needs chunks and a restart point. A worker suits individual tasks arriving continuously through a queue.' },
+    { q: 'What happens if the terminal tool reimplements the approval rule?', a: 'The two versions drift apart over time, and operations approves claims with rules different from the API. The CLI should call the same core use case.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/clean-architecture', 'app-architecture/batch-processing', 'app-architecture/background-workers', 'architecture/monolith-microservices']} />
+
+## Further reading
+
+- Roy Fielding, [*Software Architecture*](https://ics.uci.edu/~fielding/pubs/dissertation/software_arch.htm) (2000): chapter 1 of the dissertation, defining a style as a set of constraints.
+- David Garlan and Mary Shaw, [*An Introduction to Software Architecture*](https://www.cs.cmu.edu/afs/cs/project/able/ftp/intro_softarch/intro_softarch.pdf) (1994): the classic catalog of styles, including pipes and filters and layers.
+- Microsoft, [*Architecture styles*](https://learn.microsoft.com/en-us/azure/architecture/guide/architecture-styles/): a guide to styles for cloud applications.

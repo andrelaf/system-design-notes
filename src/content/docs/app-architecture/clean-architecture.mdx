@@ -1,0 +1,168 @@
+---
+title: Camadas, hexagonal, onion e clean
+description: "Da arquitetura em camadas à regra de dependência: portas e adaptadores, onion e clean architecture, com um caso de uso em C# e quando o custo compensa."
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Na arquitetura em **camadas** tradicional, a regra de negócio depende da camada de dados, então trocar o banco ou testar a regra sem ele é difícil. **Hexagonal** (portas e adaptadores), **onion** e **clean** são variações da mesma ideia: o domínio fica no centro e não conhece nada de fora, e a infraestrutura depende dele, não o contrário. Essa é a **regra de dependência**: o código-fonte só aponta para dentro. O núcleo declara **portas** (interfaces), e a borda tem **adaptadores** que as implementam para HTTP, banco, filas ou testes. Vale a pena em domínios ricos e de vida longa; em CRUD simples, é cerimônia.
+</TLDR>
+
+## O problema
+
+No sistema de sinistros, a aprovação começou num `SinistroService` que recebia o `DbContext`, montava SQL, chamava a API do banco de pagamentos e devolvia um `IActionResult`. Para testar a regra "a indenização não passa do limite da cobertura", era preciso subir um banco e simular a API. Quando a seguradora trocou o fornecedor de pagamentos, a mudança tocou a regra de aprovação, porque as duas coisas estavam no mesmo método.
+
+A camada de negócio dependia da camada de dados, que dependia do framework. Qualquer mudança na borda atravessava o centro.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Adaptadores da borda dependendo do núcleo, que declara a porta ISinistros
+    accDescr: Elementos: Borda: adaptadores, Endpoint HTTP, Comando de terminal, Repositório EF Core, Repositório em memória, Núcleo, Caso de uso AprovarSinistro, Porta ISinistros, Entidade Sinistro, implementa.
+    subgraph EX["Borda: adaptadores"]
+        HTTP["Endpoint HTTP"]
+        CLI["Comando de terminal"]
+        EF["Repositório EF Core"]
+        FAKE["Repositório em memória"]
+    end
+    subgraph NU["Núcleo"]
+        UC["Caso de uso<br/>AprovarSinistro"]
+        PT["Porta ISinistros"]
+        DO["Entidade Sinistro"]
+    end
+    HTTP --> UC
+    CLI --> UC
+    UC --> DO
+    UC --> PT
+    EF -. "implementa" .-> PT
+    FAKE -. "implementa" .-> PT
+```
+
+Todas as setas de dependência entram no núcleo. O caso de uso usa a porta `ISinistros`, que é uma interface **definida no núcleo**. O repositório EF Core e o repositório em memória dos testes moram na borda e implementam essa porta. Em tempo de execução, o fluxo vai do caso de uso para o repositório e dele ao banco, mas o código-fonte aponta do repositório EF Core para o núcleo: é a **inversão de dependência**.
+
+As três variações dizem quase a mesma coisa com nomes diferentes:
+
+| Variação | Autor e ano | Ênfase |
+|---|---|---|
+| **Hexagonal** (portas e adaptadores) | Alistair Cockburn, 2005 | A aplicação é dirigida igualmente por pessoas, programas, testes ou scripts. Portas **primárias**, ou de entrada (quem dirige a aplicação), e **secundárias**, ou de saída (o que a aplicação dirige, como o banco) |
+| **Onion** | Jeffrey Palermo, 2008 | Todo acoplamento aponta para o centro; o modelo de domínio no meio, interfaces de repositório no núcleo, infraestrutura e UI na casca externa |
+| **Clean** | Robert C. Martin, 2012 | Quatro círculos (entidades, casos de uso, adaptadores de interface, frameworks e drivers), que podem ser mais, e a regra de dependência explícita |
+
+## Em código
+
+O núcleo não referencia EF Core, ASP.NET nem nenhum pacote de infraestrutura:
+
+```csharp
+// Núcleo
+public interface ISinistros                       // porta secundária (de saída), definida no núcleo
+{
+    Task<Sinistro?> Obter(Guid id, CancellationToken ct);
+    Task Salvar(Sinistro sinistro, CancellationToken ct);
+}
+
+public sealed record AprovarSinistroComando(Guid SinistroId);
+
+public sealed class AprovarSinistro(ISinistros sinistros)   // caso de uso
+{
+    public async Task<Resultado> Executar(AprovarSinistroComando cmd, CancellationToken ct)
+    {
+        var sinistro = await sinistros.Obter(cmd.SinistroId, ct);
+        if (sinistro is null) return Resultado.NaoEncontrado;
+        sinistro.Aprovar();                           // a regra (indenização até o limite) mora no agregado
+        await sinistros.Salvar(sinistro, ct);
+        return Resultado.Ok;
+    }
+}
+```
+
+A borda traduz o mundo de fora para o núcleo. O endpoint converte HTTP em comando e o resultado em status; o repositório converte o agregado em linhas:
+
+```csharp
+// Adaptador de saída
+public sealed class SinistrosEf(SeguradoraDb db) : ISinistros
+{
+    public async Task<Sinistro?> Obter(Guid id, CancellationToken ct) =>
+        await db.Sinistros.FindAsync([id], ct);
+    public Task Salvar(Sinistro sinistro, CancellationToken ct) =>
+        db.SaveChangesAsync(ct);                      // o EF já rastreia o sinistro carregado em Obter
+}
+
+// Raiz de composição: o único lugar que conhece núcleo e adaptadores
+builder.Services.AddScoped<ISinistros, SinistrosEf>();
+builder.Services.AddScoped<AprovarSinistro>();
+
+// Adaptador de entrada
+app.MapPost("/sinistros/{id:guid}/aprovacao",
+    async (Guid id, AprovarSinistro casoDeUso, CancellationToken ct) =>
+        await casoDeUso.Executar(new(id), ct) switch
+        {
+            Resultado.Ok => Results.NoContent(),
+            _ => Results.NotFound(),
+        });
+```
+
+Nos testes, um `SinistrosEmMemoria` implementa a mesma porta, e o caso de uso roda sem banco nem servidor. Na seguradora, a ferramenta de terminal da operação é outro adaptador de entrada que chama o mesmo `AprovarSinistro`.
+
+Só estruturas simples cruzam a fronteira: o comando, o resultado, DTOs (objetos só com dados, sem comportamento). Tipos do banco (linhas, `DbContext`, `IQueryable`) e objetos HTTP não entram no núcleo, e a entidade de domínio não sai crua na resposta HTTP. O EF pode mapear a entidade, desde que a configuração do mapeamento fique na infraestrutura.
+
+## Projetos e verificação
+
+Em .NET, a divisão comum é em projetos: `Nucleo` (entidades, casos de uso, portas), `Infraestrutura` (EF Core, clientes HTTP, filas), que referencia o núcleo, e `Web`, que referencia o núcleo e a infraestrutura e liga tudo na raiz de composição. O compilador então impede o núcleo de usar a infraestrutura, porque não há referência nesse sentido. Um teste de arquitetura no build, que falha se o núcleo referenciar um pacote de infraestrutura, protege a regra contra descuidos.
+
+<Pitfall title="Camadas de repasse">
+Criar controller, serviço de aplicação, caso de uso, serviço de domínio e repositório para um cadastro que só grava o que recebe gera cinco arquivos que repassam os mesmos dados. A regra de dependência não exige camadas vazias: se não há regra a proteger, uma fatia simples resolve (ver [vertical slice](../vertical-slice/)).
+</Pitfall>
+
+<Pitfall title="Porta com cara de banco">
+Uma porta como `IRepositorio<T>` com `IQueryable<T>` exposto vaza o ORM para o núcleo: o caso de uso passa a montar consultas que só funcionam com aquele provedor. Desenhe a porta com o vocabulário do domínio (`Obter`, `SinistrosAbertosDo(segurado)`), e deixe a consulta na implementação.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'A regra de negócio roda e é testada sem banco, servidor nem rede.',
+    'Trocar banco, fornecedor ou framework muda só um adaptador, sem tocar o núcleo.',
+    'API, worker e CLI compartilham os mesmos casos de uso, sem copiar regra.',
+  ]}
+  cons={[
+    'Mais tipos e mapeamentos: portas, DTOs e adaptadores para cada borda.',
+    'Em aplicações de CRUD, as camadas só repassam dados e escondem o que importa.',
+    'Abstrações desenhadas cedo demais podem não servir quando a segunda implementação aparecer.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Domínios com regras ricas e vida longa, como o núcleo de sinistros.',
+    'Quando a mesma regra precisa ser acionada por API, fila, agenda e terminal.',
+    'Quando fornecedores e infraestrutura mudam com mais frequência que o negócio.',
+  ]}
+  avoid={[
+    'Cadastros e consultas sem regra: a cerimônia custa mais que o benefício.',
+    'Protótipos e sistemas de vida curta.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que diz a regra de dependência?', a: 'Que o código-fonte só aponta para dentro: o núcleo não conhece nada da borda, e banco, framework e UI dependem dele, nunca o contrário.' },
+    { q: 'Por que a porta é definida no núcleo, e não na infraestrutura?', a: 'Porque é isso que inverte a dependência: o núcleo diz do que precisa, e a infraestrutura se adapta. Se a interface morasse na infraestrutura, o núcleo dependeria dela.' },
+    { q: 'Hexagonal ou clean architecture?', a: 'São a mesma ideia com ênfases diferentes: hexagonal fala de portas e adaptadores; clean nomeia quatro círculos e a regra de dependência. Escolha o vocabulário que o time entende.' },
+    { q: 'O que acontece se o caso de uso recebe um IQueryable do ORM?', a: 'O ORM vaza para o núcleo: as consultas passam a depender do provedor, o teste em memória deixa de valer e trocar o banco volta a tocar a regra.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/styles-map', 'app-architecture/vertical-slice', 'domains-teams/tactical-ddd', 'domains-teams/aggregates-persistence']} />
+
+## Para aprofundar
+
+- Alistair Cockburn, [*Hexagonal Architecture*](https://alistair.cockburn.us/hexagonal-architecture/) (2005): o texto original de portas e adaptadores.
+- Jeffrey Palermo, [*The Onion Architecture: part 1*](https://jeffreypalermo.com/2008/07/the-onion-architecture-part-1/) (2008).
+- Robert C. Martin, [*The Clean Architecture*](https://blog.cleancoder.com/uncle-bob/2012/08/13/the-clean-architecture.html) (2012): os círculos e a regra de dependência.
+- Microsoft, [*Common web application architectures*](https://learn.microsoft.com/en-us/dotnet/architecture/modern-web-apps-azure/common-web-application-architectures): a divisão em projetos em .NET.
