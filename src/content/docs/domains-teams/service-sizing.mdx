@@ -1,0 +1,179 @@
+---
+title: O tamanho certo de um microsserviço
+description: Por que tamanho não é linhas de código, o espectro de granularidade, as forças que dividem e juntam serviços e como medir a saturação ao longo do tempo.
+level: advanced
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Não existe um tamanho certo em linhas de código. A **granularidade** de um serviço é quanto de negócio ele cobre, e ela é um equilíbrio entre duas forças. Os **desintegradores** pedem para dividir: escopo que mistura assuntos sem relação, partes que mudam em ritmos diferentes, escala, tolerância a falhas, segurança e extensibilidade. Os **integradores** pedem para juntar: transações, fluxos que exigem muitas chamadas entre serviços, código compartilhado e dados relacionados. Como o negócio e os times mudam, a granularidade também precisa ser **acompanhada continuamente**, com métricas de entrega, qualidade e custo que mostrem quando dividir mais deixou de trazer benefício.
+</TLDR>
+
+## O problema
+
+Depois do primeiro corte, o time de Sinistros da seguradora gostou da autonomia e continuou dividindo. Em um ano, o contexto tinha 14 serviços: um para abrir o aviso, outro para anexar orçamento, outro para calcular a franquia, outro para aprovar. Cada mudança na regra de indenização passava por quatro deles. As reuniões de alinhamento cresceram, a conta da nuvem subiu e o tempo para entregar uma regra nova dobrou.
+
+Ninguém errou de propósito: cada divisão parecia razoável sozinha. Faltou olhar as forças contrárias e medir o efeito das divisões ao longo do tempo.
+
+## Tamanho não é linha de código
+
+Linhas de código e número de classes dependem do estilo de quem escreve. Para medir o que um serviço faz, há aproximações melhores:
+
+- **Número de instruções**: cada instrução conta uma vez, não importa em quantas linhas esteja (grosso modo, cada comando que termina em `;` em C# ou Java). É menos sensível a estilo que linhas.
+- **Número de operações públicas**: quantos comandos, consultas e eventos o serviço expõe. Interfaces que crescem sem parar indicam escopo demais.
+Tamanho sozinho não basta: importa também a **coesão**, o quanto as operações do serviço se relacionam. Um serviço pequeno com operações sem relação é pior que um grande e coeso. Nenhuma dessas medidas dá a resposta sozinha. Elas servem para comparar serviços do mesmo sistema e notar os que fogem do padrão.
+
+## O espectro de granularidade
+
+A granularidade não é "monólito ou microsserviço". No **Granulify**, método de Yan Justino e colegas para gerir a granularidade, a classificação vai de G0 a G6. Cada nível combina sete critérios: unidade de deploy, modularidade interna, independência de deploy, posse dos dados, acoplamento, escopo funcional e estado.
+
+| Nível | Estilo | Escopo funcional | Na seguradora |
+|---|---|---|---|
+| **G0** | Monólito | O sistema inteiro | O sistema de 15 anos |
+| **G1** | Monólito modular | Várias capacidades, com módulos explícitos | O monólito reorganizado por contexto |
+| **G2** | Arquitetura baseada em serviços | Várias capacidades por serviço, banco ainda compartilhado | Apólices e Sinistros separados, mesmo banco |
+| **G3** | Microsserviço estendido | Uma capacidade de negócio | Regulação de sinistros inteira |
+| **G4** | Microsserviço intermediário | Um grupo coeso de funcionalidades de uma capacidade | Vistoria digital |
+| **G5** | Microsserviço focado | Uma única funcionalidade | Cálculo de franquia isolado (ver o problema 1) |
+| **G6** | Nanosserviço ou função (FaaS) | Uma função efêmera (FaaS), disparada por evento | Gerar a miniatura de cada foto enviada |
+
+A passagem de G2 para G3 é a mais importante: é quando cada serviço passa a ser dono dos próprios dados e a ter deploy totalmente independente. Do G5 em diante, o risco de nanosserviço cresce: uma capacidade espalhada em muitas peças que sempre mudam juntas.
+
+## As forças que dividem e as que juntam
+
+```mermaid
+flowchart LR
+    accTitle: Desintegradores e integradores pesando sobre a granularidade do serviço
+    accDescr: Elementos: Desintegradores escopo, ritmo, escala, falhas, segurança, extensão, Granularidade do serviço, Integradores transações, fluxo, código comum, dados relacionados, Decisão registrada num ADR.
+    D["Desintegradores<br/>escopo, ritmo, escala,<br/>falhas, segurança, extensão"] --> G{"Granularidade<br/>do serviço"}
+    I["Integradores<br/>transações, fluxo,<br/>código comum, dados relacionados"] --> G
+    G --> R(["Decisão registrada<br/>num ADR"])
+```
+
+Seja qual for o resultado, a decisão vai para um ADR (Architecture Decision Record): um documento curto com o contexto, a escolha e as consequências. A tabela abaixo mostra cada força com um exemplo.
+
+| Força | Pergunta | Exemplo na seguradora |
+|---|---|---|
+| **Escopo e função** (divide) | O serviço faz coisas sem relação entre si? | Regulação e geração de boletos no mesmo serviço |
+| **Ritmo de mudança (volatilidade do código)** (divide) | As mudanças se concentram numa parte só? | Os modelos próprios de fraude mudam toda semana; a regulação, a cada trimestre |
+| **Escala e vazão** (divide) | Partes precisam escalar de forma diferente? | Upload de fotos explode depois de granizo; a aprovação, não |
+| **Tolerância a falhas** (divide) | Uma falha numa parte derruba funções críticas? | A análise de imagem trava e impede abrir avisos |
+| **Segurança** (divide) | Partes precisam de acesso mais restrito? | Dados bancários para pagar a indenização |
+| **Extensibilidade** (divide) | O serviço vive ganhando variações novas? | Um tipo de vistoria por parceiro |
+| **Transações** (junta) | Dados precisam ser gravados juntos, de forma atômica? | Itens de dano e aprovação do sinistro |
+| **Fluxo e coreografia** (junta) | Os serviços conversam demais para atender um pedido? | Aprovar passa por quatro serviços em sequência |
+| **Código compartilhado** (junta) | Os serviços dependem da mesma regra em biblioteca? | Cálculo de franquia numa biblioteca usada por três serviços, que precisam ser reimplantados juntos a cada mudança |
+| **Dados relacionados** (junta) | Os dados de um não fazem sentido sem os do outro? | Orçamento sem o sinistro a que pertence |
+
+O erro mais comum é olhar só a primeira metade da tabela. Uma boa análise termina numa pergunta de negócio, como: "Separar o antifraude deixa os modelos novos irem para produção toda semana, mas a aprovação passa a depender de uma chamada de rede com tempo limite. O que vale mais: a velocidade dos modelos ou a simplicidade da aprovação?"
+
+## Acompanhar a granularidade ao longo do tempo
+
+Mesmo uma boa decisão envelhece: o time cresce, o volume muda, a regra muda. O Granulify, de Yan Justino, Carlos Eduardo da Silva e Rafael Batista Duarte, trata a granularidade como algo a acompanhar durante toda a vida do sistema, num ciclo de três fases. Primeiro, cada serviço é classificado num nível de G0 a G6. Depois, mede-se a **saturação**: o ponto em que criar mais serviços deixa de melhorar entrega, qualidade ou custo. Se há sinal de desequilíbrio, as fronteiras são redefinidas e a decisão vai para um ADR.
+
+```mermaid
+flowchart LR
+    accTitle: Ciclo de mapear, medir a saturação e redefinir os serviços
+    accDescr: Elementos: 1. Mapear serviços no espectro, 2. Medir a saturação, Há sinal de desequilíbrio?, sim, 3. Redefinir dividir ou juntar, não, Manter e medir de novo, ADR.
+    M["1. Mapear<br/>serviços no espectro"] --> S["2. Medir<br/>a saturação"]
+    S --> Q{"Há sinal de<br/>desequilíbrio?"}
+    Q -->|"sim"| R["3. Redefinir<br/>dividir ou juntar"]
+    Q -->|"não"| K(["Manter e<br/>medir de novo"])
+    R -->|"ADR"| M
+    K -.-> S
+```
+
+A medição agrupa métricas que já existem nas ferramentas do time em quatro indicadores:
+
+- **Eficiência do time**: pessoas por serviço e desvio entre esforço estimado e real.
+- **Qualidade de entrega**: volume de mudanças e taxa de deploys que precisaram ser desfeitos (rollback) ou corrigidos às pressas (hotfix).
+- **Saúde técnica do código**: cobertura de testes, code smells (padrões que indicam problemas de design) e complexidade, normalizados pelo tamanho.
+- **Risco operacional**: custo de infraestrutura e proporção de mudanças em componentes críticos.
+
+Mês a mês, o método compara a variação desses indicadores com a variação no número de serviços. Se os serviços aumentam e os indicadores melhoram, a divisão está trazendo benefício. Se aumentam e os indicadores ficam parados, a divisão **saturou**. Se aumentam e os indicadores pioram, há **decomposição excessiva** e é hora de avaliar junções, começando pelos serviços com mais acoplamento ou com dados compartilhados.
+
+No estudo de 13 meses numa plataforma de investimentos de uma grande instituição financeira brasileira, os sinais não vieram numa ordem fixa, porque cada mês é avaliado pela própria variação: o primeiro sinal de decomposição excessiva apareceu em fevereiro de 2024 e, depois de novas divisões que trouxeram ganho, entre julho e agosto de 2024 elas deixaram de trazer: o ponto de saturação. Em setembro, uma consolidação reduziu o número de serviços de 62 para 60, e o custo de infraestrutura caiu de US$ 56 mil para US$ 50 mil por mês, cerca de 10,7%, em boa parte por recursos desligados. Os próprios autores tratam o resultado como evidência inicial de um único caso, em que o primeiro autor era o arquiteto responsável.
+
+## Problemas resolvidos
+
+**1. Separar o cálculo de franquia?** O cálculo da franquia tem 300 instruções e é chamado só pela Regulação. Um desenvolvedor propõe um serviço próprio "para reaproveitar". Faz sentido?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Nenhum desintegrador se aplica: o cálculo muda junto com a regra de indenização, escala junto, não tem requisito de segurança próprio e tem um único consumidor. E dois integradores pesam contra: o cálculo não faz sentido sem os dados do sinistro (dados relacionados) e passaria a ser uma chamada de rede no meio de toda aprovação (fluxo). Separar só traria custo. Fica como parte do agregado `Sinistro`.
+
+</details>
+
+**2. Por que a vistoria saiu da Regulação?** Antes do primeiro corte, uma chuva de granizo fez o envio de fotos subir 50 vezes, e a aprovação de sinistros ficou lenta porque dividia as instâncias com a análise de imagem. Qual força justificou a divisão?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Escala e tolerância a falhas pedem a divisão: a análise de imagem precisa de muitas instâncias por pouco tempo e não pode derrubar a aprovação. Os integradores são fracos: a vistoria entrega um laudo, e a regulação só precisa dele como entrada, por evento. A divisão vale a pena, e a vistoria pode até usar funções (G6) para tarefas curtas como gerar miniaturas.
+
+</details>
+
+**3. Mais serviços, entregas mais lentas.** Em seis meses, o contexto de Sinistros foi de 5 para 11 serviços. No mesmo período, a taxa de deploys com rollback dobrou e a diferença entre esforço estimado e real cresceu. O que fazer?
+
+<details>
+<summary>Resposta comentada</summary>
+
+O número de serviços aumentou enquanto a qualidade de entrega e a eficiência do time pioraram: é o padrão de decomposição excessiva. Antes de dividir mais, liste os serviços que sempre mudam juntos, que se chamam em sequência para atender um pedido ou que leem os dados uns dos outros. Esses são os candidatos a juntar. Registre a decisão num [ADR](../../architecture-practice/adr-rfc/) e volte a medir nos meses seguintes para confirmar a melhora.
+
+</details>
+
+<Pitfall title="Dividir porque dá">
+Separar um serviço só porque a parte é tecnicamente isolável ignora os integradores. O resultado são serviços que sempre mudam e são implantados juntos, com o custo de rede e de operação de vários serviços e nenhuma independência real.
+</Pitfall>
+
+<Pitfall title="Decidir a granularidade uma vez só">
+Tratar o número de serviços como decisão de projeto, tomada no início e nunca revista, deixa a arquitetura presa a premissas antigas. Acompanhe indicadores de entrega, qualidade e custo junto com o número de serviços, e revise as fronteiras quando o número de serviços subir e os indicadores não acompanharem.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Pesar desintegradores contra integradores evita tanto megasserviços quanto nanosserviços.',
+    'Transformar a decisão numa pergunta de negócio deixa claro o que se ganha e o que se perde.',
+    'Acompanhar indicadores ao longo do tempo mostra quando dividir deixou de compensar.',
+  ]}
+  cons={[
+    'Não há fórmula: as forças têm pesos diferentes em cada sistema e exigem julgamento.',
+    'Medir continuamente exige coletar métricas de várias ferramentas, com algum esforço.',
+    'Juntar serviços depois tem custo de migração, e a decisão precisa de dados para ser defendida.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Antes de dividir um serviço, para checar se algum integrador pesa mais que o motivo da divisão.',
+    'Em revisões periódicas de arquitetura, junto com métricas de entrega e custo.',
+    'Quando deploys coordenados, chamadas em cadeia ou custo de nuvem começam a crescer.',
+  ]}
+  avoid={[
+    'Como desculpa para dividir cedo, antes de entender as fronteiras do domínio.',
+    'Com métricas soltas, sem comparar com o histórico do próprio sistema.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que são desintegradores e integradores de granularidade?', a: 'Desintegradores são forças que justificam dividir um serviço, como escala ou ritmo de mudança diferentes. Integradores justificam juntar, como transações e dados relacionados.' },
+    { q: 'Por que linhas de código são uma má medida do tamanho de um serviço?', a: 'Porque dependem do estilo de quem escreve. Número de instruções e de operações públicas medem melhor o que o serviço faz, e a coesão diz se esse conteúdo faz sentido junto.' },
+    { q: 'Microsserviço focado (G5) ou estendido (G3) para uma regra que participa de uma transação?', a: 'Estendido: se a regra precisa ser gravada de forma atômica com outros dados, separá-la cria uma transação distribuída ou uma inconsistência, e o integrador pesa mais.' },
+    { q: 'O que acontece se o número de serviços continua crescendo e a taxa de rollback sobe?', a: 'Se os indicadores só param de melhorar, a divisão saturou; se pioram, como aqui, é decomposição excessiva e hora de avaliar junções.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/service-boundaries', 'architecture/monolith-microservices', 'domains-teams/tactical-ddd', 'architecture-practice/adr-rfc']} />
+
+## Para aprofundar
+
+- Neal Ford, Mark Richards, Pramod Sadalage e Zhamak Dehghani, [*Service Granularity*](https://www.thoughtworks.com/content/dam/thoughtworks/documents/books/bk_software_architecture_hard_parts_ch7_en.pdf): capítulo 7 de *Software Architecture: The Hard Parts*, com os desintegradores e integradores.
+- Yan Justino, Carlos Eduardo da Silva e Rafael Batista Duarte, [*Granulify: Continuous Microservice Granularity Management with Saturation Signals*](https://journals-sol.sbc.org.br/index.php/jserd/article/view/7575) (JSERD, 2026): o espectro G0 a G6 e o método de saturação.
+- Os mesmos autores, [*Continuously Managing Microservice Granularity*](https://sol.sbc.org.br/index.php/sbes/article/view/37001) (SBES 2025): a primeira versão do estudo.

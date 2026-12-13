@@ -1,0 +1,160 @@
+---
+title: From context to service
+description: How to define a microservice's scope from bounded contexts, the boundary heuristics and the cutting antipatterns, using an insurer as the example.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A service should own a **business capability**, meaning something the company does, such as adjusting claims or issuing policies. It owns what it does, the data it writes and the language it speaks. The **bounded context** sets the outer limit of a service: one context can become one or more services, but a service should never span two contexts. Within that limit, six questions settle the scope: the language, **who writes the data**, what **changes together**, what needs a **transaction**, how big the **interface** is and which **team** owns it. Cutting by technical layer, by entity or around a shared database are the most common mistakes, and they all produce services that cannot be deployed on their own.
+</TLDR>
+
+## The problem
+
+The insurer decided to leave its monolith. One team's first proposal was a service per table: `CustomerService`, `PolicyService`, `ClaimService`, `PaymentService`. Three months later, approving a claim took five synchronous calls, and any change to the payout calculation touched three repositories and three coordinated deploys.
+
+The problem was not how many services there were, but where the boundaries were drawn. One business rule was scattered across several services, and each service held pieces of several rules. The services were separate in the code, but the coupling stayed the same, now over the network.
+
+## How it works
+
+The [strategic phase of DDD](../strategic-ddd/) delivers the bounded contexts. They are the starting point, not the end: each context becomes one or more services, depending on the forces at play.
+
+```mermaid
+flowchart LR
+    accTitle: Claims context split into two services, each with its own data
+    accDescr: Elements: Core subdomain, Claims context, Adjustment service (claim, payout), Digital inspection service (photos and reports), Adjustment database, Image storage, ReportCompleted.
+    subgraph SD["Core subdomain"]
+        BC["Claims context"]
+    end
+    BC -->|"becomes"| S1["Adjustment service<br/>(claim, payout)"]
+    BC -->|"becomes"| S2["Digital inspection service<br/>(photos and reports)"]
+    S1 --> D1[("Adjustment database")]
+    S2 --> D2[("Image storage")]
+    S2 -. "ReportCompleted" .-> S1
+```
+
+At the insurer, the Claims context became two services. Adjustment holds the `Claim` aggregate and decides the payout. Digital inspection receives photos, runs image analysis and, when a report is done, notifies Adjustment with a `ReportCompleted` event. Both speak the same claim language, but they scale and change very differently: inspection gets upload spikes after hailstorms, while adjustment changes when the business changes its payout policy.
+
+## Six questions to draw the boundary
+
+| Question | Sign that it is the same boundary | At the insurer |
+|---|---|---|
+| **Language**: do the terms mean the same thing? | Same glossary, same rules | "Coverage" in Policies and in Claims are different concepts, so they are different boundaries |
+| **Data owner**: who writes it? | Only one service writes each piece of data; others read through an API or event | Only Adjustment writes the claim; Payments receives `ClaimApproved` |
+| **Pace of change**: what changes together? | Recurring changes touch the same parts at the same time | Deductible and payout calculation always change together, so they stay together |
+| **Transaction**: what must be atomic? | A rule needs immediate consistency across the data | Damage items and approval stay in the same aggregate and the same service |
+| **Interface**: how many operations does it expose? | A small, cohesive interface, named in one language | If the service exposes 40 commands on unrelated topics, it is probably two |
+| **Team**: who owns it? | One team can understand and change the service alone | Adjustment belongs to one team; no service has two owning teams |
+
+The last row ties the boundary to the organization. Under [Conway's Law](../team-topologies/), the service design tends to copy how teams communicate. One team can own several services, but a service with two owning teams becomes a coordination queue.
+
+## Writing the scope down
+
+A service's scope has to be written down, because it decides where each new feature goes. The **Bounded Context Canvas**, created by the DDD Crew community, is a practical format for this. It records, among other fields:
+
+- **Name and purpose**, in business language.
+- **Strategic classification**: core, supporting or generic.
+- **Inbound and outbound communication**: commands, queries and events, with who sends and who receives them.
+- **Ubiquitous language and business decisions**: the terms and rules the context holds.
+- **Assumptions, verification metrics and open questions**: what could move the boundary later.
+
+A good canvas review asks questions like: do the message names match the purpose? Should a command really be an event? Is the interface too large? Does a message belong to another context?
+
+## Cutting antipatterns
+
+Catalogs of microservice antipatterns, such as Taibi, Lenarduzzi and Pahl's (summarized in Portuguese by Yan Justino), gather the most frequent cutting mistakes:
+
+| Antipattern | What it is | How to avoid it |
+|---|---|---|
+| **Wrong cuts** | Services split by technical layer (UI, logic, data) instead of business capability | Cut by capability, with the whole stack inside the service |
+| **Entity service** | One service per table or entity, with no rules of its own | Group by rule and aggregate, not by noun |
+| **Cyclic dependency** | A calls B, which calls C, which calls A | Invert one dependency with events, or merge the services |
+| **Shared persistence** | Several services access the same database or table | Each service owns its data; others use an API or event |
+| **Shared library** | Business rules in a library every service uses | Share only infrastructure; rules stay in the owning service |
+| **Mega-service** | One service covers several business capabilities | Split by context and by the six questions above |
+| **Nanoservice** | One capability spread across many tiny services that always change together (the problem is the scattering, not the size) | Merge what changes and transacts together (see [service size](../service-sizing/)) |
+
+## Worked problems
+
+**1. Customer everywhere.** Policies, Claims and Billing all need policyholder data. Should there be a `CustomerService` that everyone queries on every operation?
+
+<details>
+<summary>Worked answer</summary>
+
+It depends on who writes the data. The policyholder record (name, tax ID, contact) is a capability of its own, a supporting one, and can be a service. But each context needs a different view: Claims wants the name and contact as of the accident date; Billing wants the billing address. Querying the record synchronously on every operation means everyone stops when it goes down. Better: the record publishes `PolicyholderUpdated` and each context keeps the copy it needs.
+
+</details>
+
+**2. Fraud detection inside or outside?** Besides the external bureau, the insurer now trains its own fraud models, maintained by data scientists and changed every week. Do they live inside the Adjustment service?
+
+<details>
+<summary>Worked answer</summary>
+
+The questions point to splitting: the pace of change is different (weekly, driven by new models), the team is different and the deployment technology is different. The transaction does not force them together: adjustment only needs a verdict (`low`, `medium`, `high` risk) before approving, and it can request that verdict through an API with a timeout and a fallback rule (for example, send the claim to manual review if the verdict does not arrive). The result is a Fraud service with a small interface. If the data scientists' language (score, features, model) drifts away from the claim language, it becomes a context of its own, and Adjustment consumes it as downstream.
+
+</details>
+
+**3. Two services, one database.** To save time, Adjustment and Payments will share one database, each with its own tables, and Payments will read the claims table directly. What is the risk?
+
+<details>
+<summary>Worked answer</summary>
+
+The claims table becomes a public contract without anyone deciding so: any column change in Adjustment can break Payments, and the two deploys become coordinated. Sharing the same database server is acceptable at first, as long as each service only touches its own schema. Payments should receive `ClaimApproved` or call an Adjustment API.
+
+</details>
+
+<Pitfall title="One service per table">
+Starting from the monolith's tables and creating one service for each reproduces the database coupling, now with network latency. Boundaries come from the business rules and language; tables follow from each service's model.
+</Pitfall>
+
+<Pitfall title="One context, always one service">
+Treating every bounded context as a single service ignores real differences in scale, pace and team inside it. The context is the upper limit, not the target size: a context can have two or three services, as long as they share the language and do not share data.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Services that hold a whole business capability can be deployed and evolved on their own.',
+    'One owner per piece of data and per service limits deploy coordination between teams to contract changes.',
+    'A written scope decides where each new feature goes, without arguing it every time.',
+  ]}
+  cons={[
+    'It requires knowing the domain well before cutting; cuts made too early are expensive.',
+    'Data copies across contexts bring eventual consistency and more events to maintain.',
+    'Boundaries that are right today can turn wrong when the business changes, and need review.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'When splitting a monolith, to choose the first cut and the ones after it.',
+    'When creating a new service, to decide whether the feature fits an existing one.',
+    'In architecture reviews, when changes start to require coordinated deploys.',
+  ]}
+  avoid={[
+    'In small, single-team systems, where a modular monolith works without network costs.',
+    'Before understanding the domain: a well-modularized monolith buys time to learn.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'How does a bounded context relate to a microservice?', a: 'The bounded context is the outer limit: it can become one or more services, but a service should not span two contexts, because it would mix languages and models.' },
+    { q: 'Why is one service per table a bad cut?', a: 'Because business rules use several tables at once. Split into services, each rule becomes a conversation between services over the network, with coordinated deploys.' },
+    { q: 'Shared database or data copied through events?', a: 'Copied through events, with a single service writing each piece of data. A shared database turns internal tables into a public contract and couples the deploys.' },
+    { q: 'What happens if a service has two owning teams?', a: 'Every change becomes a negotiation between teams, the pace drops to the slower one and the service tends to grow without cohesion. Each service should have one owning team.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'domains-teams/service-sizing', 'architecture/monolith-microservices', 'domains-teams/team-topologies']} />
+
+## Further reading
+
+- James Lewis and Martin Fowler, [*Microservices*](https://martinfowler.com/articles/microservices.html) (2014): services organized around business capabilities, with decentralized data.
+- DDD Crew, [*Bounded Context Canvas*](https://github.com/ddd-crew/bounded-context-canvas): the format and its review questions.
+- Davide Taibi, Valentina Lenarduzzi and Claus Pahl, [*Microservices Anti-Patterns: A Taxonomy*](https://arxiv.org/abs/1908.04101) (2019): the catalog of microservice antipatterns and bad smells.
+- Yan Justino, [*Classificação de antipadrões em microsserviços*](https://dev.to/yanjustino/classificacao-de-antipadroes-em-microsservicos-parte-01-27c9) (2024): a Portuguese-language series on cutting antipatterns.

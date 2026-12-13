@@ -1,0 +1,160 @@
+---
+title: Do contexto ao serviço
+description: Como definir o escopo de um microsserviço a partir dos bounded contexts, as heurísticas de fronteira e os antipadrões de corte, com a seguradora como exemplo.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um serviço deve ser dono de uma **capacidade de negócio**, ou seja, algo que a empresa faz, como regular sinistros ou emitir apólices. Ele é dono do que faz, dos dados que grava e da linguagem que fala. O **bounded context** é o teto da fronteira: um contexto pode virar um ou mais serviços, mas um serviço não deve atravessar dois contextos. Dentro desse teto, seis perguntas definem o escopo: a linguagem, **quem grava os dados**, o que **muda junto**, o que precisa de **transação**, o tamanho da **interface** e qual **time** é o dono. Cortes por camada técnica, por entidade ou com banco compartilhado são os erros mais comuns, e todos geram serviços que não conseguem ser implantados sozinhos.
+</TLDR>
+
+## O problema
+
+A seguradora decidiu sair do monólito. A primeira proposta de um time foi um serviço por tabela: `ClienteService`, `ApoliceService`, `SinistroService`, `PagamentoService`. Em três meses, aprovar um sinistro exigia cinco chamadas síncronas, e qualquer mudança no cálculo da indenização tocava três repositórios e três deploys coordenados.
+
+O problema não era o número de serviços, e sim onde as fronteiras foram traçadas. Uma regra do negócio ficou espalhada por vários serviços, e cada serviço ficou com pedaços de várias regras. Os serviços ficaram separados no código, mas o acoplamento continuou o mesmo, agora pela rede.
+
+## Como funciona
+
+A [fase estratégica do DDD](../strategic-ddd/) entrega os bounded contexts. Eles são o ponto de partida, não o fim: cada contexto vira um ou mais serviços, conforme as forças de cada caso.
+
+```mermaid
+flowchart LR
+    accTitle: Contexto Sinistros dividido em dois serviços, cada um com seus dados
+    accDescr: Elementos: Subdomínio núcleo, Contexto Sinistros, Serviço Regulação (sinistro, indenização), Serviço Vistoria digital (fotos e laudos), Banco da Regulação, Armazenamento de imagens, LaudoConcluido.
+    subgraph SD["Subdomínio núcleo"]
+        BC["Contexto Sinistros"]
+    end
+    BC -->|"vira"| S1["Serviço Regulação<br/>(sinistro, indenização)"]
+    BC -->|"vira"| S2["Serviço Vistoria digital<br/>(fotos e laudos)"]
+    S1 --> D1[("Banco da Regulação")]
+    S2 --> D2[("Armazenamento<br/>de imagens")]
+    S2 -. "LaudoConcluido" .-> S1
+```
+
+Na seguradora, o contexto Sinistros virou dois serviços. A regulação guarda o agregado `Sinistro` e decide a indenização. A vistoria digital recebe fotos, roda análise de imagem e, quando o laudo fica pronto, avisa a Regulação com o evento `LaudoConcluido`. As duas partes falam a mesma linguagem do sinistro, mas escalam e mudam de forma muito diferente: a vistoria recebe picos de upload depois de chuvas de granizo, e a regulação muda quando o negócio muda a política de indenização.
+
+## Seis perguntas para traçar a fronteira
+
+| Pergunta | Sinal de que é a mesma fronteira | Na seguradora |
+|---|---|---|
+| **Linguagem**: os termos significam a mesma coisa? | Mesmo glossário, mesmas regras | "Cobertura" de Apólices e de Sinistros são conceitos diferentes, então são fronteiras diferentes |
+| **Dono dos dados**: quem grava? | Um só serviço grava cada dado; os outros leem por API ou evento | Só a Regulação grava o sinistro; Pagamentos recebe `SinistroAprovado` |
+| **Ritmo de mudança**: o que muda junto? | Mudanças recorrentes tocam as mesmas partes ao mesmo tempo | Franquia e cálculo de indenização sempre mudam juntos, então ficam juntos |
+| **Transação**: o que precisa ser atômico? | Uma regra exige consistência imediata entre os dados | Itens de dano e aprovação ficam no mesmo agregado e no mesmo serviço |
+| **Interface**: quantas operações expõe? | Interface pequena e coesa, com nomes da mesma linguagem | Se o serviço expõe 40 comandos de temas diferentes, provavelmente são dois |
+| **Time**: quem é o dono? | Um time consegue entender e mudar o serviço sozinho | A Regulação é de um time; nenhum serviço tem dois times donos |
+
+A última linha liga a fronteira à organização. Pela [Lei de Conway](../team-topologies/), o desenho dos serviços tende a copiar a comunicação entre os times. Um time pode ter vários serviços, mas um serviço com dois times donos vira uma fila de coordenação.
+
+## Documentar o escopo
+
+O escopo de um serviço precisa ficar escrito, porque é ele que decide onde cada nova funcionalidade entra. O **Bounded Context Canvas**, criado pela comunidade DDD Crew, é um formato prático para isso. Ele registra, entre outros campos:
+
+- **Nome e propósito**, em linguagem de negócio.
+- **Classificação estratégica**: núcleo, suporte ou genérico.
+- **Comunicação de entrada e de saída**: comandos, consultas e eventos, com quem envia e quem recebe.
+- **Linguagem ubíqua e decisões de negócio**: os termos e as regras que o contexto guarda.
+- **Premissas, métricas de verificação e perguntas em aberto**: o que pode mudar a fronteira no futuro.
+
+Uma boa revisão do canvas faz perguntas como: os nomes das mensagens combinam com o propósito? Algum comando deveria ser um evento? A interface está grande demais? Alguma mensagem pertence a outro contexto?
+
+## Antipadrões de corte
+
+Catálogos de antipadrões de microsserviços, como o de Taibi, Lenarduzzi e Pahl (resumido em português por Yan Justino), reúnem os erros de corte mais frequentes:
+
+| Antipadrão | O que é | Como evitar |
+|---|---|---|
+| **Corte errado** | Serviços divididos por camada técnica (tela, regra, dados) e não por capacidade de negócio | Cortar por capacidade, com a pilha toda dentro do serviço |
+| **Serviço por entidade** | Um serviço por tabela ou entidade, sem regras próprias | Agrupar pela regra e pelo agregado, não pelo substantivo |
+| **Dependência cíclica** | A chama B, que chama C, que chama A | Inverter uma dependência com eventos ou juntar os serviços |
+| **Persistência compartilhada** | Vários serviços acessam o mesmo banco ou a mesma tabela | Cada serviço é dono dos seus dados; os outros usam API ou evento |
+| **Biblioteca compartilhada** | Regras de negócio numa biblioteca usada por todos | Compartilhar só infraestrutura; regra fica no serviço dono |
+| **Megasserviço** | Um serviço cobre várias capacidades de negócio | Dividir pelo contexto e pelas seis perguntas acima |
+| **Nanosserviço** | Uma capacidade espalhada por muitos serviços minúsculos que sempre mudam juntos (o problema é a dispersão, não o tamanho) | Juntar o que muda e transaciona junto (ver [tamanho do serviço](../service-sizing/)) |
+
+## Problemas resolvidos
+
+**1. Cliente em todo lugar.** Apólices, Sinistros e Cobrança precisam de dados do segurado. Vale criar um `ClienteService` que todos consultam a cada operação?
+
+<details>
+<summary>Resposta comentada</summary>
+
+Depende de quem grava. O cadastro do segurado (nome, CPF, contato) é uma capacidade própria, de suporte, e pode ser um serviço. Mas cada contexto precisa de uma visão diferente: Sinistros quer o nome e o contato na data do acidente; Cobrança quer o endereço de cobrança. Consultar o cadastro de forma síncrona a cada operação faz todos pararem quando ele cai. O melhor é o cadastro publicar `SeguradoAtualizado` e cada contexto guardar a cópia de que precisa.
+
+</details>
+
+**2. Antifraude junto ou separado?** Além do bureau externo, a seguradora passou a treinar modelos próprios de fraude, mantidos por cientistas de dados e alterados toda semana. Eles ficam dentro do serviço de Regulação?
+
+<details>
+<summary>Resposta comentada</summary>
+
+As perguntas apontam para separar: o ritmo de mudança é outro (semanal, guiado por novos modelos), o time é outro e a tecnologia de implantação é outra. A transação não obriga a juntar: a regulação só precisa de um parecer (`risco baixo`, `médio`, `alto`) antes de aprovar, e pode pedir esse parecer por API com tempo limite e uma regra de contingência (por exemplo, mandar o sinistro para análise manual se o parecer não chegar). Fica um serviço de Antifraude com uma interface pequena. Se a linguagem dos cientistas de dados (score, variáveis, modelo) se afastar da linguagem do sinistro, ele passa a ser um contexto próprio, e a Regulação o consome como downstream.
+
+</details>
+
+**3. Dois serviços, um banco.** Para ganhar tempo, Regulação e Pagamentos vão usar o mesmo banco, cada um com suas tabelas, e Pagamentos vai ler a tabela de sinistros direto. Qual o risco?
+
+<details>
+<summary>Resposta comentada</summary>
+
+A tabela de sinistros vira um contrato público sem ninguém ter decidido isso: qualquer mudança de coluna na Regulação pode quebrar Pagamentos, e os dois deploys passam a ser coordenados. Dividir o mesmo servidor de banco é aceitável no começo, desde que cada serviço só acesse o próprio esquema. Pagamentos deve receber `SinistroAprovado` ou consultar uma API da Regulação.
+
+</details>
+
+<Pitfall title="Um serviço por tabela">
+Começar pelas tabelas do monólito e criar um serviço para cada uma reproduz o acoplamento do banco, agora com latência de rede. As fronteiras vêm das regras e da linguagem do negócio; as tabelas são consequência do modelo de cada serviço.
+</Pitfall>
+
+<Pitfall title="Um contexto, sempre um serviço">
+Tratar o bounded context sempre como um serviço só ignora diferenças reais de escala, ritmo e time dentro dele. O contexto é o teto, não a medida: um contexto pode ter dois ou três serviços, desde que compartilhem a linguagem e não compartilhem dados.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Serviços com uma capacidade de negócio inteira podem ser implantados e evoluídos sozinhos.',
+    'Um dono por dado e por serviço reduz a coordenação de deploys entre times ao que muda no contrato.',
+    'O escopo documentado decide onde cada nova funcionalidade entra, sem discussão a cada vez.',
+  ]}
+  cons={[
+    'Exige conhecer bem o domínio antes de cortar; cortes cedo demais custam caro.',
+    'Cópias de dados entre contextos trazem consistência eventual e mais eventos para manter.',
+    'Fronteiras certas hoje podem ficar erradas quando o negócio muda, e precisam ser revistas.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Ao dividir um monólito, para escolher o primeiro corte e os seguintes.',
+    'Ao criar um serviço novo, para decidir se a funcionalidade cabe num serviço existente.',
+    'Em revisões de arquitetura, quando mudanças passam a exigir deploys coordenados.',
+  ]}
+  avoid={[
+    'Em sistemas pequenos, de um time só, em que um monólito modular resolve sem custo de rede.',
+    'Antes de entender o domínio: um monólito bem modularizado ganha tempo para aprender.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a relação entre bounded context e microsserviço?', a: 'O bounded context é o teto da fronteira: pode virar um ou mais serviços, mas um serviço não deve atravessar dois contextos, porque misturaria linguagens e modelos.' },
+    { q: 'Por que um serviço por tabela é um mau corte?', a: 'Porque as regras de negócio usam várias tabelas ao mesmo tempo. Separadas em serviços, cada regra vira uma conversa entre serviços pela rede, com deploys coordenados.' },
+    { q: 'Banco compartilhado ou cópia de dados por evento?', a: 'Cópia por evento, com um único serviço gravando cada dado. O banco compartilhado transforma tabelas internas em contrato público e acopla os deploys.' },
+    { q: 'O que acontece se um serviço tem dois times donos?', a: 'Toda mudança vira negociação entre os times, o ritmo cai para o do mais lento e o serviço tende a crescer sem coesão. Cada serviço deve ter um time dono.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'domains-teams/service-sizing', 'architecture/monolith-microservices', 'domains-teams/team-topologies']} />
+
+## Para aprofundar
+
+- James Lewis e Martin Fowler, [*Microservices*](https://martinfowler.com/articles/microservices.html) (2014): serviços organizados por capacidade de negócio e dados descentralizados.
+- DDD Crew, [*Bounded Context Canvas*](https://github.com/ddd-crew/bounded-context-canvas): o formato e as perguntas de revisão.
+- Davide Taibi, Valentina Lenarduzzi e Claus Pahl, [*Microservices Anti-Patterns: A Taxonomy*](https://arxiv.org/abs/1908.04101) (2019): o catálogo de antipadrões e de maus cheiros de microsserviços.
+- Yan Justino, [*Classificação de antipadrões em microsserviços*](https://dev.to/yanjustino/classificacao-de-antipadroes-em-microsservicos-parte-01-27c9) (2024): série em português sobre os antipadrões de corte.

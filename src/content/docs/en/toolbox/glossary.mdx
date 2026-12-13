@@ -202,5 +202,8 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Aggregate', def: 'A group of objects that change together to keep their invariants; it is the consistency and transaction boundary.', see: 'domains-teams/tactical-ddd' },
     { term: 'Aggregate root', def: 'The only entity of an aggregate reachable from outside; the repository loads and saves the whole aggregate through it.', see: 'domains-teams/aggregates-persistence' },
     { term: 'Domain event', def: 'A record of a business fact that has already happened, such as ClaimApproved, published to other aggregates and contexts.', see: 'domains-teams/tactical-ddd' },
+    { term: 'Service granularity', def: 'How much of the business a service covers, from monolith to function; a balance between forces that split and forces that merge.', see: 'domains-teams/service-sizing' },
+    { term: 'Disintegrators and integrators', def: 'Forces that justify splitting a service (scale, pace of change, security) or merging it (transactions, related data).', see: 'domains-teams/service-sizing' },
+    { term: 'Shared persistence', def: 'An antipattern where several services access the same database or table, coupling their deploys.', see: 'domains-teams/service-boundaries' },
   ]}
 />

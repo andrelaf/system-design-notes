@@ -1,0 +1,179 @@
+---
+title: The right size for a microservice
+description: Why size is not lines of code, the granularity spectrum, the forces that split and merge services, and how to measure saturation over time.
+level: advanced
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+There is no right size in lines of code. A service's **granularity** is how much of the business it covers, and it is a balance between two forces. **Disintegrators** push to split: a scope that mixes unrelated things, parts that change at different paces, scale, fault tolerance, security and extensibility. **Integrators** push to merge: transactions, workflows that need many calls between services, shared code and related data. Because the business and the teams change, granularity also needs **continuous tracking**, with delivery, quality and cost metrics that show when splitting further has stopped paying off.
+</TLDR>
+
+## The problem
+
+After the first cut, the insurer's Claims team liked its autonomy and kept splitting. Within a year, the context had 14 services: one to open the notice, another to attach estimates, another to compute the deductible, another to approve. Every change to the payout rule went through four of them. Alignment meetings grew, the cloud bill rose and the time to ship a new rule doubled.
+
+Nobody made a mistake on purpose: each split looked reasonable on its own. What was missing was a look at the opposing forces and a measure of each split's effect over time.
+
+## Size is not lines of code
+
+Lines of code and class counts depend on the author's style. Better approximations of what a service does:
+
+- **Number of statements**: each statement counts once, however many lines it spans (roughly, each instruction that ends in `;` in C# or Java). It is less sensitive to style than lines.
+- **Number of public operations**: how many commands, queries and events the service exposes. An interface that keeps growing signals too much scope.
+Size alone is not enough: **cohesion** matters too, meaning how much the service's operations relate to each other. A small service with unrelated operations is worse than a large, cohesive one. None of these measures gives the answer alone. They help compare services within the same system and spot the outliers.
+
+## The granularity spectrum
+
+Granularity is not "monolith or microservice". In **Granulify**, a granularity-management method by Yan Justino and colleagues, the classification runs from G0 to G6. Each level combines seven criteria: deployment unit, internal modularity, deployment independence, data ownership, coupling, functional scope and state.
+
+| Level | Style | Functional scope | At the insurer |
+|---|---|---|---|
+| **G0** | Monolith | The whole system | The 15-year-old system |
+| **G1** | Modular monolith | Several capabilities, with explicit modules | The monolith reorganized by context |
+| **G2** | Service-based architecture | Several capabilities per service, database still shared | Policies and Claims apart, same database |
+| **G3** | Extended microservice | One business capability | The whole claim adjustment |
+| **G4** | Intermediate microservice | A cohesive group of features within one capability | Digital inspection |
+| **G5** | Focused microservice | A single feature | Deductible calculation on its own (see problem 1) |
+| **G6** | Nanoservice or function (FaaS) | One ephemeral, event-triggered function (FaaS) | Generating a thumbnail for each uploaded photo |
+
+The step from G2 to G3 matters most: it is when each service starts owning its own data and gets fully independent deploys. From G5 on, the nanoservice risk grows: one capability spread over many pieces that always change together.
+
+## The forces that split and merge
+
+```mermaid
+flowchart LR
+    accTitle: Disintegrators and integrators weighing on service granularity
+    accDescr: Elements: Disintegrators scope, pace, scale, faults, security, extension, Service granularity, Integrators transactions, workflow, shared code, related data, Decision recorded in an ADR.
+    D["Disintegrators<br/>scope, pace, scale,<br/>faults, security, extension"] --> G{"Service<br/>granularity"}
+    I["Integrators<br/>transactions, workflow,<br/>shared code, related data"] --> G
+    G --> R(["Decision recorded<br/>in an ADR"])
+```
+
+Whatever wins, the decision goes into an ADR (Architecture Decision Record): a short document with the context, the choice and its consequences. The table below shows each force with an example.
+
+| Force | Question | Example at the insurer |
+|---|---|---|
+| **Scope and function** (splits) | Does the service do unrelated things? | Adjustment and premium invoice generation in one service |
+| **Pace of change (code volatility)** (splits) | Are changes concentrated in one part? | In-house fraud models change weekly; adjustment, quarterly |
+| **Scale and throughput** (splits) | Do parts need to scale differently? | Photo uploads explode after hail; approvals do not |
+| **Fault tolerance** (splits) | Does a failure in one part bring down critical functions? | Image analysis hangs and blocks opening claims |
+| **Security** (splits) | Do parts need tighter access? | Bank details used to pay the claim |
+| **Extensibility** (splits) | Does the service keep gaining new variants? | One inspection type per partner |
+| **Transactions** (merges) | Must data be written together, atomically? | Damage items and claim approval |
+| **Workflow and choreography** (merges) | Do services talk too much to serve one request? | Approval goes through four services in sequence |
+| **Shared code** (merges) | Do services depend on the same rule in a library? | Deductible calculation in a library used by three services, which redeploy together whenever it changes |
+| **Data relationships** (merges) | Is one service's data meaningless without the other's? | An estimate without the claim it belongs to |
+
+The most common mistake is looking only at the first half of the table. A good analysis ends in a business question, such as: "Splitting out fraud detection lets new models ship every week, but approval then depends on a network call with a timeout. What matters more: model speed or a simple approval?"
+
+## Tracking granularity over time
+
+Even a good decision ages: the team grows, volume changes, rules change. Granulify, by Yan Justino, Carlos Eduardo da Silva and Rafael Batista Duarte, treats granularity as something to track for the whole life of the system, in a three-phase cycle. First, each service is placed at a level from G0 to G6. Then **saturation** is measured: the point where adding services no longer improves delivery, quality or cost. If there is a sign of imbalance, boundaries are redefined and the decision goes into an ADR.
+
+```mermaid
+flowchart LR
+    accTitle: Cycle of mapping, measuring saturation and redefining services
+    accDescr: Elements: 1. Map services on the spectrum, 2. Measure saturation, Any sign of imbalance?, yes, 3. Redefine split or merge, no, Keep and measure again, ADR.
+    M["1. Map<br/>services on the spectrum"] --> S["2. Measure<br/>saturation"]
+    S --> Q{"Any sign of<br/>imbalance?"}
+    Q -->|"yes"| R["3. Redefine<br/>split or merge"]
+    Q -->|"no"| K(["Keep and<br/>measure again"])
+    R -->|"ADR"| M
+    K -.-> S
+```
+
+The measurement groups metrics the team's tools already have into four indicators:
+
+- **Team efficiency**: people per service and the gap between estimated and actual effort.
+- **Delivery quality**: change volume and the share of deploys that had to be undone (rollback) or patched in a hurry (hotfix).
+- **Code technical health**: test coverage, code smells (patterns that signal design problems) and complexity, normalized by size.
+- **Operational risk**: infrastructure cost and the share of changes touching critical components.
+
+Month by month, the method compares how these indicators move with how the number of services moves. If services increase and the indicators improve, splitting is paying off. If services increase and the indicators stay flat, splitting has **saturated**. If services increase and the indicators get worse, there is **over-decomposition**, and it is time to consider merges, starting with the most coupled services or those sharing data.
+
+In the 13-month study of an investment platform at a large Brazilian financial institution, the signals did not come in a fixed order, because each month is judged by its own change: the first over-decomposition signal appeared in February 2024 and, after further splits that did pay off, between July and August 2024 new splits stopped bringing gains: the saturation point. In September, a consolidation reduced the service count from 62 to 60, and infrastructure cost fell from US$56k to US$50k a month, about 10.7%, largely from retired resources. The authors themselves treat this as early evidence from a single case, in which the first author was the lead architect.
+
+## Worked problems
+
+**1. Split out the deductible calculation?** The deductible calculation has 300 statements and is called only by Adjustment. A developer proposes its own service "for reuse". Does it make sense?
+
+<details>
+<summary>Worked answer</summary>
+
+No disintegrator applies: the calculation changes with the payout rule, scales with it, has no security requirement of its own and has a single consumer. And two integrators weigh against it: the calculation is meaningless without the claim's data (data relationships) and would become a network call in the middle of every approval (workflow). Splitting would only add cost. It stays part of the `Claim` aggregate.
+
+</details>
+
+**2. Why did inspection leave Adjustment?** Before the first cut, a hailstorm made photo uploads rise 50-fold, and claim approval slowed down because it shared instances with image analysis. Which force justified the split?
+
+<details>
+<summary>Worked answer</summary>
+
+Scale and fault tolerance call for a split: image analysis needs many instances for a short time and must not bring approval down. The integrators are weak: inspection delivers a report, and adjustment only needs it as an input, through an event. The split is worth it, and inspection can even use functions (G6) for short tasks such as generating thumbnails.
+
+</details>
+
+**3. More services, slower delivery.** In six months, the Claims context went from 5 to 11 services. Over the same period, the rollback rate doubled and the gap between estimated and actual effort widened. What now?
+
+<details>
+<summary>Worked answer</summary>
+
+The number of services rose while delivery quality and team efficiency got worse: that is the over-decomposition pattern. Before splitting further, list the services that always change together, call each other in sequence to serve a request or read each other's data. Those are the merge candidates. Record the decision in an [ADR](../../architecture-practice/adr-rfc/) and keep measuring over the following months to confirm the improvement.
+
+</details>
+
+<Pitfall title="Splitting because you can">
+Splitting a service just because a part is technically separable ignores the integrators. The result is services that always change and deploy together, with the network and operating cost of several services and no real independence.
+</Pitfall>
+
+<Pitfall title="Deciding granularity once">
+Treating the number of services as a design-time decision, made at the start and never revisited, ties the architecture to old assumptions. Track delivery, quality and cost indicators alongside the service count, and revisit boundaries when the service count rises and the indicators do not follow.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Weighing disintegrators against integrators avoids both mega-services and nanoservices.',
+    'Turning the decision into a business question makes clear what is gained and what is lost.',
+    'Tracking indicators over time shows when splitting has stopped paying off.',
+  ]}
+  cons={[
+    'There is no formula: the forces weigh differently in each system and need judgment.',
+    'Continuous measurement means collecting metrics from several tools, with some effort.',
+    'Merging services later has a migration cost, and the decision needs data to be defended.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Before splitting a service, to check whether an integrator outweighs the reason to split.',
+    'In periodic architecture reviews, together with delivery and cost metrics.',
+    'When coordinated deploys, call chains or cloud cost start to grow.',
+  ]}
+  avoid={[
+    'As an excuse to split early, before understanding the domain boundaries.',
+    'With isolated metrics, without comparing against the system\'s own history.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What are granularity disintegrators and integrators?', a: 'Disintegrators are forces that justify splitting a service, such as different scale or pace of change. Integrators justify merging, such as transactions and related data.' },
+    { q: 'Why are lines of code a poor measure of a service\'s size?', a: 'Because they depend on the author\'s style. Statements and public operations measure better what the service does, and cohesion tells whether that content belongs together.' },
+    { q: 'Focused (G5) or extended (G3) microservice for a rule that takes part in a transaction?', a: 'Extended: if the rule must be written atomically with other data, splitting it creates a distributed transaction or an inconsistency, so the integrator wins.' },
+    { q: 'What happens if the service count keeps growing and the rollback rate rises?', a: 'If indicators only stop improving, splitting has saturated; if they get worse, as here, it is over-decomposition and time to consider merges.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/service-boundaries', 'architecture/monolith-microservices', 'domains-teams/tactical-ddd', 'architecture-practice/adr-rfc']} />
+
+## Further reading
+
+- Neal Ford, Mark Richards, Pramod Sadalage and Zhamak Dehghani, [*Service Granularity*](https://www.thoughtworks.com/content/dam/thoughtworks/documents/books/bk_software_architecture_hard_parts_ch7_en.pdf): chapter 7 of *Software Architecture: The Hard Parts*, with the disintegrators and integrators.
+- Yan Justino, Carlos Eduardo da Silva and Rafael Batista Duarte, [*Granulify: Continuous Microservice Granularity Management with Saturation Signals*](https://journals-sol.sbc.org.br/index.php/jserd/article/view/7575) (JSERD, 2026): the G0 to G6 spectrum and the saturation method.
+- The same authors, [*Continuously Managing Microservice Granularity*](https://sol.sbc.org.br/index.php/sbes/article/view/37001) (SBES 2025): the first version of the study.
