@@ -487,26 +487,25 @@
 	.sdn-stats-note { flex-basis: auto; margin-inline-start: auto; }
 }
 
-/* Home: study paths -------------------------------------------------------- */
-.sdn-paths {
+/* Home: shortcuts ---------------------------------------------------------
+ * Unordered links to frequently consulted notes, grouped by kind. No numbers:
+ * the site is a reference, not a course.
+ */
+.sdn-quick {
+	margin-top: 1rem;
+	border-top: 1px solid var(--sdn-border);
+}
+.sdn-quick-group {
 	display: grid;
 	grid-template-columns: 1fr;
-	gap: 1rem;
-	margin-top: 1rem;
+	gap: 0.5rem;
+	padding: 0.9rem 0;
+	border-bottom: 1px solid var(--sdn-border);
 }
 @media (min-width: 50rem) {
-	.sdn-paths { grid-template-columns: repeat(3, 1fr); gap: 1.25rem; }
+	.sdn-quick-group { grid-template-columns: 9rem 1fr; gap: 1.25rem; align-items: baseline; }
 }
-.sdn-path {
-	display: flex;
-	flex-direction: column;
-	padding: 1.25rem 1.25rem 1rem;
-	background: var(--sdn-surface);
-	border: 1px solid var(--sdn-border);
-	border-top: 3px solid var(--sl-color-accent);
-	border-radius: var(--sdn-radius);
-}
-.sdn-path-kicker {
+.sdn-quick-label {
 	margin: 0;
 	font-family: var(--sl-font-mono);
 	font-size: var(--sl-text-xs);
@@ -514,53 +513,28 @@
 	text-transform: uppercase;
 	color: var(--sl-color-accent);
 }
-.sdn-path-title {
-	margin: 0.35rem 0 0;
-	font-size: var(--sl-text-xl);
-	font-weight: 600;
-	letter-spacing: -0.015em;
-	color: var(--sl-color-white);
-}
-.sdn-path-blurb {
-	margin: 0.4rem 0 0.9rem;
-	font-size: var(--sl-text-sm);
-	line-height: 1.55;
-	color: var(--sl-color-gray-3);
-}
-.sdn-path-steps {
-	flex: 1;
+.sdn-quick-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
 	margin: 0;
 	padding: 0;
 	list-style: none;
-	counter-reset: step;
 }
-.sdn-path-steps li {
-	counter-increment: step;
-	display: grid;
-	grid-template-columns: 1.75rem 1fr;
-	align-items: baseline;
-	padding: 0.35rem 0;
-	border-top: 1px solid var(--sdn-border);
+.sdn-quick-links a {
+	display: inline-block;
+	padding: 0.3rem 0.75rem;
 	font-size: var(--sl-text-sm);
-}
-.sdn-path-steps li::before {
-	content: counter(step, decimal-leading-zero);
-	font-family: var(--sl-font-mono);
-	font-size: var(--sl-text-xs);
-	color: var(--sl-color-gray-3);
-}
-.sdn-path-steps a {
+	line-height: 1.4;
 	color: var(--sl-color-gray-1);
 	text-decoration: none;
+	background: var(--sdn-surface);
+	border: 1px solid var(--sdn-border);
+	border-radius: 999px;
+	transition: border-color 0.15s, color 0.15s;
 }
-.sdn-path-steps a:hover { color: var(--sl-color-accent); text-decoration: underline; text-underline-offset: 3px; }
-.sdn-path-steps a:focus-visible { outline: 2px solid var(--sl-color-accent); outline-offset: 2px; border-radius: 2px; }
-.sdn-path-meta {
-	margin: 0.75rem 0 0;
-	font-family: var(--sl-font-mono);
-	font-size: var(--sl-text-xs);
-	color: var(--sl-color-gray-3);
-}
+.sdn-quick-links a:hover { color: var(--sl-color-accent); border-color: var(--sl-color-accent); }
+.sdn-quick-links a:focus-visible { outline: 2px solid var(--sl-color-accent); outline-offset: 2px; }
 
 /* Book cover ---------------------------------------------------------------
  * Home hero and every page title share one device: an ink band, heavy display

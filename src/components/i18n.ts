@@ -20,9 +20,8 @@ const strings = {
 		statTracks: 'trilhas',
 		statCards: 'perguntas para treinar',
 		statLangs: 'em português e inglês',
-		pathsKicker: 'Caminho',
+		quickLinks: 'Atalhos para os temas',
 		coverKicker: 'Guia de estudo de arquitetura',
-		pathSteps: (n: number, m: number) => `${n} notas · ~${m} min`,
 	},
 	en: {
 		tldr: 'In short',
@@ -44,9 +43,8 @@ const strings = {
 		statTracks: 'tracks',
 		statCards: 'practice questions',
 		statLangs: 'in English and Portuguese',
-		pathsKicker: 'Path',
+		quickLinks: 'Shortcuts to topics',
 		coverKicker: 'A study guide to architecture',
-		pathSteps: (n: number, m: number) => `${n} notes · ~${m} min`,
 	},
 };
 

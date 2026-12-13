@@ -1,0 +1,49 @@
+---
+import { getCollection } from 'astro:content';
+import { t, noteHref, localePrefix } from './i18n';
+
+const lang = Astro.locals.starlightRoute?.lang;
+const s = t(lang);
+const en = lang?.startsWith('en');
+const prefix = localePrefix(lang);
+
+/** Shortcuts to frequently consulted notes. Groups are not an order of study. */
+const groups = [
+	{
+		pt: 'Conceitos',
+		en: 'Concepts',
+		slugs: ['data/cap-pacelc', 'data/consistency-models', 'data/replication', 'data/sharding', 'data/caching', 'data/isolation-levels', 'performance/scalability'],
+	},
+	{
+		pt: 'Padrões',
+		en: 'Patterns',
+		slugs: ['distributed-patterns/idempotent-consumer', 'distributed-patterns/saga', 'distributed-patterns/cqrs', 'reliability/resilience-patterns', 'security/rate-limiting', 'architecture/strangler-fig', 'app-architecture/clean-architecture'],
+	},
+	{
+		pt: 'Para consultar',
+		en: 'Reference',
+		slugs: ['toolbox/glossary', 'toolbox/estimation', 'toolbox/latency-numbers', 'toolbox/availability', 'toolbox/design-interview'],
+	},
+];
+
+const docs = new Map((await getCollection('docs')).map((d) => [d.id, d]));
+const items = groups.map((g) => ({
+	label: en ? g.en : g.pt,
+	links: g.slugs
+		.map((slug) => docs.get(`${prefix}${slug}`))
+		.filter((d) => d !== undefined)
+		.map((d) => ({ title: d.data.title, href: noteHref(d.id.slice(prefix.length), lang) })),
+}));
+---
+<nav class="sdn-quick not-content" aria-label={s.quickLinks}>
+	{items.map((group) => (
+		<div class="sdn-quick-group">
+			<p class="sdn-quick-label">{group.label}</p>
+			<ul class="sdn-quick-links">
+				{group.links.map((link) => (
+					<li><a href={link.href}>{link.title}</a></li>
+				))}
+			</ul>
+		</div>
+	))}
+</nav>
