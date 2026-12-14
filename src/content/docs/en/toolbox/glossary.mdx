@@ -221,5 +221,8 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Durable execution', def: 'A model in which an engine records the result of each step of a flow and resumes it at the exact point after a crash, replaying the code with the recorded results.', see: 'distributed-patterns/durable-execution' },
     { term: 'HNSW', def: 'A layered graph vector index: the search jumps through the upper layers and refines in the bottom one, finding approximate neighbors in milliseconds.', see: 'databases/vector-search' },
     { term: 'Recall@k', def: 'The share of the k truly nearest neighbors that appears in the k results of an approximate search.', see: 'databases/vector-search' },
+    { term: 'Virtual waiting room', def: 'A queue at the entrance of a system that admits users, through signed tokens, at the pace the backend can handle during a spike.', see: 'case-studies/ticketing' },
+    { term: 'Hinted handoff', def: 'When a replica is down, another node keeps the write with a hint saying who owns it and delivers it when the replica returns.', see: 'case-studies/distributed-kv' },
+    { term: 'Tombstone', def: 'A "deleted" marker written instead of removing the data, so lagging replicas do not spread it back; it is dropped after a grace period.', see: 'case-studies/distributed-kv' },
   ]}
 />

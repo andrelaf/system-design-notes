@@ -1,0 +1,172 @@
+---
+title: Projetando um armazenamento chave-valor distribuído
+description: Estudo de caso de um banco chave-valor no estilo Dynamo, sem líder, com quórum ajustável, entrega posterior de escritas, reparo de réplicas e gossip.
+level: advanced
+sidebar:
+  order: 14
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um armazenamento chave-valor que **sempre aceita escritas**, mesmo com nós fora do ar, troca a consistência forte por disponibilidade. O desenho no estilo Dynamo junta peças conhecidas: **hashing consistente** para distribuir as chaves, **replicação sem líder** com quórum ajustável por operação e **relógios vetoriais** ou a última escrita vencendo para os conflitos. O que o faz funcionar em produção são os mecanismos de convergência: a **entrega posterior** (*hinted handoff*), o **reparo na leitura** (*read repair*) e a **antientropia** (*anti-entropy*) com árvores de Merkle. O **gossip** diz a cada nó quem está vivo.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- `get(chave)`, `put(chave, valor)` e `delete(chave)`, com valores de até 1 MB.
+- Usado para carrinhos de compra, sessões e preferências: acesso sempre pela chave, sem consultas por outros campos.
+
+**Não funcionais**
+- **Sempre gravável**: adicionar um item ao carrinho nunca pode falhar por causa de um nó ou de uma zona fora do ar.
+- 100 TB de dados e 1 milhão de operações por segundo no pico, 70% delas leituras.
+- p99 abaixo de 10 ms dentro da região.
+- Crescer acrescentando nós, sem parar o serviço e movendo pouco dado.
+- Consistência eventual é aceitável, com a opção de ler com mais garantia quando a operação pedir.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Dados | dado do problema | 100 TB |
+| Com 3 réplicas | 100 TB × 3 | 300 TB |
+| Nós (2 TB de dados por nó, com folga para compactação) | 300 TB ÷ 2 TB | ~150 nós |
+| Operações | dado do problema, 70% leituras | 1 milhão/s |
+| Operações por réplica | 700 mil × 2 (cada leitura consulta R = 2 réplicas) + 300 mil × 3 (cada escrita vai às N = 3 réplicas) | ~2,3 milhões/s |
+| Por nó | 2,3 milhões ÷ 150 | ~15 mil/s |
+
+Quinze mil operações por segundo por nó cabem num motor LSM em SSD. O desafio não é a vazão de cada máquina: com 150 nós, algum está sempre fora do ar, reiniciando ou lento, e o sistema precisa continuar gravando e convergir depois.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    accTitle: Escrita num armazenamento chave-valor sem líder
+    accDescr: Elementos: Cliente, put carrinho:42, Coordenador (qualquer nó), Nó A réplica 1, Nó B réplica 2, Nó C fora do ar, Nó D guarda a dica, entrega quando C volta, Nó C réplica 3, gossip entre os nós.
+    CL(["Cliente"]) -->|"put(carrinho:42)"| CO["Coordenador<br/>(qualquer nó)"]
+    CO --> A["Nó A<br/>réplica 1"]
+    CO --> B["Nó B<br/>réplica 2"]
+    CO -.->|"C fora do ar"| D["Nó D<br/>guarda a dica"]
+    D -.->|"entrega quando<br/>C volta"| C["Nó C<br/>réplica 3"]
+    A <-.->|"gossip"| B
+```
+
+1. O cliente envia a operação a qualquer nó, que vira o **coordenador** dela. Clientes que conhecem a distribuição das chaves mandam direto para uma das réplicas e economizam um salto.
+2. O coordenador calcula, por [hashing consistente](../../data/consistent-hashing/), as réplicas da chave: os próximos nós físicos distintos no anel, em zonas diferentes. Três letras resumem a replicação: **N** é o número de réplicas de cada chave (aqui, 3), **W** é quantas precisam confirmar uma escrita e **R** é quantas precisam responder a uma leitura.
+3. Envia a escrita às três e responde ao cliente quando W delas confirmam. Se uma está fora, outro nó guarda a escrita com uma **dica** e a entrega depois.
+4. Os nós trocam informações por **gossip** para saber quem está no anel e quem parece fora do ar.
+
+## Aprofundamentos
+
+### Quórum ajustável por operação
+
+A regra R + W > N e o porquê dela estão na nota de [quóruns](../../distributed-patterns/consensus-quorum/); o que importa aqui é que a escolha é por operação, não por banco:
+
+| Configuração (N = 3) | Efeito | Bom para |
+|---|---|---|
+| **W = 1, R = 1** | O mais rápido e disponível; leituras podem vir velhas | Métricas, sessões, dados fáceis de refazer |
+| **W = 2, R = 2** | Leituras veem a última escrita confirmada, se só réplicas oficiais contarem no quórum | O padrão para a maioria dos dados |
+| **W = 3, R = 1** | Leitura barata, escrita que falha se uma réplica cair | Dados muito lidos e quase nunca escritos |
+| **Quórum local** (multirregião) | Maioria só na região do coordenador | Latência local, com a outra região convergindo depois |
+
+Mesmo com R + W > N, um quórum não equivale a uma leitura linearizável. Três coisas quebram a garantia. Primeiro, enquanto uma escrita se espalha, um leitor pode ver o valor novo numa réplica e, logo depois, outro leitor pode ver o valor antigo em outras duas. Segundo, escritas concorrentes não têm ordem. Terceiro, uma escrita que falhou pode ter ficado em uma réplica (ver o alerta "Escrita que falhou mas ficou", abaixo). Quem precisa de ordem estrita usa consenso.
+
+### Falhas temporárias: quórum relaxado e entrega posterior
+
+Se uma das três réplicas está fora, insistir nela faria a escrita falhar, contra o requisito de sempre gravar. A solução do Dynamo é o **quórum relaxado** (*sloppy quorum*): a escrita vai para o próximo nó saudável no anel, que a guarda com uma **dica** ("isto é do nó C"). Quando o gossip mostra que C voltou, o nó substituto entrega a escrita e apaga a dica.
+
+O preço é que, durante a falha, as W confirmações podem vir de nós que não são réplicas da chave, e uma leitura com R = 2 nas réplicas oficiais pode não ver a escrita. Por isso, alguns sistemas não usam o quórum relaxado. No Cassandra, o próprio coordenador guarda a dica, que só conta para o quórum no nível ANY, e só gera dicas nas primeiras 3 horas de queda de um nó. Se a queda passar disso, as escritas seguintes não ganham dica, e quem converge a réplica é o reparo.
+
+### Convergência: reparo na leitura e antientropia
+
+As dicas cobrem falhas curtas. Para o resto, há dois mecanismos que se completam:
+
+```mermaid
+sequenceDiagram
+    accTitle: Reparo durante uma leitura
+    accDescr: Sequência: Cliente, Coordenador, Nó A, Nó C, get carrinho:42 com R = 2, ler, ler, versão 3, versão 2 (perdeu uma escrita), A tem a versão mais nova, versão 3, reparo: grava a versão 3.
+    participant CL as Cliente
+    participant CO as Coordenador
+    participant A as Nó A
+    participant C as Nó C
+    CL->>CO: get(carrinho:42), R = 2
+    CO->>A: ler
+    CO->>C: ler
+    A-->>CO: versão 3
+    C-->>CO: versão 2 (perdeu uma escrita)
+    Note over CO: A tem a versão mais nova
+    CO-->>CL: versão 3
+    CO->>C: reparo: grava a versão 3
+```
+
+- **Reparo na leitura**: ao comparar as respostas das réplicas, o coordenador percebe a que ficou para trás e grava nela a versão nova. Conserta as chaves lidas com frequência, aproveitando leituras que já aconteceriam.
+- **Antientropia**: chaves que ninguém lê nunca seriam consertadas. Periodicamente, cada par de réplicas compara seus dados por **árvores de Merkle**: cada folha é o hash de uma faixa de chaves, e cada nó acima é o hash dos filhos. Se as raízes são iguais, as réplicas estão iguais; se não, a comparação desce só pelos ramos diferentes. Assim, duas réplicas descobrem as poucas faixas divergentes trocando só hashes, e só essas faixas são copiadas. O custo fica no disco: para montar a árvore, cada réplica lê todos os seus dados, por isso o reparo roda em janelas agendadas, faixa a faixa.
+
+### Dentro de cada nó
+
+Cada nó guarda os dados num motor [LSM](../../databases/btree-lsm/): a escrita vai para um log e uma tabela em memória, que depois vira um arquivo ordenado e imutável. Escrever fica barato, o que combina com o requisito de sempre gravar. Em segundo plano, a **compactação** junta esses arquivos e descarta versões velhas. Um [Bloom filter](../../data/probabilistic-structures/) por arquivo evita abrir arquivos que não têm a chave.
+
+### Apagar num sistema sem líder
+
+Apagar uma chave não pode simplesmente removê-la: a réplica que estava fora ainda tem o valor, e o reparo o espalharia de volta. Por isso, `delete` grava um **tombstone**, um marcador de "apagado" com data, que se propaga como qualquer escrita. A compactação só descarta o tombstone depois de um prazo (10 dias, por padrão, no Cassandra), e a antientropia precisa rodar em todas as réplicas dentro desse prazo. Se não rodar, o tombstone some antes de chegar à réplica atrasada, e o dado apagado volta à vida.
+
+### Conflitos
+
+Sem líder, duas réplicas podem aceitar escritas diferentes para a mesma chave ao mesmo tempo, por exemplo dois aparelhos alterando o mesmo carrinho durante uma partição. Há três saídas, e o carrinho mostra a diferença entre elas:
+
+- **A última escrita vence**, pelo horário: simples, mas perde uma das escritas em silêncio. Se um aparelho adicionou um item e o outro mudou a quantidade de outro, uma das mudanças some (ver [relógios lógicos](../../data-advanced/logical-clocks/) sobre os riscos do horário).
+- **Relógios vetoriais**: detectam que as escritas foram concorrentes e devolvem as duas versões para a aplicação juntar. No carrinho, juntar é unir os itens, o que tem um efeito colateral conhecido: um item removido numa versão pode reaparecer.
+- **CRDTs**: tipos de dados que se juntam sozinhos, como conjuntos que registram adições e remoções, e resolvem o carrinho sem a aplicação intervir; ver [CRDTs](../../data-advanced/crdts/).
+
+### Quem está vivo
+
+Não há um coordenador central de membros. A cada segundo, cada nó troca com alguns nós sorteados a sua visão do anel (quem existe, quais faixas tem, quando foi visto pela última vez), e a informação chega a todos em poucos segundos, como um boato.
+
+A detecção de falha é por suspeita, não por certeza. Um detector **phi accrual** guarda o histórico dos intervalos entre as mensagens de cada nó e calcula quão improvável é o silêncio atual diante desse histórico. Isso vira um grau de suspeita, que só derruba o nó acima de um limite. Assim, um nó numa rede naturalmente mais lenta não é declarado morto por um timeout fixo pensado para a rede rápida.
+
+Uma falha detectada assim é tratada como **temporária**: os outros nós passam a guardar dicas para ele e deixam de consultá-lo nas leituras. Remover um nó de vez, e redistribuir as faixas dele, é uma operação explícita do operador. Isso evita que uma rede instável por um minuto dispare a cópia de terabytes.
+
+<Tradeoffs
+  pros={[
+    'Escritas continuam aceitas com nós e até uma zona fora do ar.',
+    'Cresce acrescentando nós, movendo só as faixas vizinhas no anel.',
+    'Consistência ajustável por operação, do mais rápido ao quórum.',
+  ]}
+  cons={[
+    'Consistência eventual: a aplicação precisa conviver com leituras velhas e conflitos.',
+    'É preciso rodar reparos com regularidade, sob risco de dados apagados voltarem.',
+    'Só acesso por chave: consultas por outros campos exigem cópias extras dos dados, com outra chave, mantidas pela aplicação.',
+  ]}
+/>
+
+<Pitfall title="Dados apagados que voltam">
+O reparo entre réplicas deixa de rodar por algumas semanas. O prazo dos tombstones vence, a compactação os descarta, e uma réplica que tinha perdido o delete ainda guarda o valor antigo. No próximo reparo, o valor volta para todas as réplicas. Rode a antientropia em todas as réplicas em intervalo menor que o prazo dos tombstones, e monitore isso como um SLO.
+</Pitfall>
+
+<Pitfall title="Escrita que falhou mas ficou">
+Com W = 2, a escrita chega a uma réplica, a segunda não responde a tempo, e o cliente recebe erro. A réplica que gravou não desfaz nada, e o reparo espalha o valor depois. O cliente achou que falhou, mas a escrita aparece. Trate erro de escrita como "estado desconhecido" e faça escritas idempotentes, que possam ser repetidas sem efeito duplicado.
+</Pitfall>
+
+<Pitfall title="A última escrita vence com relógios tortos">
+Um nó com o relógio 2 minutos adiantado grava a versão de um carrinho, e por 2 minutos nenhuma escrita de outro nó consegue vencê-la: todas parecem mais antigas e são descartadas sem erro. Sincronize relógios e monitore o desvio, ou use relógios vetoriais e CRDTs nos dados em que perder uma escrita importa.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é entrega posterior (hinted handoff)?', a: 'Quando uma réplica está fora, outro nó guarda a escrita com uma dica de quem é o dono e a entrega quando a réplica volta. Mantém o sistema gravável durante falhas curtas.' },
+    { q: 'Por que o delete grava um tombstone em vez de apagar?', a: 'Porque uma réplica que estava fora ainda tem o valor, e o reparo o espalharia de volta. O tombstone se propaga como uma escrita e só é descartado depois de um prazo (10 dias no Cassandra), dentro do qual o reparo precisa levá-lo a todas as réplicas.' },
+    { q: 'Reparo na leitura ou antientropia com árvores de Merkle?', a: 'Os dois. O reparo na leitura conserta as chaves lidas com frequência, aproveitando leituras que já aconteceriam; a antientropia percorre tudo periodicamente e conserta as chaves que ninguém lê, trocando só hashes até achar as faixas diferentes.' },
+    { q: 'Com N = 3 e W = 2, a escrita chega a só uma réplica e o cliente recebe erro. O que acontece com o dado?', a: 'Ele continua na réplica que gravou e é espalhado pelo reparo. O erro não desfaz nada, por isso a escrita precisa ser tratada como estado desconhecido e ser idempotente.' },
+  ]}
+/>
+
+<Related slugs={['data/consistent-hashing', 'distributed-patterns/consensus-quorum', 'data-advanced/logical-clocks', 'data/replication']} />
+
+## Para aprofundar
+
+- Giuseppe DeCandia e outros, [*Dynamo: Amazon's Highly Available Key-value Store*](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf) (SOSP 2007): o artigo original.
+- Apache Cassandra, [*Dynamo*](https://cassandra.apache.org/doc/latest/cassandra/architecture/dynamo.html): como o Cassandra implementa as ideias do Dynamo, incluindo níveis de consistência e dicas.
+- Apache Cassandra, [*Hints*](https://cassandra.apache.org/doc/latest/cassandra/managing/operating/hints.html): entrega posterior na prática e seus limites.

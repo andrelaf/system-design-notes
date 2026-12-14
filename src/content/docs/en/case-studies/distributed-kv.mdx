@@ -1,0 +1,172 @@
+---
+title: Designing a distributed key-value store
+description: Case study of a Dynamo-style key-value database with no leader, tunable quorums, hinted handoff, replica repair and gossip.
+level: advanced
+sidebar:
+  order: 14
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A key-value store that **always accepts writes**, even with nodes down, trades strong consistency for availability. The Dynamo-style design combines familiar pieces: **consistent hashing** to spread keys, **leaderless replication** with a quorum tunable per operation, and **vector clocks** or last write wins for conflicts. What makes it work in production are the convergence mechanisms: **hinted handoff**, **read repair** and **anti-entropy** with Merkle trees. **Gossip** tells each node who is alive.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- `get(key)`, `put(key, value)` and `delete(key)`, with values up to 1 MB.
+- Used for shopping carts, sessions and preferences: always accessed by key, with no queries on other fields.
+
+**Non-functional**
+- **Always writable**: adding an item to the cart must never fail because a node or a zone is down.
+- 100 TB of data and 1 million operations per second at peak, 70% of them reads.
+- p99 under 10 ms within the region.
+- Grow by adding nodes, without downtime and moving little data.
+- Eventual consistency is acceptable, with the option to read with stronger guarantees when the operation calls for it.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Data | given | 100 TB |
+| With 3 replicas | 100 TB × 3 | 300 TB |
+| Nodes (2 TB of data per node, with room for compaction) | 300 TB ÷ 2 TB | ~150 nodes |
+| Operations | given, 70% reads | 1 million/s |
+| Operations per replica | 700,000 × 2 (each read asks R = 2 replicas) + 300,000 × 3 (each write goes to all N = 3 replicas) | ~2.3 million/s |
+| Per node | 2.3 million ÷ 150 | ~15,000/s |
+
+Fifteen thousand operations per second per node fit an LSM engine on SSD. The challenge is not each machine's throughput: with 150 nodes, some node is always down, restarting or slow, and the system has to keep writing and converge later.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    accTitle: A write to a leaderless key-value store
+    accDescr: Elements: Client, put cart:42, Coordinator (any node), Node A replica 1, Node B replica 2, Node C down, Node D keeps the hint, delivers when C returns, Node C replica 3, gossip between nodes.
+    CL(["Client"]) -->|"put(cart:42)"| CO["Coordinator<br/>(any node)"]
+    CO --> A["Node A<br/>replica 1"]
+    CO --> B["Node B<br/>replica 2"]
+    CO -.->|"C is down"| D["Node D<br/>keeps the hint"]
+    D -.->|"delivers when<br/>C returns"| C["Node C<br/>replica 3"]
+    A <-.->|"gossip"| B
+```
+
+1. The client sends the operation to any node, which becomes its **coordinator**. Clients that know how keys are distributed send it straight to one of the replicas and save a hop.
+2. The coordinator uses [consistent hashing](../../data/consistent-hashing/) to find the key's replicas: the next distinct physical nodes on the ring, in different zones. Three letters sum up replication: **N** is the number of replicas per key (here, 3), **W** is how many must confirm a write and **R** is how many must answer a read.
+3. It sends the write to all three and answers the client once W of them confirm. If one is down, another node keeps the write with a **hint** and delivers it later.
+4. Nodes exchange information through **gossip** to know who is on the ring and who seems to be down.
+
+## Deep dives
+
+### Per-operation tunable quorums
+
+The R + W > N rule and the reason behind it are in the [quorums](../../distributed-patterns/consensus-quorum/) note; what matters here is that the choice is per operation, not per database:
+
+| Setting (N = 3) | Effect | Good for |
+|---|---|---|
+| **W = 1, R = 1** | The fastest and most available; reads may be stale | Metrics, sessions, data that is easy to rebuild |
+| **W = 2, R = 2** | Reads see the last confirmed write, as long as only home replicas count toward the quorum | The default for most data |
+| **W = 3, R = 1** | Cheap reads, writes that fail if one replica goes down | Data read a lot and almost never written |
+| **Local quorum** (multi-region) | A majority only in the coordinator's region | Local latency, with the other region converging later |
+
+Even with R + W > N, a quorum is not a linearizable read. Three things break the guarantee. First, while a write is spreading, one reader may see the new value on one replica and, right after, another reader may see the old value on the other two. Second, concurrent writes have no order. Third, a write that failed may have stuck on one replica (see the "A write that failed but stayed" warning below). Systems that need strict ordering use consensus.
+
+### Temporary failures: sloppy quorum and hinted handoff
+
+If one of the three replicas is down, insisting on it would make the write fail, against the always-writable requirement. Dynamo's answer is the **sloppy quorum**: the write goes to the next healthy node on the ring, which keeps it with a **hint** ("this belongs to node C"). When gossip shows that C is back, the stand-in node delivers the write and deletes the hint.
+
+The price is that, during the failure, the W confirmations may come from nodes that are not replicas of the key, and a read with R = 2 on the home replicas may miss the write. That is why some systems do not use sloppy quorums. In Cassandra, the coordinator itself keeps the hint, which only counts toward the quorum at the ANY level, and it only writes hints during the first 3 hours a node is down. If the outage lasts longer, later writes get no hint, and repair is what brings the replica back in line.
+
+### Convergence: read repair and anti-entropy
+
+Hints cover short failures. For everything else, two mechanisms complement each other:
+
+```mermaid
+sequenceDiagram
+    accTitle: Repair during a read
+    accDescr: Sequence: Client, Coordinator, Node A, Node C, get cart:42 with R = 2, read, read, version 3, version 2 (missed a write), A has the newest version, version 3, repair: write version 3.
+    participant CL as Client
+    participant CO as Coordinator
+    participant A as Node A
+    participant C as Node C
+    CL->>CO: get(cart:42), R = 2
+    CO->>A: read
+    CO->>C: read
+    A-->>CO: version 3
+    C-->>CO: version 2 (missed a write)
+    Note over CO: A has the newest version
+    CO-->>CL: version 3
+    CO->>C: repair: write version 3
+```
+
+- **Read repair**: comparing the replicas' answers, the coordinator notices the one that fell behind and writes the new version to it. It fixes frequently read keys, piggybacking on reads that happen anyway.
+- **Anti-entropy**: keys nobody reads would never be fixed. Periodically, each pair of replicas compares its data with **Merkle trees**: each leaf is the hash of a range of keys, and each node above is the hash of its children. If the roots match, the replicas match; if not, the comparison descends only through the branches that differ. That way, two replicas find the few divergent ranges by exchanging only hashes, and only those ranges are copied. The cost lands on disk: to build the tree, each replica reads all of its data, so repair runs in scheduled windows, range by range.
+
+### Inside each node
+
+Each node stores data in an [LSM](../../databases/btree-lsm/) engine: a write goes to a log and an in-memory table, which later becomes a sorted, immutable file. Writing is cheap, which suits the always-writable requirement. In the background, **compaction** merges these files and drops old versions. A [Bloom filter](../../data/probabilistic-structures/) per file avoids opening files that do not hold the key.
+
+### Deleting without a leader
+
+Deleting a key cannot simply remove it: the replica that was down still has the value, and repair would spread it back. So `delete` writes a **tombstone**, a dated "deleted" marker that propagates like any write. Compaction only drops the tombstone after a grace period (10 days by default in Cassandra), and anti-entropy has to run on every replica within that period. If it does not, the tombstone disappears before reaching the lagging replica, and the deleted data comes back to life.
+
+### Conflicts
+
+Without a leader, two replicas can accept different writes for the same key at the same time, for example two devices changing the same cart during a partition. There are three ways out, and the cart shows how they differ:
+
+- **Last write wins**, by timestamp: simple, but it silently loses one of the writes. If one device added an item and the other changed another item's quantity, one of the changes disappears (see [logical clocks](../../data-advanced/logical-clocks/) on the risks of wall-clock time).
+- **Vector clocks**: detect that the writes were concurrent and return both versions for the application to merge. For a cart, merging means taking the union of items, which has a known side effect: an item removed in one version can reappear.
+- **CRDTs**: data types that merge on their own, such as sets that record additions and removals, and resolve the cart with no application involvement; see [CRDTs](../../data-advanced/crdts/).
+
+### Who is alive
+
+There is no central membership coordinator. Every second, each node swaps its view of the ring (who exists, which ranges they own, when they were last seen) with a few random nodes, and the information reaches everyone within seconds, like a rumor.
+
+Failure detection works by suspicion, not certainty. A **phi accrual** detector keeps the history of intervals between each node's messages and computes how unlikely the current silence is given that history. That becomes a degree of suspicion, which only takes the node down above a threshold. That way, a node on a naturally slower network is not declared dead by a fixed timeout tuned for the fast one.
+
+A failure detected this way is treated as **temporary**: other nodes keep hints for it and stop reading from it. Removing a node for good, and redistributing its ranges, is an explicit operator action. That stops a network that is flaky for one minute from triggering a copy of terabytes.
+
+<Tradeoffs
+  pros={[
+    'Writes keep being accepted with nodes, and even a zone, down.',
+    'It grows by adding nodes, moving only the neighboring ranges on the ring.',
+    'Consistency is tunable per operation, from the fastest to a quorum.',
+  ]}
+  cons={[
+    'Eventual consistency: the application has to live with stale reads and conflicts.',
+    'Operators must run repairs on a schedule, or deleted data can come back.',
+    'Access by key only: queries on other fields require extra copies of the data under another key, maintained by the application.',
+  ]}
+/>
+
+<Pitfall title="Deleted data that comes back">
+Repair between replicas stops running for a few weeks. The tombstones' grace period expires, compaction drops them, and a replica that missed the delete still holds the old value. On the next repair, the value returns to every replica. Run anti-entropy on every replica at an interval shorter than the tombstone grace period, and monitor it like an SLO.
+</Pitfall>
+
+<Pitfall title="A write that failed but stayed">
+With W = 2, the write reaches one replica, the second does not answer in time, and the client gets an error. The replica that wrote it undoes nothing, and repair spreads the value later. The client thought it failed, but the write shows up. Treat a write error as an "unknown state" and make writes idempotent, so they can be repeated with no duplicate effect.
+</Pitfall>
+
+<Pitfall title="Last write wins with skewed clocks">
+A node whose clock runs 2 minutes fast writes a version of a cart, and for 2 minutes no write from another node can beat it: they all look older and are dropped without an error. Synchronize clocks and monitor drift, or use vector clocks and CRDTs for data where losing a write matters.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is hinted handoff?', a: 'When a replica is down, another node keeps the write with a hint saying who owns it and delivers it when the replica returns. It keeps the system writable during short failures.' },
+    { q: 'Why does delete write a tombstone instead of removing the data?', a: 'Because a replica that was down still has the value, and repair would spread it back. The tombstone propagates like a write and is only dropped after a grace period (10 days in Cassandra) within which repair must deliver it to every replica.' },
+    { q: 'Read repair or anti-entropy with Merkle trees?', a: 'Both. Read repair fixes frequently read keys, piggybacking on reads that happen anyway; anti-entropy periodically walks everything and fixes keys nobody reads, exchanging only hashes until it finds the ranges that differ.' },
+    { q: 'With N = 3 and W = 2, the write reaches only one replica and the client gets an error. What happens to the data?', a: 'It stays on the replica that wrote it and is spread by repair. The error undoes nothing, so the write must be treated as an unknown state and be idempotent.' },
+  ]}
+/>
+
+<Related slugs={['data/consistent-hashing', 'distributed-patterns/consensus-quorum', 'data-advanced/logical-clocks', 'data/replication']} />
+
+## Further reading
+
+- Giuseppe DeCandia et al., [*Dynamo: Amazon's Highly Available Key-value Store*](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf) (SOSP 2007): the original paper.
+- Apache Cassandra, [*Dynamo*](https://cassandra.apache.org/doc/latest/cassandra/architecture/dynamo.html): how Cassandra implements Dynamo's ideas, including consistency levels and hints.
+- Apache Cassandra, [*Hints*](https://cassandra.apache.org/doc/latest/cassandra/managing/operating/hints.html): hinted handoff in practice and its limits.

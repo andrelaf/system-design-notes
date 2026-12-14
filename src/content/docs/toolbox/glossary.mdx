@@ -221,5 +221,8 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Execução durável', def: 'Modelo em que um motor grava o resultado de cada passo de um fluxo e o retoma do ponto exato depois de uma queda, reexecutando o código com os resultados gravados.', see: 'distributed-patterns/durable-execution' },
     { term: 'HNSW', def: 'Índice vetorial em grafo de camadas: a busca salta pelas camadas de cima e refina na de baixo, achando vizinhos aproximados em milissegundos.', see: 'databases/vector-search' },
     { term: 'Recall@k', def: 'Fração dos k vizinhos verdadeiramente mais próximos que aparece nos k resultados de uma busca aproximada.', see: 'databases/vector-search' },
+    { term: 'Sala de espera virtual', def: 'Fila na entrada de um sistema que admite usuários, por tokens assinados, no ritmo que o backend aguenta durante um pico.', see: 'case-studies/ticketing' },
+    { term: 'Hinted handoff', def: 'Quando uma réplica está fora, outro nó guarda a escrita com uma dica de quem é o dono e a entrega quando a réplica volta.', see: 'case-studies/distributed-kv' },
+    { term: 'Tombstone', def: 'Marcador de "apagado" gravado no lugar de remover o dado, para que réplicas atrasadas não o espalhem de volta; é descartado depois de um prazo.', see: 'case-studies/distributed-kv' },
   ]}
 />

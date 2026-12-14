@@ -1,0 +1,166 @@
+---
+title: Designing ticket sales
+description: Case study of ticket sales with a virtual waiting room, temporary seat holds, a conditional write that prevents double sales and a seat map under peak load.
+level: advanced
+sidebar:
+  order: 13
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+When tickets for a big concert go on sale, 2 million people compete for 60,000 seats in the same minute. Sales volume is small; the hard part is **contention**: thousands of requests for the same seats and a spike that would take down a typical backend. The design rests on four ideas: a **virtual waiting room** that admits people at the pace the system can handle, a **temporary hold** with a deadline on each chosen seat, a **conditional write** that makes it impossible to sell the same seat twice and a **seat map** served from cache, which can lag by seconds without causing a double sale.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Browse events and the seat map with availability.
+- Pick up to 4 seats and hold them for 10 minutes while paying.
+- Pay and receive the tickets; release the seats if payment does not happen in time.
+- Sections without assigned seats (general admission), sold by quantity.
+
+**Non-functional**
+- **Never** sell the same seat twice, or more general-admission tickets than there is room for.
+- Survive the opening spike without going down, including for people buying tickets to other events.
+- Fairness: everyone who arrived before sales opened has the same chance; bots do not jump the line.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Seats at the concert | given | 60,000 |
+| People when sales open | given | 2 million |
+| Seat map reads in the first minute, **without** admission control | 2 million × 3 refreshes ÷ 60 s | ~100,000/s |
+| Hold attempts in the first 5 min, **without** admission control | 2 million × 3 attempts ÷ 300 s | ~20,000/s, concentrated on the best seats |
+| Admissions through the waiting room | 2,000 per minute | ~33 people/s |
+| Holds **with** the waiting room | ~33/s × 3 attempts | ~100/s |
+| Tickets sold | 60,000 in ~10 min | ~100/s (~35 purchases/s at 3 tickets each) |
+
+The math shows the design. Without admission control, that is 100,000 map reads and 20,000 writes per second fighting over the same seats, and failed attempts generate new attempts. With the waiting room, the holds API sees about 100 writes per second, and people in the queue only poll their own position at the edge. Payments, at ~35 purchases per second, are trivial.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    accTitle: Ticket sales architecture
+    accDescr: Elements: Buyer, CDN with pages and catalog, Virtual waiting room, admission token, with token, Holds API, Seat inventory per show, Seat map cache, Payments, confirmation, Ticket issuing, Hold expiry.
+    C(["Buyer"]) --> CDN["CDN<br/>(pages and catalog)"]
+    C --> SE["Virtual<br/>waiting room"]
+    SE -.->|"admission<br/>token"| C
+    C -->|"with token"| API["Holds API"]
+    API --> INV[("Seat inventory<br/>per show")]
+    API --> MAP[("Seat map cache")]
+    INV -.-> MAP
+    API --> PG["Payments"]
+    PG -.->|"confirmation"| API
+    API --> EM["Ticket<br/>issuing"]
+    EX["Hold<br/>expiry"] --> INV
+```
+
+1. Pages, images and the event catalog come from the **CDN**: they are the same for everyone and absorb most of the traffic without touching the backend.
+2. When sales open, everyone enters the **virtual waiting room**, which hands out **admission tokens** at the pace the holds API can handle.
+3. With the token, the buyer sees the **map** (read from cache) and asks for seats. The **holds API** writes the hold to the **inventory**, the source of truth.
+4. The buyer pays; on confirmation, the hold becomes a sale and the tickets are issued. A job releases expired holds and updates the map.
+
+## Deep dives
+
+### Virtual waiting room
+
+The waiting room is [backpressure](../../reliability/backpressure/) at the front door: instead of letting 2 million people hit the API and turning most of them away with errors, it holds them in a cheap queue and admits, say, 2,000 per minute. At ~3 tickets per purchase, that is 6,000 seats per minute, the pace at which the concert sells out in 10 minutes.
+
+- **Fair order**: people who arrive before sales open get a randomly drawn position, not their arrival order. With sales opening at 10:00, arriving at 9:50 or 9:59 gives the same chance, and nobody wins by having the fastest connection at the exact second. People who arrive after the opening join the end of the queue.
+- **Signed token**: admission is a token signed by the waiting room, bound to the buyer's account and valid for the length of the buying session (say, 15 minutes). The signature lets the API check it on every call without asking the queue, and binding it to the account stops tokens from being passed around.
+- **Cheap state**: the queue only needs one position per person and a counter of "admitted so far". It lives at the edge or in an in-memory store, far from the seat database.
+
+### Holds without double sales
+
+Each seat is a row in the inventory, with a status (free, held, sold), a hold id and a deadline. Holding is a single conditional write that only changes seats that are free or whose hold has already expired. The deadline uses the database clock, so it does not depend on each API server's clock:
+
+```sql
+UPDATE seats
+SET status = 'held', holdId = :hold, expiresAt = now() + INTERVAL '10 minutes'
+WHERE showId = :show AND seatId IN (:seats)
+  AND (status = 'free' OR (status = 'held' AND expiresAt < now()));
+```
+
+The statement runs inside an explicit transaction. If fewer rows are affected than seats requested, someone took some of them: the application rolls back, no seat stays held, and the buyer picks again. If two requests with overlapping seats deadlock, the database detects it and rolls one back, which the buyer sees as "pick again". The check and the write happen in the same statement, so two buyers never hold the same seat: it is the atomic write from the [optimistic concurrency](../../data/optimistic-concurrency/) note, applied to several seats at once.
+
+In **general admission** there are no assigned seats: there is one row with the remaining total, and everyone fights over that same row. Every write to that row waits for the previous one, so it handles a few thousand updates per second at most. If the waiting room admits more than that, split the 10,000 general-admission tickets into, say, 50 rows of 200 and pick one at random per request; if the chosen row lacks the requested quantity, the request tries another. Since a counter holds no deadline, each general-admission hold also writes its own record (hold id, stock row, quantity and deadline). Here only the job handles expiry: it returns the quantity to the original row and deletes the record in the same transaction.
+
+### Temporary holds
+
+```mermaid
+stateDiagram-v2
+    accTitle: Lifecycle of a seat
+    accDescr: States: Free, Held, Sold. Free to Held when the seat is picked; Held to Sold when payment is confirmed and the hold still belongs to the buyer; Held to Free when the 10-minute deadline passes or the buyer gives up.
+    [*] --> Free
+    Free --> Held: seat picked
+    Held --> Sold: payment confirmed (hold still theirs)
+    Held --> Free: 10 min deadline passes or buyer gives up
+    Sold --> [*]
+```
+
+The deadline is what stops abandoned carts from selling out the concert with 30% of the seats ownerless. Expiry happens in two ways that complement each other:
+
+- **In the write itself**: the `expiresAt < now()` condition lets any new request take an expired seat, without waiting for a job.
+- **Through a sweeper job**: every few seconds, a job sets expired holds back to "free" and updates the map, so other buyers can see them.
+
+The tricky case is a payment that confirms after the deadline. Confirmation is conditional too: it only becomes "sold" if the seat is still held under the same hold id, even if the deadline has passed. If the job already released the seat or another buyer took it, the confirmation affects no rows.
+
+To keep that from turning into refunds, the system only **authorizes** the card (reserving the amount on the credit limit) and **captures** once seat confirmation succeeds, as in the [payments](../payment-system/) flow. If the seat was lost, the authorization is voided, nothing is charged, and the buyer is notified; refunds are left for payment methods without authorization. On a timeout with the provider, nobody knows whether it charged, so the system checks with the provider before releasing the seat.
+
+### The seat map under peak load
+
+Even with the waiting room, thousands of admitted buyers refresh the map every few seconds, and each database read would scan 60,000 rows. Since the map is the same for everyone and small (60,000 seats fit in a few KB at one bit per seat), it comes from a **cache**, or the CDN itself, rebuilt every 1 or 2 seconds from the inventory.
+
+The map may show as free a seat that was just held. That is acceptable because the map decides nothing: the conditional write does. The interface treats "this seat was just taken" as a normal case and suggests the one next to it. Under extreme peaks, you can replace the map with availability per section and pick the best seats for the buyer, which reduces contention for specific seats.
+
+### One hot show does not take down the others
+
+The inventory is partitioned by show: each show is independent, and 60,000 rows fit comfortably on one node. The risk is not size, it is one show's spike affecting the rest. Isolate the hot event on its own resources (database node, connection pool, API replicas, waiting queue), like a [bulkhead](../../reliability/bulkhead/), so that someone buying a theater ticket at the same time notices nothing.
+
+Against bots, combine limits that reinforce each other: up to 4 tickets per account and per card, an anti-bot challenge (such as a CAPTCHA) at the queue entrance, priority for older accounts with past purchases and a randomly drawn position. None of them solves it alone, but together they make the bot more expensive than the resale profit.
+
+<Tradeoffs
+  pros={[
+    'The waiting room turns an impossible spike into a steady, predictable flow.',
+    'The conditional write guarantees zero double sales without long locks or distributed coordination.',
+    'The cached map absorbs mass reads without touching the source of truth.',
+  ]}
+  cons={[
+    'Waiting in a queue is a poor experience, and the sense of fairness has to be communicated.',
+    'A lagging map leads to failed attempts, which the interface has to handle well.',
+    'Late confirmations require voiding authorizations or refunding, with support for the buyer.',
+  ]}
+/>
+
+<Pitfall title="A hold with no deadline">
+The seat stays "held" until the buyer pays or explicitly gives up. People who close the tab never give up, and the concert sells out with a third of the seats stuck in abandoned carts. Every hold needs a deadline, checked in the write itself and cleaned up by a job.
+</Pitfall>
+
+<Pitfall title="The map as the source of truth">
+The API checks availability in the seat map cache and writes the hold without a condition. Two buyers see the same seat as free and both get it. The cache is for display; only the conditional write in the inventory decides who gets the seat.
+</Pitfall>
+
+<Pitfall title="A queue that only exists in the UI">
+The waiting room is a page with a countdown, but the holds API accepts any call. Bots call the API directly and sell out the concert before the queue moves. Admission must be a signed token that the API requires on every hold.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the virtual waiting room for?', a: 'To admit buyers at the pace the backend can handle, instead of letting the whole spike reach the API. It is backpressure at the entrance, with a cheap queue and admission tokens.' },
+    { q: 'Why does a seat hold need a deadline?', a: 'Because buyers abandon carts without telling anyone. Without a deadline, seats stay stuck forever, and the concert sells out with ownerless seats.' },
+    { q: 'Check availability in the map cache or in the inventory before holding?', a: 'Display from the cache, decide in the inventory. The hold is a conditional write to the inventory, and the cache can lag by seconds without causing a double sale.' },
+    { q: 'Payment confirms after the hold expired and another buyer took the seat. What happens?', a: 'The conditional confirmation affects no rows, because the hold no longer belongs to that buyer. The system voids the card authorization (or refunds, if it already charged) and notifies the buyer.' },
+  ]}
+/>
+
+<Related slugs={['data/optimistic-concurrency', 'reliability/backpressure', 'case-studies/payment-system', 'reliability/bulkhead']} />
+
+## Further reading
+
+- Cloudflare, [*Waiting Room*](https://developers.cloudflare.com/waiting-room/): a waiting room at the edge, with fair random ordering modes.
+- AWS, [*Virtual Waiting Room on AWS*](https://aws.amazon.com/solutions/implementations/virtual-waiting-room-on-aws/): a reference architecture with admission tokens.

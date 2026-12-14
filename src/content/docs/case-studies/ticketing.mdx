@@ -1,0 +1,166 @@
+---
+title: Projetando a venda de ingressos
+description: Estudo de caso de venda de ingressos com sala de espera virtual, reserva temporária de lugares, escrita condicional sem venda dupla e mapa de lugares sob pico.
+level: advanced
+sidebar:
+  order: 13
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Na abertura de vendas de um show grande, 2 milhões de pessoas disputam 60 mil lugares no mesmo minuto. O volume de vendas é pequeno; o difícil é a **disputa**: milhares de pedidos pelos mesmos lugares e um pico que derrubaria um backend comum. O desenho gira em torno de quatro ideias: uma **sala de espera virtual** que admite pessoas no ritmo que o sistema aguenta, uma **reserva temporária** com prazo para cada lugar escolhido, uma **escrita condicional** que torna impossível vender o mesmo lugar duas vezes e um **mapa de lugares** servido de cache, que pode atrasar segundos sem causar venda dupla.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Ver os eventos e o mapa de lugares com disponibilidade.
+- Escolher até 4 lugares e segurá-los por 10 minutos enquanto paga.
+- Pagar e receber os ingressos; liberar os lugares se o pagamento não acontecer no prazo.
+- Setores sem lugar marcado (pista), vendidos por quantidade.
+
+**Não funcionais**
+- **Nunca** vender o mesmo lugar duas vezes, nem mais ingressos de pista do que a capacidade.
+- Aguentar o pico da abertura sem cair, inclusive para quem compra ingressos de outros eventos.
+- Justiça: quem chegou antes da abertura tem as mesmas chances; robôs não passam na frente.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Lugares no show | dado do problema | 60 mil |
+| Pessoas na abertura | dado do problema | 2 milhões |
+| Leituras do mapa no primeiro minuto, **sem** controle de entrada | 2 milhões × 3 atualizações ÷ 60 s | ~100 mil/s |
+| Tentativas de reserva nos primeiros 5 min, **sem** controle de entrada | 2 milhões × 3 tentativas ÷ 300 s | ~20 mil/s, concentradas nos melhores lugares |
+| Admissões pela sala de espera | 2 mil por minuto | ~33 pessoas/s |
+| Reservas **com** a sala de espera | ~33/s × 3 tentativas | ~100/s |
+| Ingressos vendidos | 60 mil em ~10 min | ~100/s (~35 compras/s, com 3 ingressos por compra) |
+
+A conta mostra o desenho. Sem controle de entrada, seriam 100 mil leituras por segundo do mapa e 20 mil escritas por segundo disputando os mesmos lugares, e tentativas que falham geram novas tentativas. Com a sala de espera, a API de reservas recebe cerca de 100 escritas por segundo, e quem está na fila só consulta a própria posição, na borda. O pagamento, com ~35 compras por segundo, é trivial.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    accTitle: Arquitetura da venda de ingressos
+    accDescr: Elementos: Comprador, CDN com páginas e catálogo, Sala de espera virtual, token de admissão, com token, API de reservas, Inventário de lugares por show, Cache do mapa, Pagamentos, confirmação, Emissão de ingressos, Expiração de reservas.
+    C(["Comprador"]) --> CDN["CDN<br/>(páginas e catálogo)"]
+    C --> SE["Sala de espera<br/>virtual"]
+    SE -.->|"token de<br/>admissão"| C
+    C -->|"com token"| API["API de reservas"]
+    API --> INV[("Inventário de lugares<br/>por show")]
+    API --> MAP[("Cache do mapa")]
+    INV -.-> MAP
+    API --> PG["Pagamentos"]
+    PG -.->|"confirmação"| API
+    API --> EM["Emissão de<br/>ingressos"]
+    EX["Expiração de<br/>reservas"] --> INV
+```
+
+1. Páginas, imagens e o catálogo de eventos vêm da **CDN**: são iguais para todos e absorvem a maior parte do tráfego sem tocar no backend.
+2. Quando as vendas abrem, todos entram na **sala de espera virtual**, que entrega **tokens de admissão** no ritmo que a API de reservas aguenta.
+3. Com o token, o comprador vê o **mapa** (lido de cache) e pede lugares. A **API de reservas** grava a reserva no **inventário**, a fonte da verdade.
+4. O comprador paga; na confirmação, a reserva vira venda e os ingressos são emitidos. Um job devolve as reservas vencidas e atualiza o mapa.
+
+## Aprofundamentos
+
+### Sala de espera virtual
+
+A sala de espera é [contrapressão](../../reliability/backpressure/) na porta de entrada: em vez de deixar 2 milhões de pessoas baterem na API e descartar a maioria com erro, ela as segura numa fila barata e admite, por exemplo, 2 mil por minuto. Com ~3 ingressos por compra, são 6 mil lugares por minuto, o ritmo em que o show se esgota em 10 minutos.
+
+- **Ordem justa**: quem chega antes da abertura recebe uma posição sorteada, não a ordem de chegada. Com a abertura às 10h, entrar às 9h50 ou às 9h59 dá a mesma chance, e ninguém ganha por ter a conexão mais rápida no segundo exato. Quem chega depois da abertura entra no fim da fila.
+- **Token assinado**: a admissão é um token assinado pela sala de espera, ligado à conta do comprador e válido pelo tempo da sessão de compra (por exemplo, 15 minutos). A assinatura deixa a API conferir o token a cada chamada sem consultar a fila, e a ligação com a conta impede que um token seja repassado.
+- **Estado barato**: a fila precisa só de uma posição por pessoa e de um contador de "admitidos até aqui". Ela vive na borda ou num armazenamento em memória, longe do banco de lugares.
+
+### Reserva sem venda dupla
+
+Cada lugar é uma linha no inventário, com status (livre, reservado, vendido), id da reserva e prazo. Reservar é uma única escrita condicional, que só altera lugares livres ou cuja reserva já venceu. O prazo usa o relógio do banco, para não depender do relógio de cada servidor da API:
+
+```sql
+UPDATE lugares
+SET status = 'reservado', reservaId = :reserva, expiraEm = now() + INTERVAL '10 minutes'
+WHERE showId = :show AND lugarId IN (:lugares)
+  AND (status = 'livre' OR (status = 'reservado' AND expiraEm < now()));
+```
+
+O comando roda dentro de uma transação explícita. Se o número de linhas afetadas for menor que o de lugares pedidos, alguém levou parte deles: a aplicação desfaz a transação (`ROLLBACK`), nenhum lugar fica reservado, e o comprador escolhe de novo. Se dois pedidos com lugares em comum se travarem mutuamente, o banco detecta o impasse e desfaz um deles, que o comprador vê como "escolha de novo". A verificação e a escrita acontecem no mesmo comando, então dois compradores nunca reservam o mesmo lugar: é a escrita atômica da nota de [concorrência otimista](../../data/optimistic-concurrency/), aplicada a vários lugares de uma vez.
+
+Na **pista**, não há lugar marcado: há uma linha com o total restante, e todos disputam a mesma linha. Cada escrita nessa linha espera a anterior terminar, então ela aguenta poucos milhares de atualizações por segundo. Se a sala de espera admitir mais do que isso, a saída é dividir a pista de 10 mil ingressos em, por exemplo, 50 linhas de 200 e sortear uma para cada pedido; se a linha sorteada não tiver a quantidade pedida, o pedido tenta outra. Como um contador não guarda prazo, cada reserva de pista também grava um registro próprio (id da reserva, linha de estoque, quantidade e prazo). Aqui só o job expira: ele devolve a quantidade à linha de origem e apaga o registro, na mesma transação.
+
+### Reserva temporária
+
+```mermaid
+stateDiagram-v2
+    accTitle: Ciclo de vida de um lugar
+    accDescr: Estados: Livre, Reservado, Vendido. Livre para Reservado ao escolher o lugar; Reservado para Vendido quando o pagamento é confirmado e a reserva ainda é do comprador; Reservado para Livre quando o prazo de 10 minutos vence ou o comprador desiste.
+    [*] --> Livre
+    Livre --> Reservado: escolhe o lugar
+    Reservado --> Vendido: pagamento confirmado (reserva ainda é dele)
+    Reservado --> Livre: prazo de 10 min vence ou desistência
+    Vendido --> [*]
+```
+
+O prazo é o que impede carrinhos abandonados de esgotar o show com 30% dos lugares sem dono. A expiração acontece de duas formas, que se completam:
+
+- **Na própria escrita**: a condição `expiraEm < now()` deixa qualquer pedido novo tomar um lugar vencido, sem esperar nenhum job.
+- **Por um job de varredura**: a cada poucos segundos, um job devolve os vencidos para "livre" e atualiza o mapa, para que outros compradores os vejam.
+
+O caso delicado é o pagamento que confirma depois do prazo. A confirmação também é condicional: só vira "vendido" se o lugar ainda estiver reservado com o mesmo id de reserva, mesmo que o prazo já tenha passado. Se o job já devolveu o lugar ou outro comprador o tomou, a confirmação não afeta nenhuma linha.
+
+Para que isso não vire estorno, o sistema só **autoriza** o cartão (reserva o valor no limite) e **captura** depois que a confirmação do lugar dá certo, como no fluxo de [pagamentos](../payment-system/). Se o lugar se perdeu, a autorização é cancelada, nada é cobrado, e o comprador é avisado; o estorno fica para meios sem autorização, como o Pix. No timeout com o provedor, não se sabe se ele cobrou, então o sistema consulta o provedor antes de liberar o lugar.
+
+### O mapa de lugares sob pico
+
+Mesmo com a sala de espera, milhares de admitidos atualizam o mapa a cada poucos segundos, e cada leitura no banco cobriria 60 mil linhas. Como o mapa é igual para todos e pequeno (60 mil lugares cabem em poucos KB, com um bit por lugar), ele vem de um **cache**, ou da própria CDN, regenerado a cada 1 ou 2 segundos a partir do inventário.
+
+O mapa pode mostrar como livre um lugar que acabou de ser reservado. Isso é aceitável porque o mapa não decide nada: quem decide é a escrita condicional. A interface trata o "lugar acabou de ser reservado" como um caso normal e sugere o vizinho. Em picos extremos, dá para trocar o mapa por disponibilidade por setor e escolher os melhores lugares para o comprador, o que reduz a disputa por poltronas específicas.
+
+### Um show quente não derruba os outros
+
+O inventário é particionado por show: cada show é independente, e 60 mil linhas cabem com folga num só nó. O risco não é o tamanho, é o pico de um show afetar os demais. Isole o evento quente em recursos próprios (nó do banco, pool de conexões, réplicas da API, fila de espera), como um [bulkhead](../../reliability/bulkhead/), para que quem compra ingresso de teatro na mesma hora não perceba nada.
+
+Contra robôs, combine limites que se reforçam: até 4 ingressos por conta e por cartão, um desafio anti-robô (como um CAPTCHA) na entrada da fila, prioridade a contas antigas com compras anteriores e sorteio da posição. Nenhum sozinho resolve, mas juntos tornam o robô mais caro do que o lucro da revenda.
+
+<Tradeoffs
+  pros={[
+    'A sala de espera transforma um pico impossível num fluxo constante e previsível.',
+    'A escrita condicional garante zero venda dupla sem travas longas nem coordenação distribuída.',
+    'O mapa em cache absorve a leitura em massa sem tocar na fonte da verdade.',
+  ]}
+  cons={[
+    'Esperar numa fila é uma experiência ruim, e a percepção de justiça precisa ser comunicada.',
+    'O mapa atrasado gera tentativas frustradas, que a interface precisa tratar bem.',
+    'Confirmações que chegam tarde exigem cancelar autorizações ou estornar, com atendimento ao comprador.',
+  ]}
+/>
+
+<Pitfall title="Reserva sem prazo">
+O lugar fica "reservado" até o comprador pagar ou desistir explicitamente. Quem fecha a aba nunca desiste, e o show esgota com um terço dos lugares presos em carrinhos abandonados. Toda reserva precisa de prazo, verificado na própria escrita e limpo por um job.
+</Pitfall>
+
+<Pitfall title="Mapa como fonte da verdade">
+A API confere a disponibilidade no cache do mapa e grava a reserva sem condição. Dois compradores veem o mesmo lugar livre e ambos o levam. O cache serve para mostrar; só a escrita condicional no inventário decide quem fica com o lugar.
+</Pitfall>
+
+<Pitfall title="Fila que só existe na interface">
+A sala de espera é uma página com contador, mas a API de reservas aceita qualquer chamada. Robôs chamam a API direto e esgotam o show antes de a fila andar. A admissão precisa ser um token assinado que a API exige em toda reserva.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Para que serve a sala de espera virtual?', a: 'Para admitir compradores no ritmo que o backend aguenta, em vez de deixar o pico inteiro chegar à API. É contrapressão na entrada, com uma fila barata e tokens de admissão.' },
+    { q: 'Por que a reserva de lugar precisa de prazo?', a: 'Porque compradores abandonam o carrinho sem avisar. Sem prazo, lugares ficam presos para sempre, e o show esgota com lugares sem dono.' },
+    { q: 'Ler a disponibilidade do cache do mapa ou do inventário antes de reservar?', a: 'Mostrar a partir do cache, decidir no inventário. A reserva é uma escrita condicional no inventário, e o cache pode estar segundos atrasado sem causar venda dupla.' },
+    { q: 'O pagamento confirma depois que a reserva venceu e outro comprador levou o lugar. O que acontece?', a: 'A confirmação condicional não afeta nenhuma linha, porque a reserva não é mais daquele comprador. O sistema cancela a autorização do cartão (ou estorna, se já cobrou) e avisa o comprador.' },
+  ]}
+/>
+
+<Related slugs={['data/optimistic-concurrency', 'reliability/backpressure', 'case-studies/payment-system', 'reliability/bulkhead']} />
+
+## Para aprofundar
+
+- Cloudflare, [*Waiting Room*](https://developers.cloudflare.com/waiting-room/): sala de espera na borda, com modos de ordem justa por sorteio.
+- AWS, [*Virtual Waiting Room on AWS*](https://aws.amazon.com/solutions/implementations/virtual-waiting-room-on-aws/): arquitetura de referência com tokens de admissão.
