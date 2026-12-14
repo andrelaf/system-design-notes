@@ -1,0 +1,193 @@
+---
+title: Concorrência otimista e pessimista
+description: "Como impedir que duas pessoas apaguem o trabalho uma da outra: travar antes de ler ou gravar só se nada mudou, do banco à API HTTP."
+level: intermediate
+sidebar:
+  order: 12
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quando duas pessoas ou processos leem o mesmo registro, decidem e gravam, o último a gravar apaga o trabalho do outro sem aviso: é a **atualização perdida**. Há duas defesas. A **pessimista** trava o registro antes da leitura, e os outros esperam. A **otimista** não trava nada: cada escrita leva a **versão** que leu e é recusada se o registro mudou, o que devolve um conflito para a aplicação tratar. A otimista combina com edições longas e conflitos raros; a pessimista, com muita disputa pelo mesmo registro em operações curtas.
+</TLDR>
+
+## O problema
+
+Às 14h00, duas analistas de sinistros, Ana e Bia, abrem o sinistro 4812: valor estimado de R$ 6.500, status "Em análise". Ana recebe o orçamento da oficina, muda o valor para R$ 8.000 e salva às 14h06. Bia, com a tela das 14h00 ainda aberta, muda o status para "Aguardando documentos" e salva às 14h09.
+
+O formulário de Bia envia todos os campos, inclusive o valor que ela carregou. O sinistro volta para R$ 6.500, e ninguém percebe até o pagamento sair errado.
+
+Um [nível de isolamento](../isolation-levels/) mais forte não resolve. Cada salvamento é uma transação própria, de poucos milissegundos, e a leitura aconteceu numa requisição anterior, minutos antes. Para o banco, não houve duas transações concorrentes, só duas escritas em sequência. A proteção precisa atravessar requisições: no catálogo de padrões de Martin Fowler, isso é um *offline lock* (proteção fora da transação do banco), que pode ser pessimista ou otimista.
+
+## As duas estratégias
+
+- **Pessimista**: quem vai alterar trava o registro primeiro; os outros esperam ou são recusados até a trava sair. Parte do princípio de que o conflito é provável e paga o custo da espera sempre.
+- **Otimista**: ninguém trava. Cada escrita confere se o registro ainda está como foi lido e falha se não estiver. Parte do princípio de que o conflito é raro e só paga quando ele acontece. A ideia nasceu dentro dos bancos: Kung e Robinson a formalizaram em 1981, em três fases: ler, validar e gravar.
+
+Dentro de uma transação curta, a forma pessimista é o `SELECT ... FOR UPDATE`. Entre requisições, a trava do banco não serve: cada requisição pode chegar por outra conexão, e segurar a trava enquanto uma pessoa pensa prende uma conexão por minutos, bloqueia todo mundo e fica presa se o navegador fechar. Por isso, telas de edição quase sempre usam a forma otimista; a versão pessimista entre requisições é uma trava da aplicação, vista em [Quando travar é melhor](#quando-travar-é-melhor).
+
+## Como funciona a versão
+
+Cada registro tem uma **versão** que muda a cada escrita. A leitura devolve a versão; a escrita a envia de volta e só vale se ela ainda for a atual:
+
+```sql
+-- Leitura: a tela guarda a versão junto com os dados
+SELECT sinistroId, valorEstimado, status, versao
+FROM sinistros WHERE sinistroId = 4812;      -- versao = 7
+
+-- Escrita: só vale se ninguém gravou depois da leitura
+UPDATE sinistros
+SET valorEstimado = 8000.00, versao = versao + 1
+WHERE sinistroId = 4812 AND versao = 7;
+```
+
+A comparação e a gravação acontecem no mesmo comando, então não sobra intervalo entre conferir e escrever. A aplicação olha quantas linhas foram afetadas: uma linha é sucesso; zero linhas quer dizer que alguém gravou antes (ou apagou o registro), e isso é um **conflito**. No exemplo, o `UPDATE` de Bia, ainda com `versao = 7`, não afeta nenhuma linha, e ela recebe o conflito em vez de apagar o valor de Ana.
+
+É o compare-and-swap de [concorrência](../../foundations/concurrency/) aplicado a uma linha; no EF Core, `IsConcurrencyToken` gera esse mesmo `UPDATE` (ver [persistência de agregados](../../domains-teams/aggregates-persistence/)).
+
+| Versão | Como muda | Cuidados |
+|---|---|---|
+| **Número inteiro** (`versao`) | A aplicação soma 1 a cada escrita | O mais simples e portável; toda escrita precisa incrementar, inclusive jobs e scripts |
+| **Coluna gerida pelo banco** | O banco troca sozinho (`rowversion` no SQL Server, a coluna de sistema `xmin` no PostgreSQL, com o id da transação que gravou a linha) | Ninguém esquece de incrementar; o valor só faz sentido para aquele banco |
+| **Data de alteração** (`atualizado_em`) | Recebe a hora da escrita | Duas escritas no mesmo tique do relógio (1 s ou 1 ms) gravam o mesmo valor, e a segunda passa despercebida; relógios que voltam atrás fazem o mesmo. Evite |
+| **Hash do conteúdo** | Calculado a partir dos dados | Dispensa coluna; serve bem para documentos e arquivos |
+
+## Na API HTTP: ETag e If-Match
+
+O HTTP já traz esse mecanismo. O servidor envia a versão no cabeçalho **ETag** da resposta de leitura; o cliente a devolve no cabeçalho **If-Match** da escrita; se ela não for mais a atual, o servidor responde **412 Precondition Failed**:
+
+```mermaid
+sequenceDiagram
+    accTitle: Duas analistas editam o mesmo sinistro com ETag e If-Match
+    accDescr: Sequência: Ana, Bia, API de sinistros, GET /sinistros/4812, 200 com ETag "7", GET /sinistros/4812, 200 com ETag "7", PUT com If-Match "7", 200 com ETag "8", PUT com If-Match "7", Versão atual é 8, 412 Precondition Failed.
+    participant A as Ana
+    participant B as Bia
+    participant S as API de sinistros
+    A->>S: GET /sinistros/4812
+    S-->>A: 200 com ETag "7"
+    B->>S: GET /sinistros/4812
+    S-->>B: 200 com ETag "7"
+    A->>S: PUT com If-Match "7"
+    S-->>A: 200 com ETag "8"
+    B->>S: PUT com If-Match "7"
+    Note over S: Versão atual é 8
+    S-->>B: 412 Precondition Failed
+```
+
+Por dentro, o servidor traduz o `If-Match` para o `UPDATE` condicional da seção anterior. Três detalhes importam:
+
+- **ETag forte**: o `If-Match` usa comparação forte, então um ETag fraco (`W/"7"`, que diz "equivalente", não "idêntico") nunca casa. Recursos que aceitam escrita precisam de ETags fortes. Cuidado com proxies que comprimem a resposta: alguns trocam o ETag forte por um fraco, e todo PUT passa a receber 412.
+- **Condição obrigatória**: um cliente que não envia `If-Match` simplesmente sobrescreve. Para tornar a proteção obrigatória, responda **428 Precondition Required** a escritas sem a condição.
+- **Criar sem sobrescrever**: `If-None-Match: *` num `PUT` só cria o recurso se ele ainda não existir.
+
+É o mesmo ETag que os caches usam para revalidar uma leitura com `If-None-Match` e resposta 304 (ver [CDN e edge](../../architecture/cdn-edge/)); aqui ele protege a escrita.
+
+## Em outros armazenamentos
+
+Fora do SQL, o padrão aparece como **escrita condicional**: a escrita leva uma condição sobre o estado atual, e o armazenamento a avalia e grava de forma atômica.
+
+| Armazenamento | Como pedir a escrita condicional | Resposta no conflito |
+|---|---|---|
+| **DynamoDB** | `ConditionExpression` comparando o atributo de versão no `UpdateItem` | `ConditionalCheckFailedException` |
+| **Amazon S3** | `If-Match` com o ETag lido, ou `If-None-Match: *` para criar sem sobrescrever | `412 Precondition Failed` (ou 409 se outra escrita concluir durante o upload) |
+| **etcd** | Transação que compara a `mod_revision` da chave (a revisão da última escrita nela) antes de gravar | A transação volta com `succeeded = false` |
+| **Event store** | Versão esperada do stream (a sequência de eventos da entidade) ao acrescentar eventos | Erro de versão inesperada (ver [event sourcing](../../distributed-patterns/event-sourcing/)) |
+
+O Kubernetes, construído sobre o etcd, aplica a ideia em todo objeto: uma atualização feita sobre um `resourceVersion` antigo é recusada com 409 Conflict, e o controlador relê e tenta de novo (ver [loop de reconciliação](../../infrastructure/reconciliation-loop/)).
+
+## O que fazer no conflito
+
+Detectar é a parte fácil. A resposta certa depende do que a escrita queria fazer:
+
+```mermaid
+flowchart LR
+    accTitle: Como tratar um conflito de versão
+    accDescr: Elementos: Conflito: a versão mudou, A operação vale sobre qualquer estado?, sim, Reler e repetir a intenção (com limite), não, Os campos alterados se sobrepõem?, não, Mesclar e gravar com a versão nova, sim, Mostrar as diferenças e deixar a pessoa decidir.
+    C(["Conflito:<br/>a versão mudou"]) --> D{"A operação vale<br/>sobre qualquer estado?"}
+    D -->|"sim"| R["Reler e repetir<br/>a intenção (com limite)"]
+    D -->|"não"| O{"Os campos alterados<br/>se sobrepõem?"}
+    O -->|"não"| M["Mesclar e gravar<br/>com a versão nova"]
+    O -->|"sim"| U(["Mostrar as diferenças<br/>e deixar a pessoa decidir"])
+```
+
+- **Repetir**: vale quando a operação é uma intenção que faz sentido sobre qualquer estado, como "anexar um documento" ou "somar 1 às reaberturas". Releia, aplique a intenção de novo sobre o estado novo e grave com a versão nova. Limite as tentativas (três é comum) e espere um intervalo aleatório entre elas; se ainda houver conflito, o registro é disputado demais para a forma otimista.
+- **Mesclar**: Ana mudou o valor e Bia mudou o status, campos que não se sobrepõem. Ao receber o 412, o cliente de Bia relê a versão 8, compara com a 7 que tinha carregado e reaplica só o que ela mudou (o status). Se os campos não se cruzam, grava com `If-Match "8"`. Para isso, o cliente precisa guardar os valores que carregou, não só os editados.
+- **Perguntar**: se as duas mudaram o valor estimado, nenhuma regra decide sozinha. Mostre "Ana mudou para R$ 8.000 às 14h06; você quer R$ 7.200" e deixe a pessoa escolher. Nunca escolha um dos dois em silêncio.
+
+## Quando travar é melhor
+
+Imagine os últimos 50 ingressos de um show, com milhares de pessoas tentando comprar no mesmo segundo. Com a forma otimista, quase todas as escritas falham e repetem, e as repetições geram mais conflitos. O sistema gasta o tempo refazendo trabalho em vez de vender. Nesse caso:
+
+- **Prefira a escrita atômica**: `UPDATE shows SET restantes = restantes - 1 WHERE showId = 9 AND restantes > 0` confere e altera num só comando, sem trava explícita nem versão. Zero linhas afetadas quer dizer "esgotado", não conflito.
+- **Trave dentro de uma transação curta**: quando a decisão lê várias linhas, use `SELECT ... FOR UPDATE` (ver [níveis de isolamento](../isolation-levels/)). Nunca mantenha essa trava entre requisições.
+- **Não espere para sempre**: `NOWAIT` falha na hora em vez de entrar na fila, e um tempo máximo de espera (`lock_timeout` no PostgreSQL) evita filas infinitas. Para filas de trabalho, `SKIP LOCKED` pula as linhas já travadas (ver [agendador de tarefas](../../case-studies/job-scheduler/)).
+- **Trava de aplicação com prazo**: quando refazer o trabalho custa caro, como uma análise de 40 minutos, avise antes de a pessoa começar. Grave "em edição por Ana até 14h40" com prazo de validade (um *lease*), renovado enquanto a tela estiver aberta. Mantenha a versão mesmo assim: o prazo pode vencer enquanto Ana ainda salva, e a versão impede que essa escrita atrasada apague a de quem pegou a trava depois (é a mesma ideia do fencing token em [eleição de líder](../../distributed-patterns/leader-election/)).
+
+| Situação | Melhor escolha | Por quê |
+|---|---|---|
+| **Formulário editado por minutos**, conflito raro | Otimista (versão, ETag) | Não dá para segurar trava do banco entre requisições; só paga quando há conflito |
+| **Muita disputa** pela mesma linha, operação curta | Escrita atômica ou trava curta | A forma otimista viraria uma tempestade de repetições |
+| **Retrabalho caro** se houver conflito | Trava de aplicação com prazo, mais versão | Avisar antes de começar é melhor que recusar no fim |
+| **API pública** ou armazenamento distribuído | Otimista (ETag, escrita condicional) | Travas entre clientes e servidores que podem cair não se sustentam |
+
+Meça a taxa de conflito (respostas 412 ou zero linhas, dividido pelo total de escritas). Até poucos por cento, a forma otimista é barata. Se as repetições ficam frequentes, o registro está quente: mude o desenho (escrita atômica, dividir o contador em várias linhas e somá-las na leitura, enfileirar) em vez de aumentar as tentativas.
+
+<Pitfall title="A versão que o cliente não devolve">
+A API devolve a versão, mas o formulário não a guarda, ou o endpoint aceita escritas sem `If-Match`. O resultado é o último a gravar vencendo em silêncio, com a falsa sensação de proteção. Responda 428 a escritas sem a condição e teste o fluxo com duas abas abertas no mesmo registro.
+</Pitfall>
+
+<Pitfall title="Repetir com os valores antigos">
+No conflito, o código relê o registro só para pegar a versão nova e reenvia o mesmo formulário completo. Isso é sobrescrever com um passo a mais: o valor de Ana some do mesmo jeito. A repetição precisa reaplicar a intenção sobre o estado novo, ou mesclar os campos, ou perguntar à pessoa.
+</Pitfall>
+
+<Pitfall title="Escrita que não passa pela versão">
+Um job noturno ou um script de correção altera sinistros sem incrementar a versão. As telas abertas não percebem a mudança, e o próximo salvamento a apaga. Use uma coluna de versão gerida pelo banco ou faça todo caminho de escrita, inclusive os scripts, passar pela mesma regra.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Ninguém segura trava enquanto pensa: a espera se limita aos milissegundos do próprio UPDATE.',
+    'Funciona entre requisições, serviços e armazenamentos sem travas, com uma coluna ou um cabeçalho.',
+    'O conflito vira um sinal explícito (412, zero linhas), que a aplicação trata em vez de perder dados em silêncio.',
+  ]}
+  cons={[
+    'Com muita disputa, a maioria das escritas falha e repete, o que custa mais que esperar numa fila.',
+    'Resolver o conflito exige uma regra de negócio: repetir, mesclar ou perguntar.',
+    'Todo caminho de escrita precisa respeitar a versão, inclusive jobs e scripts.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Telas de edição em que a pessoa passa minutos entre ler e salvar.',
+    'APIs com PUT ou PATCH chamadas por clientes que você não controla.',
+    'Armazenamentos chave-valor e de objetos que oferecem escrita condicional, mas não travas.',
+    'Agregados de domínio, com uma versão na raiz protegendo o conjunto.',
+  ]}
+  avoid={[
+    'Contadores e estoques muito disputados: use escrita atômica.',
+    'Trabalho longo e caro de refazer: avise antes com uma trava de aplicação com prazo.',
+    'Fluxos em que o conflito é a regra, não a exceção: com 412 frequentes, enfileire ou trave por pouco tempo.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards cards={[
+  { q: 'O que é concorrência otimista?', a: 'Ler o registro com sua versão e gravar só se ela ainda for a atual, num comando atômico. Se mudou, a escrita falha com um conflito em vez de sobrescrever.' },
+  { q: 'Por que um nível de isolamento mais forte não evita a atualização perdida numa tela de edição?', a: 'Porque a leitura e a gravação acontecem em requisições diferentes, minutos depois, cada uma na sua transação curta. Para o banco, são duas escritas em sequência, não concorrentes.' },
+  { q: 'Otimista ou pessimista para os últimos 50 ingressos de um show?', a: 'Primeiro, uma escrita atômica com `restantes > 0`, sem trava nem repetição. Entre as duas, a pessimista em transação curta, porque com tanta disputa a otimista viraria repetição em massa.' },
+  { q: 'Um cliente envia um PUT sem If-Match. O que acontece e como evitar?', a: 'O servidor não tem com o que comparar, e a escrita sobrescreve o que houver: volta a valer o último que grava. Responda 428 Precondition Required a escritas sem a condição.' },
+]} />
+
+<Related slugs={['data/isolation-levels', 'domains-teams/aggregates-persistence', 'foundations/concurrency', 'distributed-patterns/event-sourcing']} />
+
+## Para aprofundar
+
+- H. T. Kung e John T. Robinson, *On Optimistic Methods for Concurrency Control*, ACM Transactions on Database Systems (1981): o artigo que propôs ler, validar e gravar.
+- Martin Fowler, [*Optimistic Offline Lock*](https://martinfowler.com/eaaCatalog/optimisticOfflineLock.html): o padrão para conflitos entre requisições.
+- IETF, [RFC 9110, seção If-Match](https://www.rfc-editor.org/rfc/rfc9110#name-if-match): ETag, comparação forte e 412.
+- IETF, [RFC 6585, seção 3](https://www.rfc-editor.org/rfc/rfc6585#section-3): o status 428 Precondition Required.
+- AWS, [*Optimistic locking with version number*](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BestPractices_OptimisticLocking.html) no DynamoDB e [*conditional writes*](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html) no S3.
+- PostgreSQL, [*Explicit Locking*](https://www.postgresql.org/docs/current/explicit-locking.html): travas de linha e de tabela.

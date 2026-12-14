@@ -1,0 +1,193 @@
+---
+title: Optimistic and pessimistic concurrency
+description: "How to stop two people from wiping out each other's work: lock before reading, or write only if nothing changed, from the database to the HTTP API."
+level: intermediate
+sidebar:
+  order: 12
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+When two people or processes read the same record, decide and write, the last writer silently wipes out the other's work: a **lost update**. There are two defenses. **Pessimistic** concurrency locks the record before reading it, and everyone else waits. **Optimistic** concurrency locks nothing: each write carries the **version** it read and is rejected if the record changed, which hands the application a conflict to deal with. Optimistic fits long edits with rare conflicts; pessimistic fits heavy contention on the same record in short operations.
+</TLDR>
+
+## The problem
+
+At 2:00 p.m., two claims analysts, Ana and Bia, open claim 4812: estimated amount R$ 6,500, status "Under review". Ana gets the repair shop's quote, changes the amount to R$ 8,000 and saves at 2:06. Bia, whose screen from 2:00 is still open, changes the status to "Waiting for documents" and saves at 2:09.
+
+Bia's form sends every field, including the amount she loaded. The claim goes back to R$ 6,500, and nobody notices until the payment goes out wrong.
+
+A stronger [isolation level](../isolation-levels/) does not help. Each save is its own transaction, a few milliseconds long, and the read happened in an earlier request, minutes before. To the database there were no concurrent transactions, just two writes in sequence. The protection has to span requests: in Martin Fowler's pattern catalog, this is an *offline lock* (protection outside the database transaction), which can be pessimistic or optimistic.
+
+## The two strategies
+
+- **Pessimistic**: whoever is going to change the record locks it first; others wait or are turned away until the lock is released. It assumes conflict is likely and always pays the cost of waiting.
+- **Optimistic**: nobody locks. Each write checks that the record is still as it was read and fails if not. It assumes conflict is rare and pays only when one happens. The idea was born inside databases: Kung and Robinson formalized it in 1981, in three phases: read, validate, write.
+
+Inside a short transaction, the pessimistic form is `SELECT ... FOR UPDATE`. Across requests, a database lock does not work: each request may arrive on a different connection, and holding the lock while a person thinks ties up a connection for minutes, blocks everyone else and gets stuck if the browser closes. That is why edit screens almost always use the optimistic form; the pessimistic option across requests is an application lock, covered in [When locking is better](#when-locking-is-better).
+
+## How the version works
+
+Every record has a **version** that changes on every write. The read returns the version; the write sends it back and only applies if it is still current:
+
+```sql
+-- Read: the screen keeps the version with the data
+SELECT claimId, estimatedAmount, status, version
+FROM claims WHERE claimId = 4812;            -- version = 7
+
+-- Write: only applies if nobody wrote after the read
+UPDATE claims
+SET estimatedAmount = 8000.00, version = version + 1
+WHERE claimId = 4812 AND version = 7;
+```
+
+The comparison and the write happen in the same statement, so there is no gap between checking and writing. The application looks at the number of affected rows: one row means success; zero rows means someone wrote first (or deleted the record), and that is a **conflict**. In the example, Bia's `UPDATE`, still carrying `version = 7`, affects no rows, and she gets the conflict instead of erasing Ana's amount.
+
+It is the compare-and-swap from [concurrency](../../foundations/concurrency/) applied to a row; in EF Core, `IsConcurrencyToken` generates this same `UPDATE` (see [aggregate persistence](../../domains-teams/aggregates-persistence/)).
+
+| Version | How it changes | Watch out for |
+|---|---|---|
+| **Integer** (`version`) | The application adds 1 on every write | Simplest and most portable; every write must increment it, including jobs and scripts |
+| **Database-managed column** | The database changes it on its own (`rowversion` in SQL Server, the `xmin` system column in PostgreSQL, holding the id of the transaction that wrote the row) | Nobody forgets to increment; the value only means something to that database |
+| **Modified timestamp** (`updated_at`) | Gets the time of the write | Two writes within the same clock tick (1 s or 1 ms) store the same value, so the second goes unnoticed; clocks that jump backward do the same. Avoid it |
+| **Content hash** | Computed from the data | Needs no column; works well for documents and files |
+
+## In the HTTP API: ETag and If-Match
+
+HTTP already has this mechanism. The server sends the version in the **ETag** header of the read response; the client returns it in the **If-Match** header of the write; if it is no longer current, the server answers **412 Precondition Failed**:
+
+```mermaid
+sequenceDiagram
+    accTitle: Two analysts edit the same claim with ETag and If-Match
+    accDescr: Sequence: Ana, Bia, Claims API, GET /claims/4812, 200 with ETag "7", GET /claims/4812, 200 with ETag "7", PUT with If-Match "7", 200 with ETag "8", PUT with If-Match "7", Current version is 8, 412 Precondition Failed.
+    participant A as Ana
+    participant B as Bia
+    participant S as Claims API
+    A->>S: GET /claims/4812
+    S-->>A: 200 with ETag "7"
+    B->>S: GET /claims/4812
+    S-->>B: 200 with ETag "7"
+    A->>S: PUT with If-Match "7"
+    S-->>A: 200 with ETag "8"
+    B->>S: PUT with If-Match "7"
+    Note over S: Current version is 8
+    S-->>B: 412 Precondition Failed
+```
+
+Under the hood, the server turns `If-Match` into the conditional `UPDATE` from the previous section. Three details matter:
+
+- **Strong ETag**: `If-Match` uses strong comparison, so a weak ETag (`W/"7"`, which says "equivalent", not "identical") never matches. Resources that accept writes need strong ETags. Watch out for proxies that compress responses: some turn a strong ETag into a weak one, and every PUT starts getting 412.
+- **Required condition**: a client that does not send `If-Match` simply overwrites. To make the protection mandatory, reject writes that lack the condition with **428 Precondition Required**.
+- **Create without overwriting**: `If-None-Match: *` on a `PUT` only creates the resource if it does not exist yet.
+
+This is the same ETag caches use to revalidate a read with `If-None-Match` and a 304 response (see [CDN and edge](../../architecture/cdn-edge/)); here it protects the write.
+
+## In other stores
+
+Outside SQL, the pattern shows up as a **conditional write**: the write carries a condition on the current state, and the store evaluates it and writes atomically.
+
+| Store | How to ask for a conditional write | Response on conflict |
+|---|---|---|
+| **DynamoDB** | `ConditionExpression` comparing the version attribute in `UpdateItem` | `ConditionalCheckFailedException` |
+| **Amazon S3** | `If-Match` with the ETag you read, or `If-None-Match: *` to create without overwriting | `412 Precondition Failed` (or 409 if another write completes during the upload) |
+| **etcd** | A transaction that compares the key's `mod_revision` (the revision of its last write) before writing | The transaction returns `succeeded = false` |
+| **Event store** | Expected version of the stream (the entity's event sequence) when appending events | Unexpected version error (see [event sourcing](../../distributed-patterns/event-sourcing/)) |
+
+Kubernetes, built on etcd, applies the idea to every object: an update made against an old `resourceVersion` is rejected with 409 Conflict, and the controller rereads and tries again (see [reconciliation loop](../../infrastructure/reconciliation-loop/)).
+
+## What to do on conflict
+
+Detecting is the easy part. The right response depends on what the write meant to do:
+
+```mermaid
+flowchart LR
+    accTitle: How to handle a version conflict
+    accDescr: Elements: Conflict: the version changed, Does the operation apply to any state?, yes, Reread and repeat the intent (with a limit), no, Do the changed fields overlap?, no, Merge and write with the new version, yes, Show the differences and let the person decide.
+    C(["Conflict:<br/>the version changed"]) --> D{"Does the operation<br/>apply to any state?"}
+    D -->|"yes"| R["Reread and repeat<br/>the intent (with a limit)"]
+    D -->|"no"| O{"Do the changed<br/>fields overlap?"}
+    O -->|"no"| M["Merge and write<br/>with the new version"]
+    O -->|"yes"| U(["Show the differences<br/>and let the person decide"])
+```
+
+- **Retry**: works when the operation is an intent that makes sense on any state, such as "attach a document" or "add 1 to the reopen count". Reread, apply the intent again to the new state and write with the new version. Cap the attempts (three is common) and wait a random interval between them; if the conflict persists, the record is too contended for the optimistic form.
+- **Merge**: Ana changed the amount and Bia changed the status, fields that do not overlap. On the 412, Bia's client rereads version 8, compares it with the version 7 it loaded and reapplies only what she changed (the status). If the fields do not overlap, it writes with `If-Match "8"`. For that, the client must keep the values it loaded, not just the edited ones.
+- **Ask**: if both changed the estimated amount, no rule can decide on its own. Show "Ana changed it to R$ 8,000 at 2:06; you want R$ 7,200" and let the person choose. Never pick one of them silently.
+
+## When locking is better
+
+Picture the last 50 tickets for a concert, with thousands of people trying to buy in the same second. With the optimistic form, almost every write fails and retries, and the retries cause more conflicts. The system spends its time redoing work instead of selling. In that case:
+
+- **Prefer an atomic write**: `UPDATE concerts SET remaining = remaining - 1 WHERE concertId = 9 AND remaining > 0` checks and changes in one statement, with no explicit lock or version. Zero affected rows means "sold out", not a conflict.
+- **Lock inside a short transaction**: when the decision reads several rows, use `SELECT ... FOR UPDATE` (see [isolation levels](../isolation-levels/)). Never hold that lock across requests.
+- **Do not wait forever**: `NOWAIT` fails right away instead of queuing, and a maximum wait (`lock_timeout` in PostgreSQL) prevents endless queues. For work queues, `SKIP LOCKED` skips rows that are already locked (see [job scheduler](../../case-studies/job-scheduler/)).
+- **Application lock with an expiry**: when redoing the work is expensive, such as a 40-minute analysis, warn people before they start. Record "being edited by Ana until 2:40" with an expiry (a *lease*), renewed while the screen is open. Keep the version anyway: the lease can expire while Ana is still saving, and the version stops that late write from erasing the work of whoever took the lock next (the same idea as a fencing token in [leader election](../../distributed-patterns/leader-election/)).
+
+| Situation | Best choice | Why |
+|---|---|---|
+| **Form edited for minutes**, rare conflicts | Optimistic (version, ETag) | You cannot hold a database lock across requests; you only pay when there is a conflict |
+| **Heavy contention** on the same row, short operation | Atomic write or short lock | The optimistic form would turn into a storm of retries |
+| **Costly rework** if there is a conflict | Application lock with an expiry, plus a version | Warning before work starts beats rejecting it at the end |
+| **Public API** or distributed store | Optimistic (ETag, conditional write) | Locks between clients and servers that can crash do not hold up |
+
+Measure the conflict rate (412 responses or zero-row updates, divided by all writes). Up to a few percent, the optimistic form is cheap. If retries become frequent, the record is hot: change the design (atomic write, split the counter across several rows and sum them on read, queue the work) instead of adding more attempts.
+
+<Pitfall title="The version the client never sends back">
+The API returns the version, but the form does not keep it, or the endpoint accepts writes without `If-Match`. The result is the last writer winning silently, with a false sense of protection. Reject writes that lack the condition with 428 and test the flow with two tabs open on the same record.
+</Pitfall>
+
+<Pitfall title="Retrying with the old values">
+On conflict, the code rereads the record only to get the new version and resends the same full form. That is overwriting with an extra step: Ana's amount disappears just the same. The retry must reapply the intent to the new state, merge the fields, or ask the person.
+</Pitfall>
+
+<Pitfall title="A write that bypasses the version">
+A nightly job or a fix-up script changes claims without incrementing the version. Open screens never notice the change, and the next save erases it. Use a database-managed version column, or make every write path, scripts included, follow the same rule.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Nobody holds a lock while thinking: waiting is limited to the few milliseconds of the UPDATE itself.',
+    'Works across requests, services and stores without locks, with one column or one header.',
+    'The conflict becomes an explicit signal (412, zero rows) that the application handles instead of silently losing data.',
+  ]}
+  cons={[
+    'Under heavy contention, most writes fail and retry, which costs more than waiting in a queue.',
+    'Resolving the conflict needs a business rule: retry, merge or ask.',
+    'Every write path must respect the version, including jobs and scripts.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Edit screens where a person spends minutes between reading and saving.',
+    'APIs with PUT or PATCH called by clients you do not control.',
+    'Key-value and object stores that offer conditional writes but no locks.',
+    'Domain aggregates, with a version on the root protecting the whole set.',
+  ]}
+  avoid={[
+    'Highly contended counters and stock: use an atomic write.',
+    'Long work that is expensive to redo: warn up front with an application lock with an expiry.',
+    'Flows where conflict is the rule, not the exception: with frequent 412s, queue the work or lock briefly.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards cards={[
+  { q: 'What is optimistic concurrency?', a: 'Reading the record with its version and writing only if that version is still current, in one atomic statement. If it changed, the write fails with a conflict instead of overwriting.' },
+  { q: 'Why does a stronger isolation level not prevent the lost update on an edit screen?', a: 'Because the read and the write happen in different requests, minutes apart, each in its own short transaction. To the database they are two writes in sequence, not concurrent ones.' },
+  { q: 'Optimistic or pessimistic for the last 50 tickets to a concert?', a: 'First, an atomic write with `remaining > 0`, with no lock and no retries. Between the two, pessimistic in a short transaction, because with that much contention the optimistic form would turn into mass retries.' },
+  { q: 'A client sends a PUT without If-Match. What happens, and how do you prevent it?', a: 'The server has nothing to compare against, and the write overwrites whatever is there: the last writer wins again. Reject writes that lack the condition with 428 Precondition Required.' },
+]} />
+
+<Related slugs={['data/isolation-levels', 'domains-teams/aggregates-persistence', 'foundations/concurrency', 'distributed-patterns/event-sourcing']} />
+
+## Further reading
+
+- H. T. Kung and John T. Robinson, *On Optimistic Methods for Concurrency Control*, ACM Transactions on Database Systems (1981): the paper that proposed read, validate, write.
+- Martin Fowler, [*Optimistic Offline Lock*](https://martinfowler.com/eaaCatalog/optimisticOfflineLock.html): the pattern for conflicts across requests.
+- IETF, [RFC 9110, If-Match section](https://www.rfc-editor.org/rfc/rfc9110#name-if-match): ETag, strong comparison and 412.
+- IETF, [RFC 6585, section 3](https://www.rfc-editor.org/rfc/rfc6585#section-3): the 428 Precondition Required status.
+- AWS, [*Optimistic locking with version number*](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BestPractices_OptimisticLocking.html) in DynamoDB and [*conditional writes*](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html) in S3.
+- PostgreSQL, [*Explicit Locking*](https://www.postgresql.org/docs/current/explicit-locking.html): row and table locks.

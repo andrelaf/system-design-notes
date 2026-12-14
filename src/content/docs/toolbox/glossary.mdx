@@ -216,5 +216,7 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Backfill', def: 'Rodar um pipeline de novo para intervalos passados, seguro quando as tarefas são idempotentes por intervalo.', see: 'data-architecture/data-pipelines' },
     { term: 'Produto de dados', def: 'Dados analíticos publicados por um domínio, com dono, contrato, documentação e portas de acesso.', see: 'data-architecture/data-mesh' },
     { term: 'Contrato de dados', def: 'Acordo verificável entre produtor e consumidores sobre esquema, significado, qualidade e prazos de um conjunto de dados.', see: 'data-architecture/data-contracts' },
+    { term: 'Concorrência otimista', def: 'Gravar só se a versão lida ainda for a atual, num comando atômico, e tratar a falha como conflito em vez de travar o registro.', see: 'data/optimistic-concurrency' },
+    { term: 'ETag', def: 'Cabeçalho HTTP com a versão de um recurso; com If-Match, faz a escrita falhar com 412 se o recurso mudou desde a leitura.', see: 'data/optimistic-concurrency' },
   ]}
 />
