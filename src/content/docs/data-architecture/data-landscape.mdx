@@ -1,0 +1,115 @@
+---
+title: Mapa da arquitetura de dados
+description: Warehouse, data lake, lakehouse e data mesh, o que cada um resolveu, o que deixou de fora e como escolher entre eles.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Os bancos da operação respondem "qual o status deste sinistro?". A **arquitetura de dados** cuida das outras perguntas, que cruzam anos e sistemas: "qual a sinistralidade por região?". Ela evoluiu em três gerações de **onde e como o dado é guardado**. O **warehouse** é um banco colunar com esquema rígido, ótimo para relatórios. O **data lake** guarda arquivos brutos de qualquer formato em armazenamento barato. O **lakehouse** põe transações e esquema sobre os arquivos do lake. O **data mesh** responde a outra pergunta, **quem é dono** de cada dado, e pode usar qualquer uma das três como plataforma.
+</TLDR>
+
+## O problema
+
+A seguradora tem 40 sistemas operacionais. A diretoria pede três números: a sinistralidade (quanto se paga em indenizações para cada real de prêmio, o valor que o segurado paga pela apólice) por região, a taxa de fraude por corretor e o relatório mensal para o órgão regulador. Cada área montou o seu: a atuária consulta uma réplica do banco de sinistros, o financeiro exporta planilhas da cobrança, e o time de fraude copia tabelas para um servidor próprio.
+
+Na reunião de resultados, apareceram três valores diferentes de sinistralidade. Um contava sinistros reabertos duas vezes, outro usava a data de pagamento em vez da data do acidente, e o terceiro tinha um dia a menos de dados. Ninguém conseguia dizer qual estava certo, e, numa segunda-feira, uma consulta pesada da atuária sobrecarregou a réplica que os analistas de sinistros também usavam, deixando o trabalho deles lento.
+
+## O caminho do dado
+
+```mermaid
+flowchart LR
+    accTitle: O caminho do dado, das fontes operacionais ao consumo analítico
+    accDescr: Elementos: Bancos da operação, CDC ou extração, Ingestão, Eventos, stream, Arquivos de parceiros, lote, Camada bruta, limpar e padronizar, Camada limpa, agregar, Camada de negócio, Painéis e relatórios, Modelos de fraude.
+    S1[("Bancos da<br/>operação")] -->|"CDC ou extração"| IN["Ingestão"]
+    S2[["Eventos"]] -->|"stream"| IN
+    S3(["Arquivos de<br/>parceiros"]) -->|"lote"| IN
+    IN --> BR[("Camada bruta")]
+    BR -->|"limpar e padronizar"| LI[("Camada limpa")]
+    LI -->|"agregar"| NE[("Camada de negócio")]
+    NE --> BI(["Painéis e<br/>relatórios"])
+    NE --> ML(["Modelos de<br/>fraude"])
+```
+
+Qualquer que seja a geração, o caminho tem as mesmas etapas. A **ingestão** traz dados das fontes: cópias periódicas, [CDC](../../data-advanced/cdc/) (captura das mudanças no log do banco) ou eventos em tempo real. O **armazenamento** guarda o dado em camadas, do bruto ao pronto para o negócio. O **processamento** transforma uma camada na outra, em lote ou em stream. E o **consumo** acontece em painéis, relatórios, modelos de machine learning e, às vezes, de volta nos sistemas da operação.
+
+As gerações diferem em onde essas camadas moram e em quem as mantém.
+
+## Três gerações de armazenamento
+
+- **Warehouse**: um banco analítico, colunar (guarda os valores de cada coluna juntos, o que acelera somas sobre milhões de linhas), com esquema definido antes de gravar (*schema on write*). Consultas SQL rápidas e números confiáveis para BI (painéis e relatórios de negócio), mas só para dados estruturados, e caro para guardar tudo. Fotos de vistoria não cabem nele, e logs volumosos custam caro. Ver [OLTP e OLAP](../../data-advanced/oltp-olap/).
+- **Data lake**: arquivos em [armazenamento de objetos](../../data/object-storage/) (como o S3), em qualquer formato, com o esquema aplicado só na leitura (*schema on read*). Barato e flexível, serve a ciência de dados, mas não tem transações: um job que reescreve uma pasta enquanto outro lê entrega dados pela metade. Sem disciplina, vira um **pântano de dados** (*data swamp*), em que ninguém sabe o que cada arquivo significa.
+- **Lakehouse**: os mesmos arquivos do lake, com uma camada de metadados (um **formato de tabela aberto**, como Apache Iceberg ou Delta Lake) que acrescenta transações, esquema e versões. Uma única cópia serve BI e machine learning. Ver [lakehouse e formatos de tabela](../lakehouse/).
+
+Na prática, muitas empresas ainda combinam um lake para o bruto com um warehouse para o que vai a relatórios, e copiam dados entre os dois. O lakehouse tenta eliminar essa segunda cópia.
+
+## A quarta pergunta: quem é dono
+
+As três gerações têm em comum um **time central de dados** que ingere, limpa e modela tudo. Quando as fontes são muitas e mudam o tempo todo, esse time vira gargalo: não conhece o significado de "sinistro reaberto", e cada mudança num sistema quebra um pipeline que ele não controla.
+
+O [data mesh](../data-mesh/) muda o dono: cada domínio (sinistros, apólices, cobrança) publica os próprios dados analíticos como um **produto**, com qualidade e documentação, numa plataforma comum. Ele não substitui o lakehouse: é uma escolha de organização que pode rodar sobre um.
+
+| Abordagem | Responde | Ponto forte | Custo |
+|---|---|---|---|
+| **Warehouse** | Onde guardar dado estruturado para BI | SQL rápido, números confiáveis | Caro em volume; só dado estruturado |
+| **Data lake** | Onde guardar tudo, barato | Qualquer formato, escala de armazenamento | Sem transações nem esquema; vira pântano |
+| **Lakehouse** | Como ter garantias de banco sobre o lake | Uma cópia para BI e machine learning | Manutenção de arquivos e metadados |
+| **Data mesh** | Quem é dono de cada dado analítico | Escala com o número de domínios | Exige times de domínio com habilidade em dados |
+
+## Lote ou stream
+
+O outro eixo é a **latência**. O relatório regulatório mensal e a sinistralidade do dia anterior são lote: processar uma vez por dia é mais simples e barato. Detectar a mesma placa em três sinistros dentro de uma hora precisa de stream, porque o valor da resposta cai a cada minuto. A maioria das empresas tem os dois. A regra prática é usar lote até a latência virar requisito de negócio, e então ver [processamento de streams](../stream-processing/).
+
+<Pitfall title="Copiar o esquema da produção e chamar de modelo">
+Replicar as 200 colunas de `TB_APOL` (a tabela de apólices do legado) para o lake e deixar cada analista decifrar `CD_SIT` (um código numérico de situação) resolve a ingestão e não resolve nada mais: cada área recria as mesmas regras, de jeitos diferentes. É a origem dos três números de sinistralidade. A camada de negócio precisa de definições únicas, com dono, para as métricas que a empresa usa.
+</Pitfall>
+
+<Pitfall title="Comprar a plataforma antes de saber as perguntas">
+Lakehouse, streaming e catálogo montados antes de alguém definir quais decisões os dados vão apoiar viram infraestrutura cara e vazia. Comece pelas três ou quatro perguntas que o negócio mais precisa responder, e deixe que elas escolham a latência e o armazenamento.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Separar o analítico da operação protege os sistemas que atendem clientes.',
+    'Camadas do bruto ao negócio permitem reprocessar quando uma regra muda.',
+    'Definições únicas acabam com números diferentes para a mesma métrica.',
+  ]}
+  cons={[
+    'Cada cópia do dado é mais um lugar para ficar desatualizado ou errado.',
+    'Pipelines, armazenamento e plataforma têm custo de operação contínuo.',
+    'O dado analítico sempre chega com algum atraso em relação à operação.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Perguntas que cruzam vários sistemas ou anos de histórico.',
+    'Consultas analíticas pesadas que hoje disputam o banco da operação.',
+    'Relatórios regulatórios e modelos que exigem números reproduzíveis.',
+  ]}
+  avoid={[
+    'Um único sistema com poucas consultas, que uma réplica de leitura resolve.',
+    'Montar várias camadas e ferramentas antes de existir uma pergunta de negócio para responder.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um lakehouse?', a: 'Arquivos em armazenamento de objetos, como num data lake, com uma camada de metadados (um formato de tabela aberto) que acrescenta transações, esquema e versões, para que a mesma cópia sirva BI e machine learning.' },
+    { q: 'Por que um data lake vira pântano?', a: 'Porque aceita qualquer arquivo sem esquema, dono nem transações. Sem disciplina, ninguém sabe o que cada arquivo significa nem se ele está completo.' },
+    { q: 'Data mesh ou lakehouse?', a: 'Não são alternativas. O lakehouse diz onde e como guardar; o data mesh diz quem é dono de cada dado. Um mesh pode usar um lakehouse como plataforma.' },
+    { q: 'O que acontece se cada área calcular a sinistralidade direto das cópias da produção?', a: 'Cada uma aplica as regras do seu jeito (reabertos, data de referência, corte do dia), e a empresa passa a ter vários números para a mesma métrica, sem saber qual está certo.' },
+  ]}
+/>
+
+<Related slugs={['data-advanced/oltp-olap', 'databases/analytical-engines', 'data-architecture/lakehouse', 'data-architecture/data-mesh']} />
+
+## Para aprofundar
+
+- Michael Armbrust, Ali Ghodsi, Reynold Xin e Matei Zaharia, [*Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics*](https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf) (CIDR 2021).
+- Zhamak Dehghani, [*Data Mesh Principles and Logical Architecture*](https://martinfowler.com/articles/data-mesh-principles.html) (2020).

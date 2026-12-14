@@ -1,0 +1,150 @@
+---
+title: "Data pipelines: orchestration, backfill and lineage"
+description: Orchestrating data jobs as graphs, writing tasks that are idempotent per interval, reprocessing the past safely and knowing who depends on each table.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A data pipeline is a **graph of tasks** (a DAG, a directed graph with no cycles): extract, clean, aggregate and publish, each running when the previous ones finish. An **orchestrator** (Airflow, Dagster, Prefect) schedules them, retries on failure and shows their state. The rule that saves the most pain is making each task **idempotent per interval**: the run for day 10 computes only day 10, from day 10's data, and **replaces** the result instead of appending. Then retries do not duplicate, and a **backfill** (rerunning for past dates) is safe. **Lineage** records where each table comes from and who consumes it, so you know what breaks when something changes.
+</TLDR>
+
+## The problem
+
+The insurer's daily loss ratio came from a script scheduled at 2 a.m. In three months, four incidents:
+
+- **Rerun**: the script failed halfway, someone ran it again, and the day's claims were summed twice, because it appended rows with `INSERT` instead of replacing the day.
+- **Incomplete data**: one night, the billing copy ran late. The script ran at 2 a.m. anyway, with premiums missing, and the day's loss ratio came out 40% higher.
+- **Fixing the past**: a rule for reopened claims had been wrong for 18 months. Recomputing required reworking the script, which used `CURRENT_DATE` everywhere.
+- **An unannounced change**: the claims team removed a column, and nobody knew that three dashboards and a fraud model depended on it.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Daily loss ratio pipeline as a task graph with a check before publishing
+    accDescr: Elements: Extract policies, Clean policies, Extract claims, Clean claims, Extract billing, Clean premiums, Compute loss ratio, Totals match?, yes, Publish to dashboards, no, Alert the owner.
+    EA["Extract<br/>policies"] --> LA["Clean<br/>policies"]
+    ES["Extract<br/>claims"] --> LS["Clean<br/>claims"]
+    EC["Extract<br/>billing"] --> LC["Clean<br/>premiums"]
+    LA --> AG["Compute<br/>loss ratio"]
+    LS --> AG
+    LC --> AG
+    AG --> QA{"Totals<br/>match?"}
+    QA -->|"yes"| PB(["Publish to<br/>dashboards"])
+    QA -.->|"no"| AL(["Alert the<br/>owner"])
+```
+
+The orchestrator knows the graph and takes care of four things:
+
+- **Scheduling**: when each run starts, by time or by the arrival of new data.
+- **Dependencies**: "compute loss ratio" only starts once the three cleaning tasks have succeeded.
+- **Failures**: retries with a wait between them, and an alert when they run out.
+- **History**: the state of each task in each run, to know what ran, on which data and how long it took.
+
+The orchestrator coordinates, but should not do the processing: the heavy transformation runs in the data engine (the warehouse, Spark), and the task only triggers and tracks it.
+
+## One run, one interval
+
+Each run should carry a **data interval**: the run for day 10 handles day 10's data, even if it runs on day 11, or months later in a backfill. The task receives that interval as a parameter and never looks at the clock. In Airflow 2, a cron schedule already creates that interval; in Airflow 3, the default became a zero-length interval at the moment of the run, so use an interval timetable (`CronDataIntervalTimetable`) or pass the date explicitly.
+
+Maxime Beauchemin, Airflow's creator, called this discipline functional data engineering. The task behaves like a pure function: the same inputs give the same output. And each result fills a **partition** (day 10's) that is never changed piecemeal: when it has to change, the task **replaces** it whole, instead of appending or updating rows.
+
+```sql
+-- Parameter $day: the run's interval, passed by the orchestrator (never CURRENT_DATE)
+BEGIN TRANSACTION;
+DELETE FROM daily_loss_ratio WHERE day = $day;
+INSERT INTO daily_loss_ratio (day, region, payouts, premiums, loss_ratio)
+SELECT $day, p.region,
+       COALESCE(c.payouts, 0),
+       p.premiums,
+       COALESCE(c.payouts, 0) / NULLIF(p.premiums, 0)
+FROM (SELECT region, SUM(premium) AS premiums
+      FROM clean_premiums WHERE period = $day GROUP BY region) p
+LEFT JOIN (SELECT region, SUM(payout) AS payouts
+           FROM clean_claims WHERE occurred_on = $day GROUP BY region) c
+  ON c.region = p.region;
+COMMIT;
+```
+
+Running this three times for day 10 leaves exactly the same rows, because each run deletes and recreates the partition in one transaction. In lakehouses, the same effect comes from `INSERT OVERWRITE` on a partition, or a `MERGE` by key that also deletes the interval's rows missing from the new result (`WHEN NOT MATCHED BY SOURCE THEN DELETE`).
+
+Because the loss ratio uses the accident date, a claim reported on day 15 changes day 10. So each night's run usually recomputes a window, such as the last 30 days, and per-interval idempotency makes that safe.
+
+## Backfill
+
+With tasks that are idempotent per interval, fixing 18 months means asking the orchestrator to run the DAG for each of roughly 550 days, with the new code. A few precautions:
+
+- **Limited concurrency**: hundreds of runs at once saturate the warehouse. Cap parallel runs (in Airflow, `max_active_runs`).
+- **Order when there is a time dependency**: a running balance needs the previous day finished before the next.
+- **Cost**: reprocessing 18 months of a large table has a price. Estimate first, and reprocess only the affected layers.
+- **Readers during the backfill**: the dashboard shows a mix of old and recomputed days until the end. Warn people, or write to a new table and switch at the end.
+
+## Wait for the data, not the clock
+
+Scheduling at 2 a.m. assumes everything has arrived by 2 a.m. When billing runs late, the result comes out wrong with no error. There are two ways out:
+
+- **Sensors**: the task waits until the source partition exists and is marked complete, with a deadline and an alert.
+- **Data-aware scheduling**: the DAG fires when its input tables are updated (in Airflow, *assets*), instead of at a set time.
+
+And, before publishing, a cheap **check**: is the day's claim count within the expected range? Does the premium total match the figure billing reported? That is the diamond in the diagram, which holds back publishing and alerts the owner. The rules for that check belong in the [data contract](../data-contracts/).
+
+## Lineage
+
+**Lineage** is the dependency graph between data sets: this table is computed from those, by this job, and is read by these dashboards. With it, before removing a column, the claims team sees the three dashboards and the fraud model that depend on it.
+
+Building lineage by hand does not scale. **OpenLineage**, an open standard, defines events that orchestrators and engines (Airflow, Spark, dbt, Flink) emit on every run. Each event says which job ran and which data sets it read and wrote; when the engine can extract it, it also says which columns produced which. A **data catalog** (the inventory of tables, owners and schemas, such as Marquez or DataHub) collects those events and builds the graph.
+
+<Pitfall title="Appending instead of replacing">
+A task that appends new rows with `INSERT` duplicates everything when it is retried, and every failure turns into manual cleanup. Make each task replace its interval's partition, in a transaction, or run a `MERGE` by key that also removes what disappeared from the interval.
+</Pitfall>
+
+<Pitfall title="CURRENT_DATE inside the task">
+A task that works out "yesterday" from the clock gives a different result when it runs late, and cannot be used for backfills. Take the interval from the orchestrator and use only that, including in filters and partition names.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Tasks that are idempotent per interval make retries and backfills safe.',
+    'The orchestrator centralizes scheduling, dependencies, failures and history.',
+    'Lineage shows a change\'s impact before it breaks someone.',
+  ]}
+  cons={[
+    'The orchestrator is one more critical system to run and upgrade.',
+    'Replacing whole partitions costs more than appending only what is new.',
+    'Lineage and checks require every job to emit them, or the graph has gaps.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Several data jobs with dependencies between them.',
+    'Results that must be recomputed when a rule changes.',
+    'Tables consumed by many dashboards and models, where a change has hard-to-predict impact.',
+  ]}
+  avoid={[
+    'A single job with no dependencies, which a simple scheduler handles.',
+    'Using the orchestrator to process heavy data inside its own tasks, instead of the data engine.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a backfill?', a: 'Rerunning the pipeline for past intervals, for example to apply a fixed rule to 18 months of data. It is only safe if tasks are idempotent per interval.' },
+    { q: 'Why should a task take its interval from the orchestrator instead of using CURRENT_DATE?', a: 'Because the result then depends only on the interval\'s data, not on when the task ran. Delays, retries and backfills all give the same result.' },
+    { q: 'Schedule by time or by data arrival?', a: 'Time is simple, but assumes everything has arrived. Scheduling on data, or waiting with sensors, avoids computing on incomplete inputs, at the cost of a bit more setup.' },
+    { q: 'What happens if a task that appends to the end of the table is retried after a failure?', a: 'The interval\'s rows are written twice, and the sums double. Replacing the interval\'s partition in a transaction prevents that.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/batch-processing', 'data-architecture/lakehouse', 'data-architecture/data-contracts', 'data-architecture/stream-processing']} />
+
+## Further reading
+
+- Apache Airflow, [*Dag Runs*](https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/dag-run.html): data intervals, catchup and backfill.
+- OpenLineage, [documentation](https://openlineage.io/docs/): the model of jobs, runs and data sets.

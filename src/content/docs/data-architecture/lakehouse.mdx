@@ -1,0 +1,145 @@
+---
+title: Lakehouse e formatos de tabela
+description: Como Iceberg, Delta Lake e Hudi dão transações, versões e evolução de esquema a arquivos no armazenamento de objetos, e a manutenção que isso exige.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um data lake é uma pasta de arquivos Parquet: barato, mas sem transações, e quem lê durante uma escrita vê dados pela metade. Um **formato de tabela aberto** (Apache Iceberg, Delta Lake, Apache Hudi) acrescenta uma camada de **metadados** que lista exatamente quais arquivos formam cada versão da tabela. Gravar vira escrever arquivos novos e depois **trocar atomicamente** o ponteiro para os metadados novos: o leitor vê a versão anterior inteira ou a nova inteira. Daí saem transações, consultas a versões antigas (**time travel**) e mudanças de esquema sem reescrever dados. O preço é **manutenção**: compactar arquivos pequenos e expirar versões antigas.
+</TLDR>
+
+## O problema
+
+O lake da seguradora guardava os sinistros em arquivos Parquet (formato colunar e comprimido), uma pasta por dia. Três problemas apareceram no primeiro ano:
+
+- **Leitura pela metade**: o job que reescrevia a pasta de ontem levava 20 minutos. Um painel que consultou nesse intervalo mostrou metade dos sinistros do dia.
+- **Apagar um segurado**: a LGPD (lei brasileira de proteção de dados) obriga a atender pedidos de exclusão. Achar e reescrever os arquivos com aquele CPF, sem quebrar quem estava lendo, virou um projeto.
+- **Mudar uma coluna**: renomear `vl_indeniz` para `valor_indenizacao` fez os arquivos antigos e novos terem nomes diferentes, e as consultas passaram a devolver nulos para o histórico.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Camadas de metadados de uma tabela Iceberg, do catálogo aos arquivos de dados
+    accDescr: Elementos: Catálogo sinistros → metadados v3, Arquivo de metadados v3 esquema, partições, versões, Lista de manifestos da versão atual, Manifesto A, Manifesto B, dados-001.parquet, dados-002.parquet, dados-003.parquet.
+    CA["Catálogo<br/>sinistros → metadados v3"] --> M3["Arquivo de metadados v3<br/>esquema, partições, versões"]
+    M3 --> ML["Lista de manifestos<br/>da versão atual"]
+    ML --> MA["Manifesto A"]
+    ML --> MB["Manifesto B"]
+    MA --> D1[("dados-001.parquet")]
+    MA --> D2[("dados-002.parquet")]
+    MB --> D3[("dados-003.parquet")]
+```
+
+O Iceberg organiza a tabela em camadas de metadados, todas guardadas como arquivos no próprio armazenamento de objetos:
+
+- **Catálogo**: um serviço (como o AWS Glue, o Hive Metastore ou um catálogo REST) que guarda, para cada tabela, o ponteiro para o arquivo de metadados atual. É a única peça que precisa de atualização atômica.
+- **Arquivo de metadados**: esquema, partições e a lista de **versões** (*snapshots*) da tabela.
+- **Lista de manifestos e manifestos**: cada versão aponta para manifestos (na versão 4 da especificação, a lista dá lugar a um manifesto raiz), e cada manifesto lista arquivos de dados com estatísticas (mínimo e máximo de cada coluna), que deixam a consulta pular arquivos sem abri-los.
+
+Uma escrita grava arquivos de dados novos, manifestos novos, uma lista de manifestos nova e um arquivo de metadados novo, sem tocar nos antigos. No fim, pede ao catálogo para trocar o ponteiro de v2 para v3, **só se ele ainda apontar para v2**. Se outro job escreveu antes, a troca falha, e o job relê e tenta de novo (controle de concorrência otimista). Quem estava lendo a v2 continua lendo a v2 até terminar.
+
+O Delta Lake chega ao mesmo resultado com um log de transações numa pasta `_delta_log`, em que cada commit é um arquivo numerado; o Hudi, criado para upserts frequentes (atualizar a linha se ela existe, inserir se não), mantém uma linha do tempo de operações. Os três são formatos abertos, lidos por vários motores (Spark, Trino, Flink e outros; o DuckDB lê Iceberg e Delta).
+
+## O que se ganha
+
+Como cada versão é uma lista imutável de arquivos, várias funções saem quase de graça:
+
+- **Transações**: o painel vê o dia inteiro ou nada.
+- **Time travel**: consultar a tabela como estava numa data, para auditar o relatório regulatório que foi enviado.
+- **Evolução de esquema**: o Iceberg identifica colunas por um ID interno, não pelo nome. Renomear `vl_indeniz` só muda os metadados, e os arquivos antigos continuam legíveis.
+- **Exclusão por linha**: apagar um CPF grava um arquivo de exclusão ou reescreve só os arquivos afetados, numa transação (ver as duas estratégias logo abaixo).
+
+```sql
+-- Spark SQL com Iceberg
+-- Upsert vindo do CDC: atualiza sinistros existentes e insere os novos
+MERGE INTO lake.sinistros s
+USING mudancas_do_dia m
+ON s.sinistro_id = m.sinistro_id
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;
+
+-- Auditoria: a tabela como estava quando o relatório de novembro foi gerado
+SELECT regiao, SUM(valor_indenizacao)
+FROM lake.sinistros TIMESTAMP AS OF '2026-12-01 06:00:00'
+GROUP BY regiao;
+```
+
+Quando há muitas atualizações, a tabela pode ser configurada com uma de duas estratégias. Em **copy-on-write**, cada atualização reescreve os arquivos afetados: a escrita é mais cara e a leitura, simples. Em **merge-on-read**, a atualização grava só um arquivo pequeno com as mudanças, e a leitura junta o arquivo base com o de mudanças: a escrita é barata e a leitura paga a diferença até a próxima compactação.
+
+## Camadas bruta, limpa e de negócio
+
+Um lakehouse costuma organizar as tabelas em três camadas, que a Databricks popularizou como **medallion** (bronze, prata e ouro):
+
+| Camada | Conteúdo | Na seguradora |
+|---|---|---|
+| **Bruta (bronze)** | O dado como chegou da fonte, sem regras | Mudanças de `TB_APOL` (a tabela de apólices do legado) e eventos de sinistro, exatamente como vieram |
+| **Limpa (prata)** | Tipos corrigidos, duplicatas removidas, códigos traduzidos | `apolices` e `sinistros` com situação legível e um registro por entidade |
+| **Negócio (ouro)** | Agregados e métricas com definição única | Sinistralidade por região e mês, pronta para o painel |
+
+Guardar o bruto permite reprocessar as camadas de cima quando uma regra muda, sem pedir os dados de novo às fontes.
+
+## A manutenção
+
+Os mesmos mecanismos que dão as garantias criam trabalho contínuo:
+
+- **Arquivos pequenos**: um stream que grava a cada minuto cria ao menos 1.440 arquivos por dia (mais, com várias partições e escritores em paralelo), e consultas que abrem milhares de arquivos ficam lentas. Um job de **compactação** reescreve-os em poucos arquivos grandes (no Iceberg, o procedimento `rewrite_data_files`).
+- **Versões antigas**: cada versão mantém os arquivos que ela usa. Sem **expirar versões** (`expire_snapshots`), o armazenamento só cresce.
+- **Arquivos órfãos**: escritas que falharam deixam arquivos que nenhuma versão referencia; uma limpeza periódica os remove (no Iceberg, `remove_orphan_files`).
+
+<Pitfall title="Apagado, mas ainda no histórico">
+O `DELETE` do CPF cria uma versão nova sem aquele segurado, mas as versões anteriores continuam apontando para os arquivos com os dados dele, e o time travel ainda os devolve. Em merge-on-read, pior: o dado continua no próprio arquivo de dados, só marcado como apagado. Para atender a exclusão de verdade, compacte os arquivos afetados, depois expire as versões antigas e remova os arquivos, num prazo compatível com a lei.
+</Pitfall>
+
+<Pitfall title="Stream sem compactação">
+Gravar a cada poucos segundos numa tabela de formato aberto funciona no primeiro dia e degrada a cada semana: milhões de arquivos pequenos e manifestos enormes deixam cada consulta mais lenta. Agende a compactação junto com o stream, desde o início.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Transações e versões sobre armazenamento barato e aberto, sem prender os dados a um motor.',
+    'Time travel e evolução de esquema sem reescrever o histórico.',
+    'Uma única cópia serve SQL, BI e machine learning.',
+  ]}
+  cons={[
+    'Compactação, expiração de versões e limpeza viram rotinas obrigatórias.',
+    'Muitos escritores concorrentes na mesma tabela geram conflitos e novas tentativas.',
+    'Consultas muito interativas ainda podem ser mais lentas que num warehouse dedicado.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Um data lake que precisa de transações, exclusões por linha ou auditoria por versão.',
+    'Vários motores (SQL, Spark, machine learning) lendo os mesmos dados.',
+    'Volumes grandes em que manter uma segunda cópia num warehouse sai caro.',
+  ]}
+  avoid={[
+    'Poucos gigabytes que um banco relacional ou um warehouse gerenciado resolvem sem manutenção.',
+    'Cargas transacionais com muitas escritas pequenas por segundo: isso é trabalho para um banco da operação.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um formato de tabela aberto?', a: 'Uma camada de metadados, guardada junto aos arquivos de dados, que lista quais arquivos formam cada versão da tabela e permite trocá-la atomicamente. Iceberg, Delta Lake e Hudi são exemplos.' },
+    { q: 'Por que o leitor nunca vê uma escrita pela metade numa tabela Iceberg?', a: 'Porque a escrita só grava arquivos novos e, no fim, troca atomicamente o ponteiro do catálogo para os metadados novos. Até a troca, o leitor só enxerga a versão anterior, inteira.' },
+    { q: 'Copy-on-write ou merge-on-read?', a: 'Copy-on-write reescreve os arquivos afetados a cada atualização: escrita cara, leitura simples. Merge-on-read grava só as mudanças e junta na leitura: escrita barata, leitura mais cara até a compactação.' },
+    { q: 'O que acontece se um pedido de exclusão da LGPD só fizer DELETE na tabela?', a: 'A versão atual deixa de mostrar o segurado, mas as versões antigas (e, em merge-on-read, o próprio arquivo de dados) ainda guardam os dados dele. É preciso compactar, expirar as versões e remover os arquivos.' },
+  ]}
+/>
+
+<Related slugs={['data-architecture/data-landscape', 'data/object-storage', 'databases/analytical-engines', 'data-advanced/cdc']} />
+
+## Para aprofundar
+
+- Apache Iceberg, [*Table Spec*](https://iceberg.apache.org/spec/): metadados, versões, manifestos e a troca atômica.
+- Delta Lake, [documentação oficial](https://docs.delta.io/): log de transações e operações.
+- Apache Hudi, [*Overview*](https://hudi.apache.org/docs/overview/): tabelas copy-on-write e merge-on-read.
+- Databricks, [*What is a Medallion Architecture?*](https://www.databricks.com/glossary/medallion-architecture): as camadas bronze, prata e ouro.

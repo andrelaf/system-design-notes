@@ -1,0 +1,147 @@
+---
+title: "Processamento de streams: tempo, janelas e watermarks"
+description: Lote ou stream, arquiteturas Lambda e Kappa, tempo do evento, janelas, watermarks, dados atrasados e o que exactly-once garante de verdade.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um job em lote processa um conjunto de dados que tem fim. Um **stream** nunca termina, então toda agregação precisa de **janelas**: contar sinistros "por hora" exige decidir quando a hora acabou. A hora certa é a do **tempo do evento** (quando o acidente foi registrado no celular), não a do processamento (quando a mensagem chegou), porque eventos chegam atrasados e fora de ordem. O **watermark** é a estimativa de que "não deve chegar mais nada antes do instante t", e define quando uma janela fecha: mais espera dá resultados mais completos, menos espera dá resultados mais rápidos. **Exactly-once**, nesses sistemas, quer dizer que o **efeito** de cada evento aparece uma vez no resultado, graças a checkpoints, fontes que podem ser relidas e destinos transacionais ou idempotentes.
+</TLDR>
+
+## O problema
+
+O time de fraude quer um alerta quando a mesma placa aparece em três ou mais sinistros dentro de uma hora, um sinal de golpe combinado entre oficina e segurados. O job noturno encontrava esses casos, mas no dia seguinte, quando as indenizações já tinham sido aprovadas.
+
+A primeira versão em tempo real contava as mensagens que chegavam a cada hora do relógio do servidor. Ela errava nos dois sentidos. O aplicativo de vistoria guarda os avisos quando o segurado está sem sinal e envia horas depois, então três sinistros avisados entre 9h e 9h40 chegavam em horas diferentes do relógio do servidor e passavam sem alerta. E uma fila que acumulou durante uma falha entregou tudo de uma vez, gerando alertas falsos para placas que tinham sinistros em dias diferentes.
+
+## Lote, Lambda e Kappa
+
+O processamento em lote é mais simples: os dados estão completos, e rodar de novo dá o mesmo resultado. O stream reduz a latência de horas para segundos, mas precisa lidar com dados que ainda não chegaram.
+
+Durante anos, a resposta comum foi a **arquitetura Lambda**: um caminho em lote, lento e correto, recalcula tudo periodicamente, e um caminho de stream, rápido e aproximado, cobre o intervalo até o próximo lote. Ela funciona, mas a mesma regra de negócio é escrita duas vezes, em dois motores, e as duas versões divergem com o tempo.
+
+A **arquitetura Kappa**, proposta por Jay Kreps em 2014, usa só o caminho de stream. Como a fonte é um log retido (como um tópico do [Kafka](../../communication/event-streaming/) configurado para guardar todo o histórico que se quer reprocessar, às vezes para sempre), reprocessar é ler o log de novo desde o começo com o código corrigido, gravando num destino novo, e trocar quando ele alcançar o presente. Os motores atuais de stream (Flink, Spark Structured Streaming, Kafka Streams) tornaram isso comum.
+
+## Tempo do evento e janelas
+
+Cada evento tem dois tempos. O **tempo do evento** é quando o fato aconteceu, gravado pela fonte. O **tempo de processamento** é quando o sistema o viu. Agregar pelo tempo de processamento é simples e erra sempre que há atraso; agregar pelo tempo do evento dá a resposta certa, mas exige saber quando parar de esperar.
+
+As janelas mais comuns são três:
+
+| Janela | Como funciona | Na seguradora |
+|---|---|---|
+| **Fixa** (*tumbling*) | Intervalos de tamanho fixo, sem sobreposição | Sinistros avisados por hora, para o painel |
+| **Deslizante** (*hopping* ou *sliding*) | Tamanho fixo, começando a cada passo menor, com sobreposição | 3 sinistros da mesma placa em janelas de 1 hora que começam a cada 5 minutos (aproxima "qualquer hora", com erro de até 5 minutos) |
+| **Por sessão** | Fecha depois de um período sem eventos da mesma chave | Uma vistoria no aplicativo: termina após 30 minutos sem fotos novas |
+
+## Watermarks
+
+```mermaid
+flowchart LR
+    accTitle: Pipeline de alerta de fraude com janelas por tempo do evento e watermark
+    accDescr: Elementos: Tópico de sinistros avisados, Extrair tempo do evento, Watermark: maior tempo visto menos 10 min, Janela de 1 h por placa, 3 ou mais, Alerta para a análise de sinistros, chegou depois de fechar, Eventos atrasados.
+    K[["Tópico de<br/>sinistros avisados"]] --> T["Extrair tempo<br/>do evento"]
+    T --> W["Watermark:<br/>maior tempo visto<br/>menos 10 min"]
+    W --> J["Janela de 1 h<br/>por placa"]
+    J -->|"3 ou mais"| A(["Alerta para a<br/>análise de sinistros"])
+    J -. "chegou depois<br/>de fechar" .-> L[("Eventos<br/>atrasados")]
+```
+
+Um **watermark** com tempo t é uma marca que viaja junto com os dados e afirma que não deve chegar mais nenhum evento com tempo menor ou igual a t. Quando o watermark passa do fim de uma janela, o motor fecha a janela e emite o resultado.
+
+A estratégia mais comum é a de **atraso limitado**: o watermark é o maior tempo de evento já visto menos uma folga. Com folga de 10 minutos, a janela das 9h às 10h fecha quando chega um evento das 10h10. Um aviso das 9h40 que chegue depois disso é um **evento atrasado**.
+
+A folga é a troca central do processamento de streams:
+
+- **Folga pequena**: alertas rápidos, mas mais eventos atrasados ficam de fora.
+- **Folga grande**: resultados completos, mas cada alerta demora mais e o motor guarda mais estado (as janelas abertas).
+
+Para os atrasados que passam da folga, há três saídas: descartar e contar quantos foram, aceitar por um tempo extra (*allowed lateness*) e emitir uma **correção** do resultado, ou desviar para um destino separado e tratar em lote. No alerta de fraude, a seguradora usa folga de 10 minutos e manda os atrasados para uma tabela que o job noturno reavalia.
+
+```sql
+-- Flink SQL
+CREATE TABLE sinistros_avisados (
+    sinistro_id STRING,
+    placa       STRING,
+    avisado_em  TIMESTAMP(3),
+    WATERMARK FOR avisado_em AS avisado_em - INTERVAL '10' MINUTES
+) WITH ( /* conector do tópico */ );
+
+-- Janela de 1 hora que avança a cada 5 minutos
+SELECT placa, window_start, window_end, COUNT(*) AS sinistros
+FROM TABLE(
+    HOP(TABLE sinistros_avisados, DESCRIPTOR(avisado_em), INTERVAL '5' MINUTES, INTERVAL '1' HOUR))
+GROUP BY placa, window_start, window_end
+HAVING COUNT(*) >= 3;
+```
+
+No Flink SQL, a janela descarta os atrasados em silêncio. Para desviá-los, uma segunda consulta filtra os eventos com `avisado_em <= CURRENT_WATERMARK(avisado_em)` e os grava na tabela de atrasados.
+
+Uma janela de 1 hora que avança a cada 5 minutos faz cada evento entrar em 12 janelas, e uma mesma placa suspeita pode gerar vários alertas seguidos. O consumidor do alerta precisa juntar os repetidos por placa.
+
+## Estado e exactly-once
+
+Contar por placa exige **estado**: o motor guarda as contagens das janelas abertas. Se uma máquina cai, esse estado não pode sumir nem ser contado duas vezes. O Flink resolve com **checkpoints**: periodicamente, grava uma cópia consistente do estado de todos os operadores junto com a posição de leitura em cada partição da fonte. Depois de uma falha, volta ao último checkpoint e relê a fonte daquela posição.
+
+Isso garante que o **estado interno** reflete cada evento uma vez. Para o efeito chegar uma vez ao **mundo externo**, o destino também precisa colaborar:
+
+- **Destino transacional**: o motor só confirma o que escreveu quando o checkpoint termina. O Kafka tem transações para isso; quem lê o tópico de saída precisa usar `isolation.level=read_committed`, e a latência passa a incluir o intervalo entre checkpoints.
+- **Destino idempotente**: escrever o mesmo resultado de novo não muda nada, como um upsert pela chave placa e janela.
+
+Sem um dos dois, um alerta enviado por e-mail antes da falha pode ser enviado de novo depois da recuperação. Exactly-once não quer dizer que cada evento é processado uma única vez; quer dizer que o resultado fica como se tivesse sido. A mesma ideia aparece no [consumidor idempotente](../../distributed-patterns/idempotent-consumer/).
+
+<Pitfall title="Janela pelo relógio do servidor">
+Agregar pelo tempo de processamento parece correto nos testes, em que tudo chega na hora. Em produção, qualquer atraso de rede, aplicativo offline ou fila acumulada muda os resultados, e reprocessar o mesmo dia dá outra resposta. Use o tempo do evento sempre que o resultado depender de quando o fato aconteceu.
+</Pitfall>
+
+<Pitfall title="Watermark parado">
+Uma partição da fonte que para de receber eventos segura o watermark de todo o job, porque ele avança pelo menor valor entre as partições. As janelas não fecham, e os alertas param sem nenhum erro. Configure um tempo de inatividade para que uma partição sem eventos seja ignorada no cálculo do watermark (no Flink SQL, `table.exec.source.idle-timeout`), e monitore o atraso do watermark.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Resultados em segundos, enquanto ainda dá para agir sobre eles.',
+    'Com Kappa, a mesma lógica serve para o tempo real e para reprocessar o histórico.',
+    'Janelas por tempo do evento dão resultados reprodutíveis, desde que a política para atrasados seja a mesma ao reprocessar.',
+  ]}
+  cons={[
+    'Todo resultado é uma troca entre latência e completude, controlada pelo watermark.',
+    'Estado, checkpoints e destinos transacionais tornam a operação bem mais complexa que um lote.',
+    'Eventos atrasados exigem uma política explícita, ou somem em silêncio.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Decisões que perdem valor em minutos, como fraude, monitoração e preços.',
+    'Fontes que já são streams de eventos e precisam de agregações contínuas.',
+    'Quando manter dois caminhos (lote e stream) com a mesma regra virou fonte de divergência.',
+  ]}
+  avoid={[
+    'Relatórios diários ou mensais, em que o lote é mais simples, barato e fácil de reprocessar.',
+    'Equipes sem experiência para operar estado distribuído, se a latência de algumas horas é aceitável.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um watermark?', a: 'Uma marca que viaja com os dados e afirma que não devem chegar mais eventos com tempo menor ou igual a t. Quando ele passa do fim de uma janela, a janela fecha e o resultado é emitido.' },
+    { q: 'Por que agregar pelo tempo do evento e não pelo tempo de processamento?', a: 'Porque eventos chegam atrasados e fora de ordem. Pelo tempo de processamento, o resultado depende da rede e das filas, e reprocessar o mesmo dia dá outra resposta.' },
+    { q: 'Arquitetura Lambda ou Kappa?', a: 'Lambda mantém um caminho em lote e outro em stream, com a regra escrita duas vezes. Kappa usa só o stream e reprocessa relendo o log retido, com um único código.' },
+    { q: 'O que acontece se o job de stream mandar alertas por e-mail e cair antes do checkpoint?', a: 'Ao voltar do último checkpoint, ele relê os eventos e envia os mesmos alertas de novo. Exactly-once vale para o estado interno; o efeito externo precisa de um destino transacional ou idempotente.' },
+  ]}
+/>
+
+<Related slugs={['communication/event-streaming', 'distributed-patterns/idempotent-consumer', 'data-architecture/data-pipelines', 'data-advanced/logical-clocks']} />
+
+## Para aprofundar
+
+- Tyler Akidau e outros, [*The Dataflow Model*](https://www.vldb.org/pvldb/vol8/p1792-Akidau.pdf) (VLDB 2015): tempo do evento, janelas, watermarks e disparos.
+- Apache Flink, [*Timely Stream Processing*](https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/): tempo do evento, watermarks e atrasos.
+- Apache Kafka, [*Message Delivery Semantics*](https://kafka.apache.org/documentation/#semantics): transações e exactly-once entre leitura e escrita.

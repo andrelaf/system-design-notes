@@ -1,0 +1,150 @@
+---
+title: "Pipelines de dados: orquestração, backfill e linhagem"
+description: Orquestrar jobs de dados em grafos, escrever tarefas idempotentes por intervalo, reprocessar o passado com segurança e saber quem depende de cada tabela.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um pipeline de dados é um **grafo de tarefas** (DAG, grafo dirigido sem ciclos): extrair, limpar, agregar e publicar, cada uma rodando quando as anteriores terminam. Um **orquestrador** (Airflow, Dagster, Prefect) agenda, repete em caso de falha e mostra o estado. A regra que mais evita dor é tornar cada tarefa **idempotente por intervalo**: a execução do dia 10 calcula só o dia 10, a partir do dia 10, e **substitui** o resultado em vez de acrescentar. Assim, repetir não duplica, e o **backfill** (rodar de novo para datas passadas) é seguro. A **linhagem** registra de onde vem cada tabela e quem a consome, para saber o que quebra quando algo muda.
+</TLDR>
+
+## O problema
+
+A sinistralidade diária da seguradora vinha de um script agendado às 2h. Em três meses, quatro incidentes:
+
+- **Execução repetida**: o script falhou no meio, alguém o rodou de novo, e os sinistros do dia foram somados duas vezes, porque ele fazia `INSERT` no fim da tabela.
+- **Dado incompleto**: numa noite, a cópia da cobrança atrasou. O script rodou às 2h mesmo assim, com prêmios faltando, e a sinistralidade do dia apareceu 40% maior.
+- **Correção do passado**: uma regra de sinistros reabertos estava errada havia 18 meses. Recalcular exigiu adaptar o script, que usava `CURRENT_DATE` em todo lugar.
+- **Mudança sem aviso**: o time de sinistros removeu uma coluna, e ninguém sabia que três painéis e um modelo de fraude dependiam dela.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Pipeline diário de sinistralidade como um grafo de tarefas com verificação antes de publicar
+    accDescr: Elementos: Extrair apólices, Limpar apólices, Extrair sinistros, Limpar sinistros, Extrair cobrança, Limpar prêmios, Calcular sinistralidade, Totais conferem?, sim, Publicar para painéis, não, Alertar o dono.
+    EA["Extrair<br/>apólices"] --> LA["Limpar<br/>apólices"]
+    ES["Extrair<br/>sinistros"] --> LS["Limpar<br/>sinistros"]
+    EC["Extrair<br/>cobrança"] --> LC["Limpar<br/>prêmios"]
+    LA --> AG["Calcular<br/>sinistralidade"]
+    LS --> AG
+    LC --> AG
+    AG --> QA{"Totais<br/>conferem?"}
+    QA -->|"sim"| PB(["Publicar para<br/>painéis"])
+    QA -.->|"não"| AL(["Alertar o<br/>dono"])
+```
+
+O orquestrador conhece o grafo e cuida de quatro coisas:
+
+- **Agendamento**: quando cada execução começa, por horário ou pela chegada de dados novos.
+- **Dependências**: "calcular sinistralidade" só começa quando as três limpezas terminaram com sucesso.
+- **Falhas**: novas tentativas com espera entre elas, e alerta quando acabam.
+- **Histórico**: o estado de cada tarefa em cada execução, para saber o que rodou, com quais dados e quanto tempo levou.
+
+O orquestrador coordena, mas não deve processar: a transformação pesada roda no motor de dados (o warehouse, o Spark), e a tarefa só dispara e acompanha.
+
+## Uma execução, um intervalo
+
+Cada execução deve carregar um **intervalo de dados**: a execução do dia 10 trata os dados do dia 10, mesmo que rode no dia 11, ou meses depois num backfill. A tarefa recebe esse intervalo como parâmetro e nunca consulta o relógio. No Airflow 2, um agendamento por cron já cria esse intervalo; no Airflow 3, o padrão passou a ser um intervalo de duração zero no instante da execução, então use um timetable de intervalos (`CronDataIntervalTimetable`) ou passe a data explicitamente.
+
+Maxime Beauchemin, criador do Airflow, chamou essa disciplina de engenharia de dados funcional. A tarefa se comporta como uma função pura: as mesmas entradas dão a mesma saída. E cada resultado ocupa uma **partição** (a do dia 10) que nunca é alterada aos pedaços: quando precisa mudar, a tarefa a **substitui** inteira, em vez de acrescentar ou atualizar linhas.
+
+```sql
+-- Parâmetro $dia: o intervalo da execução, vindo do orquestrador (nunca CURRENT_DATE)
+BEGIN TRANSACTION;
+DELETE FROM sinistralidade_diaria WHERE dia = $dia;
+INSERT INTO sinistralidade_diaria (dia, regiao, indenizacoes, premios, sinistralidade)
+SELECT $dia, p.regiao,
+       COALESCE(s.indenizacoes, 0),
+       p.premios,
+       COALESCE(s.indenizacoes, 0) / NULLIF(p.premios, 0)
+FROM (SELECT regiao, SUM(valor_premio) AS premios
+      FROM premios_limpos WHERE competencia = $dia GROUP BY regiao) p
+LEFT JOIN (SELECT regiao, SUM(valor_indenizacao) AS indenizacoes
+           FROM sinistros_limpos WHERE data_ocorrencia = $dia GROUP BY regiao) s
+  ON s.regiao = p.regiao;
+COMMIT;
+```
+
+Rodar isso três vezes para o dia 10 deixa exatamente as mesmas linhas, porque cada execução apaga e recria a partição numa transação. Em lakehouses, o mesmo efeito vem de `INSERT OVERWRITE` numa partição, ou de um `MERGE` pela chave que também apague as linhas do intervalo que não vieram no resultado novo (`WHEN NOT MATCHED BY SOURCE THEN DELETE`).
+
+Como a sinistralidade usa a data do acidente, um sinistro avisado no dia 15 muda o dia 10. Por isso, a execução de cada noite costuma recalcular uma janela, como os últimos 30 dias, e a idempotência por intervalo torna isso seguro.
+
+## Backfill
+
+Com tarefas idempotentes por intervalo, corrigir 18 meses é pedir ao orquestrador para rodar o DAG para cada um dos cerca de 550 dias, com o código novo. Alguns cuidados:
+
+- **Concorrência limitada**: centenas de execuções ao mesmo tempo saturam o warehouse. Limite as execuções paralelas (no Airflow, `max_active_runs`).
+- **Ordem quando há dependência temporal**: um saldo acumulado precisa do dia anterior pronto antes do seguinte.
+- **Custo**: reprocessar 18 meses de uma tabela grande tem preço. Estime antes, e prefira reprocessar só as camadas afetadas.
+- **Leitores durante o backfill**: o painel mostra uma mistura de dias antigos e recalculados até o fim. Avise, ou grave numa tabela nova e troque no final.
+
+## Esperar pelos dados, não pelo relógio
+
+Agendar às 2h assume que tudo chegou até as 2h. Quando a cobrança atrasa, o resultado sai errado sem nenhum erro. Há duas saídas:
+
+- **Sensores**: a tarefa espera até a partição de origem existir e estar marcada como completa, com um prazo máximo e alerta.
+- **Agendamento por dados**: o DAG dispara quando as tabelas de entrada são atualizadas (no Airflow, *assets*), em vez de por horário.
+
+E, antes de publicar, uma **conferência** barata: o número de sinistros do dia está dentro da faixa esperada? A soma dos prêmios bate com o total que a cobrança informou? É o losango do diagrama, que segura a publicação e avisa o dono. As regras dessa conferência são parte do [contrato de dados](../data-contracts/).
+
+## Linhagem
+
+A **linhagem** é o grafo de dependências entre conjuntos de dados: esta tabela é calculada a partir daquelas, por este job, e é lida por estes painéis. Com ela, antes de remover uma coluna, o time de sinistros vê os três painéis e o modelo de fraude que dependem dela.
+
+Construir a linhagem à mão não escala. O padrão aberto **OpenLineage** define eventos que orquestradores e motores (Airflow, Spark, dbt, Flink) emitem a cada execução. Cada evento diz qual job rodou e quais conjuntos de dados leu e escreveu; quando o motor consegue extrair, diz também quais colunas geraram quais. Um **catálogo de dados** (o inventário de tabelas, donos e esquemas, como o Marquez ou o DataHub) coleta esses eventos e monta o grafo.
+
+<Pitfall title="Acrescentar em vez de substituir">
+Uma tarefa que faz `INSERT` dos dados novos no fim da tabela duplica tudo quando é repetida, e toda falha vira uma limpeza manual. Faça cada tarefa substituir a partição do seu intervalo, numa transação, ou fazer um `MERGE` por chave que também remova o que sumiu do intervalo.
+</Pitfall>
+
+<Pitfall title="CURRENT_DATE dentro da tarefa">
+Uma tarefa que calcula "ontem" a partir do relógio dá outro resultado quando roda atrasada, e não serve para backfill. Receba o intervalo do orquestrador e use só ele, inclusive em filtros e nomes de partição.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Tarefas idempotentes por intervalo tornam repetições e backfills seguros.',
+    'O orquestrador centraliza agendamento, dependências, falhas e histórico.',
+    'A linhagem mostra o impacto de uma mudança antes que ela quebre alguém.',
+  ]}
+  cons={[
+    'O orquestrador é mais um sistema crítico para operar e atualizar.',
+    'Substituir partições inteiras custa mais do que acrescentar só o novo.',
+    'Linhagem e conferências exigem que todos os jobs as emitam, ou o grafo fica com buracos.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Vários jobs de dados com dependências entre si.',
+    'Resultados que precisam ser recalculados quando uma regra muda.',
+    'Tabelas consumidas por muitos painéis e modelos, em que uma mudança tem impacto difícil de prever.',
+  ]}
+  avoid={[
+    'Um único job sem dependências, que um agendador simples resolve.',
+    'Usar o orquestrador para processar dados pesados dentro das próprias tarefas, no lugar do motor de dados.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é backfill?', a: 'Rodar o pipeline de novo para intervalos passados, por exemplo para aplicar uma regra corrigida a 18 meses de dados. Só é seguro se as tarefas forem idempotentes por intervalo.' },
+    { q: 'Por que a tarefa deve receber o intervalo do orquestrador em vez de usar CURRENT_DATE?', a: 'Porque o resultado passa a depender só dos dados do intervalo, não de quando a tarefa rodou. Atrasos, repetições e backfills dão o mesmo resultado.' },
+    { q: 'Agendar por horário ou por chegada de dados?', a: 'Horário é simples, mas assume que tudo chegou. Agendar por dados, ou esperar com sensores, evita calcular com entradas incompletas, ao custo de um pouco mais de configuração.' },
+    { q: 'O que acontece se uma tarefa que faz INSERT no fim da tabela for repetida após uma falha?', a: 'As linhas do intervalo são gravadas duas vezes, e as somas dobram. Substituir a partição do intervalo numa transação evita isso.' },
+  ]}
+/>
+
+<Related slugs={['app-architecture/batch-processing', 'data-architecture/lakehouse', 'data-architecture/data-contracts', 'data-architecture/stream-processing']} />
+
+## Para aprofundar
+
+- Apache Airflow, [*Dag Runs*](https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/dag-run.html): intervalo de dados, catchup e backfill.
+- OpenLineage, [documentação](https://openlineage.io/docs/): o modelo de jobs, execuções e conjuntos de dados.

@@ -1,0 +1,166 @@
+---
+title: Contratos e qualidade de dados
+description: O que um contrato de dados declara, como testar qualidade em cada etapa, quais mudanças quebram consumidores e onde o contrato deve ser verificado.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quem produz dados raramente sabe quem os consome, e uma mudança inocente na origem quebra relatórios em silêncio. Um **contrato de dados** é o acordo explícito entre produtor e consumidores: **esquema**, **significado** de cada campo, **regras de qualidade**, **níveis de serviço** (até que horas o dado chega) e **dono**. Ele só vale se for **verificado por máquina**: no CI do produtor, para barrar mudanças que quebram, e no pipeline, para segurar dados que não cumprem as regras antes de chegarem a quem consome. Mudanças incompatíveis viram uma **nova versão**, com prazo para os consumidores migrarem.
+</TLDR>
+
+## O problema
+
+O time de sinistros renomeou a coluna `valor_indenizacao` para `valor_pago`, porque o nome novo descrevia melhor o campo. O serviço funcionou, os testes passaram e o deploy foi feito numa terça. O [CDC](../../data-advanced/cdc/) (a cópia contínua das mudanças do banco) levou a coluna nova para o lake. A antiga continuou lá, mas vazia nas linhas novas. A camada limpa seguiu lendo `valor_indenizacao`, agora nula, e a sinistralidade da camada de negócio caiu para perto de zero.
+
+Nenhum job falhou. O financeiro percebeu na segunda seguinte, quando o painel mostrou a melhor semana da história da empresa. Uma semana de relatórios teve de ser refeita, e o time de sinistros nem sabia que alguém lia aquela coluna.
+
+## O que o contrato declara
+
+| Parte | O que diz | Na seguradora |
+|---|---|---|
+| **Esquema** | Campos, tipos, obrigatoriedade, chave | `sinistro_id` texto, obrigatório e único; `valor_indenizacao` decimal |
+| **Significado** | O que cada campo quer dizer, com unidade | Valor em reais, com centavos; data do acidente, não do aviso |
+| **Qualidade** | Regras que os dados cumprem | `apolice_id` sempre preenchido; menos de 1% sem região |
+| **Níveis de serviço** | Atualização, disponibilidade, retenção | Dados do dia anterior disponíveis até as 6h |
+| **Dono e suporte** | Quem responde e por onde | Time de sinistros, canal de dados de sinistros |
+| **Classificação** | Sensibilidade dos campos | CPF é dado pessoal, acesso restrito |
+
+O **Open Data Contract Standard** (ODCS) é um formato aberto, em YAML, para escrever esses contratos de forma que ferramentas possam lê-los e testá-los:
+
+```yaml
+apiVersion: v3.1.0
+kind: DataContract
+id: sinistros-avisados
+name: Sinistros avisados
+version: 2.0.0
+status: active
+domain: sinistros
+schema:
+  - name: sinistros_avisados
+    physicalType: table
+    quality:
+      - metric: rowCount
+        mustBeGreaterThan: 0
+    properties:
+      - name: sinistro_id
+        logicalType: string
+        required: true
+        unique: true
+        primaryKey: true
+      - name: apolice_id
+        logicalType: string
+        required: true
+      - name: valor_indenizacao
+        logicalType: number
+        description: Valor aprovado, em reais com centavos.
+      - name: regiao
+        logicalType: string
+        quality:
+          - metric: nullValues
+            mustBeLessThan: 1
+            unit: percent
+      - name: cpf_segurado
+        logicalType: string
+        classification: restricted
+slaProperties:
+  - property: latency
+    value: 1
+    unit: d
+  - property: timeOfAvailability
+    value: "06:00-03:00"   # 6h no horário de Brasília (UTC-3)
+team:
+  name: sinistros
+```
+
+O contrato vive no repositório do produtor, versionado junto com o código que gera os dados.
+
+## Onde verificar
+
+Um contrato que ninguém verifica é documentação que envelhece. Ele precisa ser checado em três lugares:
+
+- **No CI do produtor**: um teste compara o esquema que o código vai gerar com o contrato publicado e reprova o pull request que remove ou renomeia um campo. É a mesma ideia dos [testes de contrato](../../delivery/contract-testing/) entre APIs. A renomeação de `valor_indenizacao` teria parado aqui.
+- **No pipeline**: antes de publicar na camada de negócio, as regras de qualidade rodam sobre os dados novos. Se falham, a publicação para, os dados ficam em **quarentena** e o dono é avisado. Os consumidores veem o dado de ontem, completo, em vez do de hoje, errado. Quando um dado um pouco incompleto ainda vale mais que nenhum, a alternativa é publicar com um aviso de qualidade visível ao consumidor.
+- **Em produção, continuamente**: monitoração de **atualização** (a tabela foi atualizada até as 6h?), **volume** (quantos sinistros chegaram comparado à mesma semana do ano anterior) e **distribuição** (a média do valor da indenização mudou de repente?).
+
+Ferramentas como o dbt rodam testes de dados (não nulo, único, valores aceitos, relação entre tabelas) como parte do pipeline.
+
+## Dimensões de qualidade
+
+| Dimensão | Pergunta | Exemplo de regra |
+|---|---|---|
+| **Completude** | Falta alguma coisa? | Menos de 1% de sinistros sem região |
+| **Validade** | Os valores fazem sentido? | Valor da indenização entre 0 e o limite da apólice |
+| **Unicidade** | Há duplicatas? | Um registro por `sinistro_id` |
+| **Integridade** | As referências existem? | Todo sinistro aponta para uma apólice existente |
+| **Atualização** | O dado é recente? | Dados de ontem disponíveis até as 6h |
+| **Consistência** | Bate com outra fonte? | Total de prêmios igual ao informado pela cobrança |
+
+## Mudanças que quebram
+
+Nem toda mudança precisa de versão nova. A regra é a mesma da [evolução de esquemas](../../open-specs/schema-evolution/) em APIs e eventos:
+
+| Mudança | Quebra consumidores? |
+|---|---|
+| Acrescentar um campo opcional | Não |
+| Remover ou renomear um campo | Sim |
+| Mudar o tipo para um incompatível (texto para número) | Sim |
+| Tornar obrigatório um campo que era opcional | Não: os consumidores ganham uma garantia a mais |
+| Tornar opcional um campo que era obrigatório | Sim: quem contava com o valor passa a receber nulos |
+| Mudar o significado (reais para centavos) | Sim, e nenhum teste de esquema percebe |
+
+Para uma mudança incompatível, o produtor publica a **versão nova ao lado** da antiga (`sinistros_avisados_v3`, contrato 3.0.0), avisa os consumidores que a linhagem mostra, dá um prazo e só então remove a versão anterior. É o mesmo expandir e contrair da [decomposição de bancos](../../architecture/database-decomposition/).
+
+<Pitfall title="Contrato só no papel">
+Um contrato em uma página de wiki, sem teste no CI nem verificação no pipeline, fica desatualizado no primeiro mês, e ninguém percebe. Guarde o contrato no repositório do produtor e faça o build falhar quando o código e o contrato divergirem.
+</Pitfall>
+
+<Pitfall title="Testar o esquema e esquecer o significado">
+Um campo que passa de reais para centavos mantém nome e tipo, e todos os testes de esquema passam, enquanto a sinistralidade fica cem vezes maior. Escreva o significado e a unidade no contrato, e acrescente regras de distribuição (faixa de valores, média esperada) que pegam esse tipo de mudança.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Mudanças que quebram consumidores param no CI do produtor, antes do deploy.',
+    'Dados ruins ficam em quarentena em vez de chegar aos relatórios.',
+    'Consumidores sabem o que podem esperar e quem procurar quando algo falha.',
+  ]}
+  cons={[
+    'Escrever e manter contratos é trabalho extra para o produtor.',
+    'Regras de qualidade demais geram alarmes falsos e são ignoradas.',
+    'Versões paralelas durante uma migração custam armazenamento e processamento.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Dados que alimentam relatórios regulatórios, financeiros ou modelos em produção.',
+    'Produtores e consumidores em times diferentes, que não conversam no dia a dia.',
+    'Produtos de dados num data mesh, em que o contrato é parte do produto.',
+  ]}
+  avoid={[
+    'Análises exploratórias e descartáveis, em que o custo do contrato não se paga.',
+    'Exigir contrato completo para todas as tabelas de uma vez: comece pelas mais consumidas.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um contrato de dados?', a: 'Um acordo explícito e verificável entre produtor e consumidores de um conjunto de dados: esquema, significado, regras de qualidade, níveis de serviço, dono e classificação.' },
+    { q: 'Por que verificar o contrato no CI do produtor e não só no pipeline?', a: 'Porque no CI a mudança que quebra é barrada antes do deploy, por quem a está fazendo. No pipeline, ela só é descoberta depois, quando os dados ruins já foram produzidos.' },
+    { q: 'Quarentena ou publicar com aviso quando uma regra de qualidade falha?', a: 'Quarentena quando um dado errado causa decisões erradas, como relatórios financeiros: o consumidor vê o dado de ontem, completo. Publicar com aviso quando um dado um pouco incompleto ainda é melhor que nenhum.' },
+    { q: 'O que acontece se o produtor mudar um valor de reais para centavos sem mudar nome nem tipo?', a: 'Todos os testes de esquema passam e os números ficam cem vezes maiores. Só regras de significado e de distribuição, como faixa de valores esperada, detectam a mudança.' },
+  ]}
+/>
+
+<Related slugs={['open-specs/schema-evolution', 'delivery/contract-testing', 'data-architecture/data-mesh', 'data-architecture/data-pipelines']} />
+
+## Para aprofundar
+
+- Bitol, [*Open Data Contract Standard*](https://bitol-io.github.io/open-data-contract-standard/): o formato aberto para contratos de dados.
+- dbt, [*Add data tests to your DAG*](https://docs.getdbt.com/docs/build/data-tests): testes de dados como parte do pipeline.

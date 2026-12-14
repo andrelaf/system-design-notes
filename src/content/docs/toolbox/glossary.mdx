@@ -211,5 +211,10 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Camada anticorrupção (ACL)', def: 'Camada do lado de quem consome que traduz o modelo de outro sistema para o seu, sem exigir mudanças nele.', see: 'domains-teams/anti-corruption-layer' },
     { term: 'Execução em paralelo', def: 'Rodar a implementação nova ao lado da antiga, usando o resultado da antiga e registrando as divergências.', see: 'architecture/legacy-migration' },
     { term: 'Expandir e contrair', def: 'Mudar um esquema em três passos reversíveis: acrescentar o novo, migrar dados e leitores, remover o antigo.', see: 'architecture/database-decomposition' },
+    { term: 'Lakehouse', def: 'Arquivos em armazenamento de objetos com um formato de tabela aberto que acrescenta transações, esquema e versões.', see: 'data-architecture/lakehouse' },
+    { term: 'Watermark', def: 'Marca que avança com o stream e indica que não devem chegar mais eventos anteriores a um instante, fechando as janelas.', see: 'data-architecture/stream-processing' },
+    { term: 'Backfill', def: 'Rodar um pipeline de novo para intervalos passados, seguro quando as tarefas são idempotentes por intervalo.', see: 'data-architecture/data-pipelines' },
+    { term: 'Produto de dados', def: 'Dados analíticos publicados por um domínio, com dono, contrato, documentação e portas de acesso.', see: 'data-architecture/data-mesh' },
+    { term: 'Contrato de dados', def: 'Acordo verificável entre produtor e consumidores sobre esquema, significado, qualidade e prazos de um conjunto de dados.', see: 'data-architecture/data-contracts' },
   ]}
 />

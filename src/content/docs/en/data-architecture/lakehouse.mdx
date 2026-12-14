@@ -1,0 +1,145 @@
+---
+title: Lakehouse and table formats
+description: How Iceberg, Delta Lake and Hudi bring transactions, versions and schema evolution to files in object storage, and the maintenance that comes with it.
+level: intermediate
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A data lake is a folder of Parquet files: cheap, but without transactions, so a reader during a write sees half the data. An **open table format** (Apache Iceberg, Delta Lake, Apache Hudi) adds a **metadata** layer that lists exactly which files make up each version of the table. Writing becomes creating new files and then **atomically swapping** the pointer to the new metadata: a reader sees the whole previous version or the whole new one. That brings transactions, queries against old versions (**time travel**) and schema changes without rewriting data. The price is **maintenance**: compacting small files and expiring old versions.
+</TLDR>
+
+## The problem
+
+The insurer's lake stored claims as Parquet files (a compressed, columnar format), one folder per day. Three problems showed up in the first year:
+
+- **Half-read data**: the job that rewrote yesterday's folder took 20 minutes. A dashboard that queried during that window showed half of the day's claims.
+- **Deleting a policyholder**: Brazil's data protection law (LGPD) requires honoring deletion requests. Finding and rewriting the files with that person's tax ID, without breaking whoever was reading, turned into a project.
+- **Changing a column**: renaming `vl_indeniz` to `valor_indenizacao` (claim payout) gave old and new files different names, and queries started returning nulls for the history.
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: Metadata layers of an Iceberg table, from the catalog down to the data files
+    accDescr: Elements: Catalog claims → metadata v3, Metadata file v3 schema, partitions, versions, Manifest list for the current version, Manifest A, Manifest B, data-001.parquet, data-002.parquet, data-003.parquet.
+    CA["Catalog<br/>claims → metadata v3"] --> M3["Metadata file v3<br/>schema, partitions, versions"]
+    M3 --> ML["Manifest list<br/>for the current version"]
+    ML --> MA["Manifest A"]
+    ML --> MB["Manifest B"]
+    MA --> D1[("data-001.parquet")]
+    MA --> D2[("data-002.parquet")]
+    MB --> D3[("data-003.parquet")]
+```
+
+Iceberg organizes a table in metadata layers, all stored as files in the same object storage:
+
+- **Catalog**: a service (such as AWS Glue, Hive Metastore or a REST catalog) that keeps, for each table, the pointer to the current metadata file. It is the only piece that needs an atomic update.
+- **Metadata file**: schema, partitions and the list of table **versions** (*snapshots*).
+- **Manifest list and manifests**: each version points to manifests (in version 4 of the spec, the list gives way to a root manifest), and each manifest lists data files with statistics (each column's minimum and maximum), which let a query skip files without opening them.
+
+A write creates new data files, new manifests, a new manifest list and a new metadata file, without touching the old ones. At the end, it asks the catalog to swap the pointer from v2 to v3, **only if it still points to v2**. If another job wrote first, the swap fails, and the job rereads and retries (optimistic concurrency control). Whoever was reading v2 keeps reading v2 until done.
+
+Delta Lake reaches the same result with a transaction log in a `_delta_log` folder, where each commit is a numbered file; Hudi, built for frequent upserts (update the row if it exists, insert it if not), keeps a timeline of operations. All three are open formats read by several engines (Spark, Trino, Flink and others; DuckDB reads Iceberg and Delta).
+
+## What you gain
+
+Because each version is an immutable list of files, several features come almost for free:
+
+- **Transactions**: the dashboard sees the whole day or nothing.
+- **Time travel**: querying the table as it was on a date, to audit the regulatory report that was sent.
+- **Schema evolution**: Iceberg identifies columns by an internal ID, not by name. Renaming `vl_indeniz` only changes metadata, and old files stay readable.
+- **Row-level deletes**: deleting a tax ID writes a delete file or rewrites only the affected files, in one transaction (see the two strategies just below).
+
+```sql
+-- Spark SQL with Iceberg
+-- Upsert from CDC: update existing claims and insert new ones
+MERGE INTO lake.claims c
+USING todays_changes ch
+ON c.claim_id = ch.claim_id
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;
+
+-- Audit: the table as it was when the November report was generated
+SELECT region, SUM(valor_indenizacao)   -- claim payout
+FROM lake.claims TIMESTAMP AS OF '2026-12-01 06:00:00'
+GROUP BY region;
+```
+
+When there are many updates, the table can be configured with one of two strategies. With **copy-on-write**, each update rewrites the affected files: writes cost more and reads stay simple. With **merge-on-read**, an update writes only a small file of changes, and reads merge the base file with the change file: writes are cheap and reads pay the difference until the next compaction.
+
+## Raw, clean and business layers
+
+A lakehouse usually organizes tables in three layers, which Databricks popularized as the **medallion** architecture (bronze, silver and gold):
+
+| Layer | Contents | At the insurer |
+|---|---|---|
+| **Raw (bronze)** | Data as it arrived from the source, with no rules | Changes to `TB_APOL` (the legacy policy table) and claim events, exactly as received |
+| **Clean (silver)** | Types fixed, duplicates removed, codes translated | `policies` and `claims` with a readable status and one record per entity |
+| **Business (gold)** | Aggregates and metrics with a single definition | Loss ratio per region and month, ready for the dashboard |
+
+Keeping the raw layer lets you reprocess the layers above when a rule changes, without asking the sources for the data again.
+
+## Maintenance
+
+The same mechanisms that provide the guarantees create ongoing work:
+
+- **Small files**: a stream writing every minute creates at least 1,440 files a day (more with several partitions and parallel writers), and queries that open thousands of files slow down. A **compaction** job rewrites them into a few large files (in Iceberg, the `rewrite_data_files` procedure).
+- **Old versions**: each version keeps the files it uses. Without **expiring versions** (`expire_snapshots`), storage only grows.
+- **Orphan files**: failed writes leave files that no version references; a periodic cleanup removes them (in Iceberg, `remove_orphan_files`).
+
+<Pitfall title="Deleted, but still in the history">
+The `DELETE` for the tax ID creates a new version without that policyholder, but earlier versions still point to the files with their data, and time travel still returns it. With merge-on-read it is worse: the data is still in the data file itself, only marked as deleted. To honor the deletion for real, compact the affected files, then expire the old versions and remove the files, within a period that complies with the law.
+</Pitfall>
+
+<Pitfall title="Streaming without compaction">
+Writing every few seconds to an open-format table works on day one and degrades every week: millions of small files and huge manifests make each query slower. Schedule compaction alongside the stream, from the start.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Transactions and versions on cheap, open storage, without locking the data into one engine.',
+    'Time travel and schema evolution without rewriting history.',
+    'A single copy serves SQL, BI and machine learning.',
+  ]}
+  cons={[
+    'Compaction, version expiry and cleanup become mandatory routines.',
+    'Many concurrent writers on the same table cause conflicts and retries.',
+    'Highly interactive queries can still be slower than in a dedicated warehouse.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'A data lake that needs transactions, row-level deletes or auditing by version.',
+    'Several engines (SQL, Spark, machine learning) reading the same data.',
+    'Large volumes where keeping a second copy in a warehouse is expensive.',
+  ]}
+  avoid={[
+    'A few gigabytes that a relational database or a managed warehouse handles with no maintenance.',
+    'Transactional workloads with many small writes per second: that is a job for an operational database.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is an open table format?', a: 'A metadata layer, stored alongside the data files, that lists which files make up each version of the table and lets it be swapped atomically. Iceberg, Delta Lake and Hudi are examples.' },
+    { q: 'Why does a reader never see a half-finished write on an Iceberg table?', a: 'Because the write only creates new files and, at the end, atomically swaps the catalog pointer to the new metadata. Until the swap, readers only see the previous version, whole.' },
+    { q: 'Copy-on-write or merge-on-read?', a: 'Copy-on-write rewrites the affected files on each update: expensive writes, simple reads. Merge-on-read writes only the changes and combines them on read: cheap writes, costlier reads until compaction.' },
+    { q: 'What happens if an LGPD deletion request only runs a DELETE on the table?', a: 'The current version no longer shows the policyholder, but old versions (and, with merge-on-read, the data file itself) still hold their data. You need to compact, expire the versions and remove the files.' },
+  ]}
+/>
+
+<Related slugs={['data-architecture/data-landscape', 'data/object-storage', 'databases/analytical-engines', 'data-advanced/cdc']} />
+
+## Further reading
+
+- Apache Iceberg, [*Table Spec*](https://iceberg.apache.org/spec/): metadata, versions, manifests and the atomic swap.
+- Delta Lake, [official documentation](https://docs.delta.io/): the transaction log and operations.
+- Apache Hudi, [*Overview*](https://hudi.apache.org/docs/overview/): copy-on-write and merge-on-read tables.
+- Databricks, [*What is a Medallion Architecture?*](https://www.databricks.com/glossary/medallion-architecture): the bronze, silver and gold layers.

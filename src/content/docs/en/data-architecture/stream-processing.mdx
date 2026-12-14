@@ -1,0 +1,147 @@
+---
+title: "Stream processing: time, windows and watermarks"
+description: Batch or stream, Lambda and Kappa architectures, event time, windows, watermarks, late data and what exactly-once really guarantees.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A batch job processes a data set that has an end. A **stream** never ends, so every aggregation needs **windows**: counting claims "per hour" means deciding when the hour is over. The right hour is the **event time** (when the policyholder logged the claim in the app), not the processing time (when the message arrived), because events arrive late and out of order. A **watermark** is the estimate that "nothing earlier than instant t should still arrive", and it decides when a window closes: waiting longer gives more complete results, waiting less gives faster ones. **Exactly-once**, in these systems, means each event's **effect** shows up once in the result, thanks to checkpoints, sources that can be reread and transactional or idempotent sinks.
+</TLDR>
+
+## The problem
+
+The fraud team wants an alert when the same plate shows up in three or more claims within one hour, a sign of a scheme between a repair shop and policyholders. The nightly job found these cases, but on the next day, when the payouts had already been approved.
+
+The first real-time version counted the messages arriving in each hour of the server clock. It was wrong in both directions. The inspection app holds claim reports when the policyholder has no signal and sends them hours later, so three claims reported between 9:00 and 9:40 arrived in different hours of the server clock and slipped through with no alert. And a queue that backed up during an outage delivered everything at once, raising false alerts for plates whose claims were on different days.
+
+## Batch, Lambda and Kappa
+
+Batch processing is simpler: the data is complete, and running again gives the same result. Streaming cuts latency from hours to seconds, but has to deal with data that has not arrived yet.
+
+For years the common answer was the **Lambda architecture**: a batch path, slow and correct, recomputes everything periodically, and a streaming path, fast and approximate, covers the gap until the next batch. It works, but the same business rule is written twice, in two engines, and the two versions drift apart over time.
+
+The **Kappa architecture**, proposed by Jay Kreps in 2014, uses only the streaming path. Because the source is a retained log (such as a [Kafka](../../communication/event-streaming/) topic configured to keep all the history you may want to reprocess, sometimes forever), reprocessing means reading the log again from the start with the fixed code, writing to a new destination, and switching over once it catches up to the present. Today's stream engines (Flink, Spark Structured Streaming, Kafka Streams) made this common.
+
+## Event time and windows
+
+Each event has two times. **Event time** is when the fact happened, recorded by the source. **Processing time** is when the system saw it. Aggregating by processing time is simple and wrong whenever there is delay; aggregating by event time gives the right answer, but requires knowing when to stop waiting.
+
+The three most common windows:
+
+| Window | How it works | At the insurer |
+|---|---|---|
+| **Tumbling** | Fixed-size intervals, with no overlap | Claims reported per hour, for the dashboard |
+| **Hopping** or **sliding** | Fixed size, but a new window starts at every shorter step, so windows overlap | 3 claims on the same plate in 1-hour windows starting every 5 minutes (approximates "any hour", with up to 5 minutes of error) |
+| **Session** | Closes after a period with no events for the same key | An inspection in the app: ends after 30 minutes with no new photos |
+
+## Watermarks
+
+```mermaid
+flowchart LR
+    accTitle: Fraud alert pipeline with event-time windows and a watermark
+    accDescr: Elements: Reported claims topic, Extract event time, Watermark: highest time seen minus 10 min, 1 h window per plate, 3 or more, Alert to claims analysis, arrived after closing, Late events.
+    K[["Reported<br/>claims topic"]] --> T["Extract<br/>event time"]
+    T --> W["Watermark:<br/>highest time seen<br/>minus 10 min"]
+    W --> J["1 h window<br/>per plate"]
+    J -->|"3 or more"| A(["Alert to<br/>claims analysis"])
+    J -. "arrived after<br/>closing" .-> L[("Late<br/>events")]
+```
+
+A **watermark** with time t is a marker that travels with the data and asserts that no more events with a time less than or equal to t should arrive. When the watermark passes the end of a window, the engine closes the window and emits the result.
+
+The most common strategy is **bounded out-of-orderness**: the watermark is the highest event time seen so far minus a slack. With 10 minutes of slack, the 9:00 to 10:00 window closes when an event from 10:10 arrives. A 9:40 report that arrives after that is a **late event**.
+
+The slack is the central trade-off of stream processing:
+
+- **Small slack**: fast alerts, but more late events are left out.
+- **Large slack**: complete results, but each alert takes longer and the engine keeps more state (the open windows).
+
+For events later than the slack, there are three options: drop them and count how many, accept them for an extra period (*allowed lateness*) and emit a **correction** to the result, or divert them to a separate destination and handle them in batch. For the fraud alert, the insurer uses 10 minutes of slack and sends late events to a table that the nightly job re-evaluates.
+
+```sql
+-- Flink SQL
+CREATE TABLE reported_claims (
+    claim_id     STRING,
+    plate        STRING,
+    reported_at  TIMESTAMP(3),
+    WATERMARK FOR reported_at AS reported_at - INTERVAL '10' MINUTES
+) WITH ( /* topic connector */ );
+
+-- A 1-hour window that advances every 5 minutes
+SELECT plate, window_start, window_end, COUNT(*) AS claims
+FROM TABLE(
+    HOP(TABLE reported_claims, DESCRIPTOR(reported_at), INTERVAL '5' MINUTES, INTERVAL '1' HOUR))
+GROUP BY plate, window_start, window_end
+HAVING COUNT(*) >= 3;
+```
+
+In Flink SQL, the window silently drops late events. To divert them, a second query filters events with `reported_at <= CURRENT_WATERMARK(reported_at)` and writes them to the late-events table.
+
+A 1-hour window that advances every 5 minutes puts each event into 12 windows, and one suspicious plate can raise several alerts in a row. The alert consumer has to merge repeats per plate.
+
+## State and exactly-once
+
+Counting per plate requires **state**: the engine keeps the counts of the open windows. If a machine dies, that state must neither vanish nor be counted twice. Flink solves this with **checkpoints**: periodically, it writes a consistent copy of every operator's state together with the read position in each source partition. After a failure, it goes back to the last checkpoint and rereads the source from that position.
+
+That guarantees the **internal state** reflects each event once. For the effect to reach the **outside world** once, the sink must cooperate too:
+
+- **Transactional sink**: the engine only commits what it wrote when the checkpoint completes. Kafka has transactions for this; whoever reads the output topic must use `isolation.level=read_committed`, and latency now includes the interval between checkpoints.
+- **Idempotent sink**: writing the same result again changes nothing, such as an upsert keyed by plate and window.
+
+Without one of the two, an alert emailed before the failure can be emailed again after recovery. Exactly-once does not mean each event is processed only once; it means the result looks as if it had been. The same idea shows up in the [idempotent consumer](../../distributed-patterns/idempotent-consumer/).
+
+<Pitfall title="Windows by the server clock">
+Aggregating by processing time looks right in tests, where everything arrives on time. In production, any network delay, offline app or backed-up queue changes the results, and reprocessing the same day gives a different answer. Use event time whenever the result depends on when the fact happened.
+</Pitfall>
+
+<Pitfall title="A stuck watermark">
+A source partition that stops receiving events holds back the watermark for the whole job, because it advances by the lowest value across partitions. Windows do not close, and alerts stop with no error at all. Configure an idle timeout so a silent partition is ignored when computing the watermark (in Flink SQL, `table.exec.source.idle-timeout`), and monitor watermark lag.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Results in seconds, while there is still time to act on them.',
+    'With Kappa, the same logic serves real time and reprocessing of history.',
+    'Event-time windows give reproducible results, as long as the late-event policy is the same when reprocessing.',
+  ]}
+  cons={[
+    'Every result is a trade-off between latency and completeness, controlled by the watermark.',
+    'State, checkpoints and transactional sinks make operations much more complex than batch.',
+    'Late events need an explicit policy, or they vanish silently.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Decisions that lose value within minutes, such as fraud, monitoring and pricing.',
+    'Sources that are already event streams and need continuous aggregations.',
+    'When keeping two paths (batch and stream) with the same rule has become a source of divergence.',
+  ]}
+  avoid={[
+    'Daily or monthly reports, where batch is simpler, cheaper and easier to reprocess.',
+    'Teams without experience running distributed state, if a few hours of latency is acceptable.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a watermark?', a: 'A marker that travels with the data and asserts that no more events with time less than or equal to t should arrive. When it passes the end of a window, the window closes and its result is emitted.' },
+    { q: 'Why aggregate by event time rather than processing time?', a: 'Because events arrive late and out of order. By processing time, the result depends on the network and queues, and reprocessing the same day gives a different answer.' },
+    { q: 'Lambda or Kappa architecture?', a: 'Lambda keeps a batch path and a streaming path, with the rule written twice. Kappa uses only the stream and reprocesses by rereading the retained log, with a single codebase.' },
+    { q: 'What happens if the stream job emails alerts and crashes before the checkpoint?', a: 'Restarting from the last checkpoint, it rereads the events and sends the same alerts again. Exactly-once covers internal state; external effects need a transactional or idempotent sink.' },
+  ]}
+/>
+
+<Related slugs={['communication/event-streaming', 'distributed-patterns/idempotent-consumer', 'data-architecture/data-pipelines', 'data-advanced/logical-clocks']} />
+
+## Further reading
+
+- Tyler Akidau et al., [*The Dataflow Model*](https://www.vldb.org/pvldb/vol8/p1792-Akidau.pdf) (VLDB 2015): event time, windows, watermarks and triggers.
+- Apache Flink, [*Timely Stream Processing*](https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/): event time, watermarks and lateness.
+- Apache Kafka, [*Message Delivery Semantics*](https://kafka.apache.org/documentation/#semantics): transactions and exactly-once from read to write.

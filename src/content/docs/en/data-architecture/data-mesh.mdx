@@ -1,0 +1,139 @@
+---
+title: Data mesh
+description: The four principles of data mesh, what a data product is, how the platform and federated governance work, and when the model does not pay off.
+level: advanced
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In the classic model, a **central team** ingests, cleans and models every domain's data, and becomes a bottleneck as sources and questions multiply. **Data mesh**, proposed by Zhamak Dehghani, spreads that responsibility through four principles: each **domain owns** its analytical data; that data is treated as a **product**, with consumers, quality and documentation; a **self-serve platform** takes infrastructure work off the domains; and **federated governance** sets shared rules that the platform itself enforces automatically. It is an organizational change more than a technical one, and it only pays off when the central team really is the bottleneck.
+</TLDR>
+
+## The problem
+
+The insurer's data team has eight people and serves 40 systems and six departments. Its backlog runs past four months. When actuarial asks for claim frequency per car model, the team first has to learn what a "reopened claim" is and why status code `TB_SIN.CD_SIT = 07` means a canceled claim, by talking to whoever knows the claims system.
+
+Pipelines break every week, because the teams that own the systems change tables without knowing anyone copies them. The data team patches things without being able to change the source. Whoever knows the data is not responsible for it in analytics, and whoever is responsible does not know it.
+
+## The four principles
+
+```mermaid
+flowchart TB
+    accTitle: Data mesh at the insurer, with domain data products on a shared platform
+    accDescr: Elements: Claims domain, Product: reported claims, Policies domain, Product: active policies, Actuarial domain, Product: loss ratio per portfolio, Self-serve platform: storage, pipelines, catalog, access, Federated governance: rules enforced by the platform.
+    subgraph DS["Claims domain"]
+        PS["Product:<br/>reported claims"]
+    end
+    subgraph DA["Policies domain"]
+        PA["Product:<br/>active policies"]
+    end
+    subgraph DT["Actuarial domain"]
+        PT["Product:<br/>loss ratio<br/>per portfolio"]
+    end
+    PS --> PT
+    PA --> PT
+    PL["Self-serve platform:<br/>storage, pipelines,<br/>catalog, access"]
+    GV["Federated governance:<br/>rules enforced<br/>by the platform"]
+    DS --- PL
+    DA --- PL
+    DT --- PL
+    GV -.-> PL
+```
+
+1. **Domain ownership**: the claims team, which knows the claims rules, publishes the claims analytical data. The boundary follows the business [bounded contexts](../../domains-teams/strategic-ddd/), not the technical stages of the pipeline.
+2. **Data as a product**: what the domain publishes has consumers, and it treats them as customers. In the original description (2019), a data product is:
+   - **Discoverable**: it shows up in a data catalog, with a description and an owner.
+   - **Addressable**: it has a stable address that does not change with each version.
+   - **Trustworthy**: its quality is measured and published.
+   - **Self-describing**: it carries the schema and meaning of each field.
+   - **Interoperable**: it follows shared standards that let it be combined with others.
+   - **Secure**: access is controlled by global rules.
+3. **Self-serve platform**: a platform team offers storage, pipeline tooling, a data catalog, access control and monitoring ready to use. Without it, each domain rebuilds the same infrastructure.
+4. **Federated computational governance**: representatives of the domains and the platform define a few global rules (how to identify a policyholder, how to tag personal data, which date format to use), and the platform **enforces them automatically**, instead of a committee reviewing every table.
+
+The principles depend on each other. Ownership without a platform multiplies cost; ownership without governance produces one format per domain, none of which combine.
+
+## The data product
+
+The data product is the unit of the mesh. It is more than a table: it bundles the **data**, the **code** that produces it, the **metadata** (schema, documentation, owner, service levels) and the **infrastructure** that keeps it running.
+
+| Type | What it offers | At the insurer |
+|---|---|---|
+| **Source-aligned** | A domain's facts, close to how they happen | `reported_claims`, published by the claims team, one event per report |
+| **Aggregate** | A view that combines several domains | `policyholder_360`, joining policies, claims and billing per policyholder |
+| **Consumer-aligned** | Built for a specific use | `loss_ratio_by_portfolio`, maintained by actuarial for pricing |
+
+Each product exposes **output ports**: a table in the lakehouse for SQL, a topic for real-time consumers, an API for point lookups. And it states what it promises in a [data contract](../data-contracts/): schema, meaning of each field, updated by 6 a.m., no claim without a policy.
+
+## How the mesh fits
+
+Data mesh brings to analytical data ideas that already shape software:
+
+- **DDD**: ownership follows business domains, and each product speaks its context's language. Claims publishes "reported claim", not `TB_SIN` (the name of its legacy claims table).
+- **Team Topologies**: domains are [stream-aligned teams](../../domains-teams/team-topologies/), the platform is a platform team, and an enabling team helps domains build data skills.
+- **Microservices**: just as each service owns its database, each domain owns its analytical data, and others use the published ports.
+
+Data mesh does not prescribe technology. The platform can be a lakehouse, a warehouse or a mix, as long as it offers the same paved road to every domain.
+
+## Where to start
+
+Nobody changes a whole company at once. A common path:
+
+1. Pick **two or three domains** with clear consumers and willing teams, such as claims and policies for the loss ratio.
+2. Build the **minimum platform** those products need: storage, a pipeline template, catalog and access.
+3. Define the **first global rules** only when their absence gets in the way: policyholder identifier and personal-data tagging usually come first.
+4. Measure product usage and how long it takes a consumer to start using a new data set, and only then expand.
+
+<Pitfall title="Mesh in name only">
+Renaming lake folders by domain, without changing who maintains the pipelines, keeps the bottleneck and adds bureaucracy. The test is simple: when the claims system changes, who fixes the claims data product? If the answer is the central team, there is no mesh yet.
+</Pitfall>
+
+<Pitfall title="Every domain with its own platform">
+Without a shared platform, each domain picks its own storage, pipeline tool and format, and combining two products becomes an integration project. Domain autonomy is about data and rules; infrastructure should be shared.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Whoever knows the data becomes responsible for it, and meaning stops getting lost along the way.',
+    'Capacity grows with the number of domains, instead of hitting a central team\'s limit.',
+    'Changes at the source are handled by whoever makes them, close to the source.',
+  ]}
+  cons={[
+    'Domain teams have to learn data engineering and take on extra work.',
+    'The self-serve platform is a big investment before it pays back.',
+    'Federated governance needs agreement among many teams, and can stall without sponsorship.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Many domains and sources, with a central data team that has become a bottleneck.',
+    'Organizations already split into autonomous, domain-aligned product teams.',
+    'When the biggest problem is the meaning of the data, not the infrastructure.',
+  ]}
+  avoid={[
+    'Small companies or few domains, where a central team serves well.',
+    'Domain teams without the capacity, or the incentive, to maintain data products.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a data product?', a: 'The unit a domain publishes in a data mesh: data, the code that produces it, metadata and infrastructure, with an owner, consumers and quality promises, reachable through output ports.' },
+    { q: 'Why does data mesh governance need to be computational?', a: 'Because with dozens of products, reviewing every table in a committee does not scale. The few global rules are enforced automatically by the platform, such as tagging personal data or validating identifiers.' },
+    { q: 'Data mesh or a central data team?', a: 'A central team when there are few domains and it keeps pace with the business. Data mesh when it has become a bottleneck and the core problem is that whoever knows the data is not responsible for it.' },
+    { q: 'What happens if the company gives domains ownership of their data without a shared platform?', a: 'Each domain builds its own infrastructure, costs multiply and products end up in formats that do not combine.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'domains-teams/team-topologies', 'data-architecture/data-contracts', 'data-architecture/data-landscape']} />
+
+## Further reading
+
+- Zhamak Dehghani, [*How to Move Beyond a Monolithic Data Lake to a Distributed Data Mesh*](https://martinfowler.com/articles/data-monolith-to-mesh.html) (2019): the article that proposed the model and the traits of a data product.
+- Zhamak Dehghani, [*Data Mesh Principles and Logical Architecture*](https://martinfowler.com/articles/data-mesh-principles.html) (2020): the four principles and the logical architecture.

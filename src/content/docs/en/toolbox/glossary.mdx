@@ -211,5 +211,10 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Anti-corruption layer (ACL)', def: 'A layer on the consuming side that translates another system\'s model into yours, without asking it to change.', see: 'domains-teams/anti-corruption-layer' },
     { term: 'Parallel run', def: 'Running the new implementation beside the old one, using the old result and logging mismatches.', see: 'architecture/legacy-migration' },
     { term: 'Expand and contract', def: 'Changing a schema in three reversible steps: add the new, migrate data and readers, remove the old.', see: 'architecture/database-decomposition' },
+    { term: 'Lakehouse', def: 'Files in object storage with an open table format that adds transactions, schema and versions.', see: 'data-architecture/lakehouse' },
+    { term: 'Watermark', def: 'A marker that advances with a stream and signals that no earlier events should arrive, closing windows.', see: 'data-architecture/stream-processing' },
+    { term: 'Backfill', def: 'Rerunning a pipeline for past intervals, safe when tasks are idempotent per interval.', see: 'data-architecture/data-pipelines' },
+    { term: 'Data product', def: 'Analytical data published by a domain, with an owner, contract, documentation and access ports.', see: 'data-architecture/data-mesh' },
+    { term: 'Data contract', def: 'A verifiable agreement between producer and consumers on a data set\'s schema, meaning, quality and deadlines.', see: 'data-architecture/data-contracts' },
   ]}
 />

@@ -1,0 +1,115 @@
+---
+title: The data architecture landscape
+description: Warehouse, data lake, lakehouse and data mesh, what each one solved, what it left out and how to choose between them.
+level: fundamental
+sidebar:
+  order: 1
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Operational databases answer "what is the status of this claim?". **Data architecture** handles the other questions, the ones that span years and systems: "what is the loss ratio per region?". It has evolved through three generations of **where and how data is stored**. The **warehouse** is a columnar database with a strict schema, great for reports. The **data lake** keeps raw files in any format on cheap storage. The **lakehouse** adds transactions and schema on top of the lake's files. **Data mesh** answers a different question, **who owns** each piece of data, and can use any of the three as its platform.
+</TLDR>
+
+## The problem
+
+The insurer runs 40 operational systems. The board asks for three numbers: the loss ratio (how much is paid in claims for each real (R$) of premium, the amount the policyholder pays for the policy) per region, the fraud rate per broker, and the monthly report for the regulator. Each department built its own: actuarial queries a replica of the claims database, finance exports spreadsheets from billing, and the fraud team copies tables to its own server.
+
+At the results meeting, three different loss ratios showed up. One counted reopened claims twice, another used the payment date instead of the accident date, and the third was missing a day of data. Nobody could say which one was right, and one Monday a heavy actuarial query overloaded the replica that claims adjusters also read from, slowing them down.
+
+## The path of the data
+
+```mermaid
+flowchart LR
+    accTitle: The path of the data, from operational sources to analytical use
+    accDescr: Elements: Operational databases, CDC or extraction, Ingestion, Events, stream, Partner files, batch, Raw layer, clean and standardize, Clean layer, aggregate, Business layer, Dashboards and reports, Fraud models.
+    S1[("Operational<br/>databases")] -->|"CDC or extraction"| IN["Ingestion"]
+    S2[["Events"]] -->|"stream"| IN
+    S3(["Partner<br/>files"]) -->|"batch"| IN
+    IN --> BR[("Raw layer")]
+    BR -->|"clean and standardize"| LI[("Clean layer")]
+    LI -->|"aggregate"| NE[("Business layer")]
+    NE --> BI(["Dashboards and<br/>reports"])
+    NE --> ML(["Fraud<br/>models"])
+```
+
+Whatever the generation, the path has the same stages. **Ingestion** brings data in from the sources: periodic copies, [CDC](../../data-advanced/cdc/) (capturing changes from the database log) or real-time events. **Storage** keeps the data in layers, from raw to business-ready. **Processing** turns one layer into the next, in batch or as a stream. And **consumption** happens in dashboards, reports, machine learning models and, sometimes, back in the operational systems.
+
+The generations differ in where those layers live and who maintains them.
+
+## Three generations of storage
+
+- **Warehouse**: an analytical, columnar database (it stores each column's values together, which speeds up sums over millions of rows) with the schema defined before writing (*schema on write*). Fast SQL and trustworthy numbers for BI (business dashboards and reports), but only for structured data, and expensive for keeping everything. Inspection photos do not fit, and large logs get expensive. See [OLTP and OLAP](../../data-advanced/oltp-olap/).
+- **Data lake**: files in [object storage](../../data/object-storage/) (such as S3), in any format, with the schema applied only when reading (*schema on read*). Cheap and flexible, good for data science, but without transactions: a job rewriting a folder while another reads it hands out half the data. Without discipline it becomes a **data swamp**, where nobody knows what each file means.
+- **Lakehouse**: the same lake files, with a metadata layer (an **open table format**, such as Apache Iceberg or Delta Lake) that adds transactions, schema and versions. A single copy serves BI and machine learning. See [lakehouse and table formats](../lakehouse/).
+
+In practice, many companies still combine a lake for raw data with a warehouse for whatever goes into reports, and copy data between the two. The lakehouse tries to remove that second copy.
+
+## The fourth question: who owns it
+
+The three generations share a **central data team** that ingests, cleans and models everything. When sources are many and change all the time, that team becomes a bottleneck: it does not know what a "reopened claim" means, and every change to a system breaks a pipeline it does not control.
+
+[Data mesh](../data-mesh/) changes the owner: each domain (claims, policies, billing) publishes its own analytical data as a **product**, with quality and documentation, on a shared platform. It does not replace the lakehouse: it is an organizational choice that can run on top of one.
+
+| Approach | Answers | Strength | Cost |
+|---|---|---|---|
+| **Warehouse** | Where to keep structured data for BI | Fast SQL, trustworthy numbers | Expensive at volume; structured data only |
+| **Data lake** | Where to keep everything, cheaply | Any format, storage at scale | No transactions or schema; turns into a swamp |
+| **Lakehouse** | How to get database guarantees on the lake | One copy for BI and machine learning | File and metadata maintenance |
+| **Data mesh** | Who owns each piece of analytical data | Scales with the number of domains | Needs domain teams with data skills |
+
+## Batch or stream
+
+The other axis is **latency**. The monthly regulatory report and yesterday's loss ratio are batch: processing once a day is simpler and cheaper. Spotting the same plate on three claims within an hour needs a stream, because the answer loses value every minute. Most companies have both. The rule of thumb is to use batch until latency becomes a business requirement, and then see [stream processing](../stream-processing/).
+
+<Pitfall title="Copying the production schema and calling it a model">
+Replicating all 200 columns of `TB_APOL` (the legacy policy table) into the lake and letting every analyst decode `CD_SIT` (a numeric status code) solves ingestion and nothing else: each department rebuilds the same rules, in different ways. That is where the three loss ratios came from. The business layer needs single definitions, with an owner, for the metrics the company uses.
+</Pitfall>
+
+<Pitfall title="Buying the platform before knowing the questions">
+A lakehouse, streaming and a catalog set up before anyone defines which decisions the data will support become expensive, empty infrastructure. Start with the three or four questions the business most needs answered, and let them choose the latency and storage.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Separating analytics from operations protects the systems that serve customers.',
+    'Layers from raw to business allow reprocessing when a rule changes.',
+    'Single definitions end conflicting numbers for the same metric.',
+  ]}
+  cons={[
+    'Each copy of the data is one more place for it to go stale or wrong.',
+    'Pipelines, storage and the platform carry an ongoing operating cost.',
+    'Analytical data always lags somewhat behind operations.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Questions that span several systems or years of history.',
+    'Heavy analytical queries that currently compete with the operational database.',
+    'Regulatory reports and models that need reproducible numbers.',
+  ]}
+  avoid={[
+    'A single system with few queries, which a read replica can handle.',
+    'Building several layers and tools before there is a business question to answer.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a lakehouse?', a: 'Files in object storage, as in a data lake, with a metadata layer (an open table format) that adds transactions, schema and versions, so the same copy serves BI and machine learning.' },
+    { q: 'Why does a data lake turn into a swamp?', a: 'Because it accepts any file with no schema, owner or transactions. Without discipline, nobody knows what each file means or whether it is complete.' },
+    { q: 'Data mesh or lakehouse?', a: 'They are not alternatives. The lakehouse says where and how to store; data mesh says who owns each piece of data. A mesh can use a lakehouse as its platform.' },
+    { q: 'What happens if each department computes the loss ratio straight from copies of production?', a: 'Each one applies the rules its own way (reopened claims, reference date, daily cutoff), and the company ends up with several numbers for the same metric, without knowing which is right.' },
+  ]}
+/>
+
+<Related slugs={['data-advanced/oltp-olap', 'databases/analytical-engines', 'data-architecture/lakehouse', 'data-architecture/data-mesh']} />
+
+## Further reading
+
+- Michael Armbrust, Ali Ghodsi, Reynold Xin and Matei Zaharia, [*Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics*](https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf) (CIDR 2021).
+- Zhamak Dehghani, [*Data Mesh Principles and Logical Architecture*](https://martinfowler.com/articles/data-mesh-principles.html) (2020).

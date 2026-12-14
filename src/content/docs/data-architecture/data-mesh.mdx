@@ -1,0 +1,139 @@
+---
+title: Data mesh
+description: Os quatro princípios do data mesh, o que é um produto de dados, como a plataforma e a governança federada funcionam, e quando o modelo não compensa.
+level: advanced
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+No modelo clássico, um **time central** ingere, limpa e modela os dados de todos os domínios, e vira gargalo quando as fontes e as perguntas se multiplicam. O **data mesh**, proposto por Zhamak Dehghani, distribui essa responsabilidade com quatro princípios: cada **domínio é dono** dos seus dados analíticos; esses dados são tratados como **produto**, com consumidores, qualidade e documentação; uma **plataforma self-service** tira dos domínios o trabalho de infraestrutura; e uma **governança federada** define regras comuns que a própria plataforma aplica automaticamente. É uma mudança de organização mais que de tecnologia, e só compensa quando o time central é de fato o gargalo.
+</TLDR>
+
+## O problema
+
+O time de dados da seguradora tem oito pessoas e atende 40 sistemas e seis áreas. O backlog de pedidos passa de quatro meses. Quando a atuária pede a frequência de sinistros por modelo de carro, o time precisa primeiro entender o que é um "sinistro reaberto" e por que `TB_SIN.CD_SIT = 07` significa sinistro cancelado, conversando com quem conhece o sistema de sinistros.
+
+Os pipelines quebram toda semana, porque os times dos sistemas mudam tabelas sem saber que alguém as copia. O time de dados conserta, sem poder mudar a origem. Quem conhece o dado não é responsável por ele no ambiente analítico, e quem é responsável não o conhece.
+
+## Os quatro princípios
+
+```mermaid
+flowchart TB
+    accTitle: Data mesh na seguradora, com produtos de dados por domínio sobre uma plataforma comum
+    accDescr: Elementos: Domínio Sinistros, Produto: sinistros avisados, Domínio Apólices, Produto: apólices vigentes, Domínio Atuária, Produto: sinistralidade por carteira, Plataforma self-service: armazenamento, pipelines, catálogo, acesso, Governança federada: regras aplicadas pela plataforma.
+    subgraph DS["Domínio Sinistros"]
+        PS["Produto:<br/>sinistros avisados"]
+    end
+    subgraph DA["Domínio Apólices"]
+        PA["Produto:<br/>apólices vigentes"]
+    end
+    subgraph DT["Domínio Atuária"]
+        PT["Produto:<br/>sinistralidade<br/>por carteira"]
+    end
+    PS --> PT
+    PA --> PT
+    PL["Plataforma self-service:<br/>armazenamento, pipelines,<br/>catálogo, acesso"]
+    GV["Governança federada:<br/>regras aplicadas<br/>pela plataforma"]
+    DS --- PL
+    DA --- PL
+    DT --- PL
+    GV -.-> PL
+```
+
+1. **Domínio dono dos dados**: o time de sinistros, que conhece as regras de sinistros, publica os dados analíticos de sinistros. A fronteira segue os [bounded contexts](../../domains-teams/strategic-ddd/) do negócio, não as etapas técnicas do pipeline.
+2. **Dados como produto**: o que o domínio publica tem consumidores, e ele os trata como clientes. Na descrição original (2019), um produto de dados é:
+   - **Descobrível**: aparece num catálogo de dados, com descrição e dono.
+   - **Endereçável**: tem um endereço estável, que não muda a cada versão.
+   - **Confiável**: tem qualidade medida e publicada.
+   - **Autodescrito**: traz esquema e significado de cada campo.
+   - **Interoperável**: segue padrões comuns que permitem combiná-lo com outros.
+   - **Seguro**: tem acesso controlado por regras globais.
+3. **Plataforma self-service**: um time de plataforma oferece armazenamento, ferramentas de pipeline, catálogo de dados, controle de acesso e monitoração prontos para usar. Sem ela, cada domínio reconstrói a mesma infraestrutura.
+4. **Governança federada e computacional**: representantes dos domínios e da plataforma definem poucas regras globais (como identificar um segurado, como marcar dados pessoais, qual o formato de datas), e a plataforma as **aplica automaticamente**, em vez de um comitê revisar cada tabela.
+
+Os princípios dependem uns dos outros. Dar posse aos domínios sem plataforma multiplica o custo; dar posse sem governança gera um formato por domínio, e nenhum se combina com os outros.
+
+## O produto de dados
+
+O produto de dados é a unidade do mesh. Ele não é só uma tabela: junta os **dados**, o **código** que os produz, os **metadados** (esquema, documentação, dono, níveis de serviço) e a **infraestrutura** que os mantém.
+
+| Tipo | O que oferece | Na seguradora |
+|---|---|---|
+| **Alinhado à fonte** | Os fatos de um domínio, perto de como acontecem | `sinistros_avisados`, publicado pelo time de sinistros, com um evento por aviso |
+| **Agregado** | Uma visão que combina vários domínios | `segurado_360`, que junta apólices, sinistros e cobrança de cada segurado |
+| **Alinhado ao consumo** | Feito para um uso específico | `sinistralidade_por_carteira`, mantido pela atuária para precificar |
+
+Cada produto expõe **portas de saída**: uma tabela no lakehouse para SQL, um tópico para quem precisa em tempo real, uma API para consultas pontuais. E declara o que promete, em um [contrato de dados](../data-contracts/): esquema, significado de cada campo, atualização até as 6h, nenhum sinistro sem apólice.
+
+## Como o mesh se encaixa
+
+O data mesh traz para os dados analíticos ideias que já organizam o software:
+
+- **DDD**: a posse segue os domínios do negócio, e cada produto fala a linguagem do seu contexto. Sinistros publica "sinistro avisado", não `TB_SIN` (o nome da tabela de sinistros do legado).
+- **Team Topologies**: os domínios são [times alinhados ao fluxo](../../domains-teams/team-topologies/), a plataforma é um time de plataforma, e um time habilitador ajuda os domínios a ganhar habilidade em dados.
+- **Microsserviços**: como cada serviço é dono do seu banco, cada domínio é dono dos seus dados analíticos, e os outros usam as portas publicadas.
+
+O mesh não define tecnologia. A plataforma pode ser um lakehouse, um warehouse ou uma combinação, desde que ofereça o mesmo caminho a todos os domínios.
+
+## Por onde começar
+
+Ninguém muda uma empresa inteira de uma vez. Um caminho comum:
+
+1. Escolher **dois ou três domínios** com consumidores claros e times dispostos, como sinistros e apólices para a sinistralidade.
+2. Montar o **mínimo de plataforma** que esses produtos precisam: armazenamento, um modelo de pipeline, catálogo e acesso.
+3. Definir as **primeiras regras globais** só quando a falta delas atrapalhar: identificador do segurado e marcação de dados pessoais costumam vir primeiro.
+4. Medir o uso dos produtos e o tempo que um consumidor leva para usar um dado novo, e só então expandir.
+
+<Pitfall title="Mesh só no nome">
+Renomear as pastas do lake por domínio, sem mudar quem mantém os pipelines, mantém o gargalo e acrescenta burocracia. O teste é simples: quando o sistema de sinistros muda, quem conserta o produto de dados de sinistros? Se a resposta for o time central, ainda não há mesh.
+</Pitfall>
+
+<Pitfall title="Cada domínio com a sua plataforma">
+Sem uma plataforma comum, cada domínio escolhe armazenamento, ferramenta de pipeline e formato próprios, e combinar dois produtos vira um projeto de integração. A autonomia dos domínios é sobre os dados e as regras; a infraestrutura deve ser compartilhada.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Quem conhece o dado passa a ser responsável por ele, e o significado deixa de se perder no caminho.',
+    'A capacidade cresce com o número de domínios, em vez de esbarrar num time central.',
+    'Mudanças na origem são tratadas por quem as faz, perto da fonte.',
+  ]}
+  cons={[
+    'Exige que times de domínio aprendam engenharia de dados e assumam um trabalho a mais.',
+    'A plataforma self-service é um investimento grande antes de dar retorno.',
+    'Governança federada precisa de acordo entre muitos times, e pode travar sem patrocínio.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Muitos domínios e fontes, com um time central de dados que virou gargalo.',
+    'Organizações já divididas em times de produto por domínio, com autonomia.',
+    'Quando o maior problema é o significado dos dados, não a infraestrutura.',
+  ]}
+  avoid={[
+    'Empresas pequenas ou com poucos domínios, em que um time central atende bem.',
+    'Times de domínio sem capacidade, ou sem incentivo, para manter produtos de dados.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um produto de dados?', a: 'A unidade publicada por um domínio no data mesh: dados, código que os produz, metadados e infraestrutura, com dono, consumidores e promessas de qualidade, acessível por portas de saída.' },
+    { q: 'Por que a governança do data mesh precisa ser computacional?', a: 'Porque com dezenas de produtos, revisar cada tabela num comitê não escala. As poucas regras globais são aplicadas automaticamente pela plataforma, como marcar dados pessoais ou validar identificadores.' },
+    { q: 'Data mesh ou time central de dados?', a: 'Time central quando há poucos domínios e ele atende no ritmo do negócio. Data mesh quando ele virou gargalo e o problema principal é que quem conhece o dado não é responsável por ele.' },
+    { q: 'O que acontece se a empresa der posse dos dados aos domínios sem uma plataforma comum?', a: 'Cada domínio monta infraestrutura própria, o custo se multiplica e os produtos ficam em formatos que não se combinam.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/strategic-ddd', 'domains-teams/team-topologies', 'data-architecture/data-contracts', 'data-architecture/data-landscape']} />
+
+## Para aprofundar
+
+- Zhamak Dehghani, [*How to Move Beyond a Monolithic Data Lake to a Distributed Data Mesh*](https://martinfowler.com/articles/data-monolith-to-mesh.html) (2019): o artigo que propôs o modelo e as características de um produto de dados.
+- Zhamak Dehghani, [*Data Mesh Principles and Logical Architecture*](https://martinfowler.com/articles/data-mesh-principles.html) (2020): os quatro princípios e a arquitetura lógica.

@@ -1,0 +1,166 @@
+---
+title: Data contracts and data quality
+description: What a data contract declares, how to test quality at each stage, which changes break consumers and where the contract must be checked.
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Data producers rarely know who consumes their data, and an innocent change at the source breaks reports silently. A **data contract** is the explicit agreement between a producer and its consumers: **schema**, **meaning** of each field, **quality rules**, **service levels** (by when the data arrives) and **owner**. It only counts if it is **checked by machine**: in the producer's CI, to block breaking changes, and in the pipeline, to hold back data that breaks the rules before it reaches consumers. Incompatible changes become a **new version**, with a deadline for consumers to move.
+</TLDR>
+
+## The problem
+
+The claims team renamed the `valor_indenizacao` column (claim payout) to `valor_pago` (amount paid), because the new name described the field better. The service worked, tests passed and the deploy went out on a Tuesday. [CDC](../../data-advanced/cdc/) (the continuous copy of database changes) carried the new column into the lake. The old one stayed there, but empty on new rows. The clean layer kept reading `valor_indenizacao`, now null, and the business layer's loss ratio dropped to near zero.
+
+No job failed. Finance noticed the following Monday, when the dashboard showed the best week in the company's history. A week of reports had to be redone, and the claims team did not even know anyone read that column.
+
+## What the contract declares
+
+| Part | What it says | At the insurer |
+|---|---|---|
+| **Schema** | Fields, types, required, key | `claim_id` text, required and unique; `valor_indenizacao` (claim payout) decimal |
+| **Meaning** | What each field means, with units | Amount in Brazilian reais (BRL), with cents; accident date, not report date |
+| **Quality** | Rules the data meets | `policy_id` always filled in; under 1% without a region |
+| **Service levels** | Freshness, availability, retention | The previous day's data available by 6 a.m. |
+| **Owner and support** | Who answers and where | The claims team, on the claims data channel |
+| **Classification** | Sensitivity of fields | Tax ID is personal data, restricted access |
+
+The **Open Data Contract Standard** (ODCS) is an open YAML format for writing these contracts so tools can read and test them:
+
+```yaml
+apiVersion: v3.1.0
+kind: DataContract
+id: reported-claims
+name: Reported claims
+version: 2.0.0
+status: active
+domain: claims
+schema:
+  - name: reported_claims
+    physicalType: table
+    quality:
+      - metric: rowCount
+        mustBeGreaterThan: 0
+    properties:
+      - name: claim_id
+        logicalType: string
+        required: true
+        unique: true
+        primaryKey: true
+      - name: policy_id
+        logicalType: string
+        required: true
+      - name: valor_indenizacao   # claim payout (legacy column name)
+        logicalType: number
+        description: Approved payout, in Brazilian reais (BRL) with cents.
+      - name: region
+        logicalType: string
+        quality:
+          - metric: nullValues
+            mustBeLessThan: 1
+            unit: percent
+      - name: policyholder_tax_id
+        logicalType: string
+        classification: restricted
+slaProperties:
+  - property: latency
+    value: 1
+    unit: d
+  - property: timeOfAvailability
+    value: "06:00-03:00"   # 6 a.m. Brasília time (UTC-3)
+team:
+  name: claims
+```
+
+The contract lives in the producer's repository, versioned with the code that generates the data.
+
+## Where to check it
+
+A contract nobody checks is documentation that goes stale. It needs to be checked in three places:
+
+- **In the producer's CI**: a test compares the schema the code will produce with the published contract and fails the pull request that removes or renames a field. It is the same idea as [contract testing](../../delivery/contract-testing/) between APIs. The `valor_indenizacao` rename would have stopped here.
+- **In the pipeline**: before publishing to the business layer, the quality rules run on the new data. If they fail, publishing stops, the data goes into **quarantine** and the owner is alerted. Consumers see yesterday's complete data instead of today's wrong data. When slightly incomplete data is still worth more than none, the alternative is to publish with a quality warning that consumers can see.
+- **In production, continuously**: monitoring of **freshness** (was the table updated by 6 a.m.?), **volume** (how many claims arrived compared with the same week last year) and **distribution** (did the average payout suddenly change?).
+
+Tools such as dbt run data tests (not null, unique, accepted values, relationships between tables) as part of the pipeline.
+
+## Quality dimensions
+
+| Dimension | Question | Example rule |
+|---|---|---|
+| **Completeness** | Is anything missing? | Under 1% of claims without a region |
+| **Validity** | Do values make sense? | Payout between 0 and the policy limit |
+| **Uniqueness** | Are there duplicates? | One record per `claim_id` |
+| **Integrity** | Do references exist? | Every claim points to an existing policy |
+| **Freshness** | Is the data recent? | Yesterday's data available by 6 a.m. |
+| **Consistency** | Does it match another source? | Premium total equal to what billing reported |
+
+## Breaking changes
+
+Not every change needs a new version. The rule is the same as for [schema evolution](../../open-specs/schema-evolution/) in APIs and events:
+
+| Change | Breaks consumers? |
+|---|---|
+| Adding an optional field | No |
+| Removing or renaming a field | Yes |
+| Changing to an incompatible type (text to number) | Yes |
+| Making an optional field required | No: consumers gain one more guarantee |
+| Making a required field optional | Yes: whoever relied on the value starts getting nulls |
+| Changing the meaning (reais to cents) | Yes, and no schema test notices |
+
+For an incompatible change, the producer publishes the **new version alongside** the old one (`reported_claims_v3`, contract 3.0.0), notifies the consumers that lineage identifies, sets a deadline and only then removes the old version. It is the same expand-and-contract approach (add the new, migrate, remove the old) used in [splitting a shared database](../../architecture/database-decomposition/).
+
+<Pitfall title="A contract on paper only">
+A contract on a wiki page, with no CI test and no pipeline check, goes stale in the first month, and nobody notices. Keep the contract in the producer's repository and make the build fail when code and contract diverge.
+</Pitfall>
+
+<Pitfall title="Testing the schema and forgetting the meaning">
+A field that switches from reais to cents keeps its name and type, and every schema test passes, while the loss ratio becomes a hundred times larger. Write the meaning and unit in the contract, and add distribution rules (value range, expected average) that catch this kind of change.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Changes that break consumers stop in the producer\'s CI, before deploy.',
+    'Bad data goes into quarantine instead of reaching reports.',
+    'Consumers know what to expect and whom to contact when something fails.',
+  ]}
+  cons={[
+    'Writing and maintaining contracts is extra work for the producer.',
+    'Too many quality rules cause false alarms that get ignored.',
+    'Parallel versions during a migration cost storage and processing.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Data feeding regulatory or financial reports, or models in production.',
+    'Producers and consumers in different teams that do not talk day to day.',
+    'Data products in a data mesh, where the contract is part of the product.',
+  ]}
+  avoid={[
+    'Exploratory, throwaway analysis, where the contract does not pay for itself.',
+    'Requiring full contracts for every table at once: start with the most consumed.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a data contract?', a: 'An explicit, verifiable agreement between the producer and consumers of a data set: schema, meaning, quality rules, service levels, owner and classification.' },
+    { q: 'Why check the contract in the producer\'s CI and not only in the pipeline?', a: 'Because in CI the breaking change is blocked before deploy, by whoever is making it. In the pipeline it is only found afterwards, when the bad data has already been produced.' },
+    { q: 'Quarantine or publish with a warning when a quality rule fails?', a: 'Quarantine when wrong data leads to wrong decisions, such as financial reports: consumers see yesterday\'s complete data. Publish with a warning when slightly incomplete data is still better than none.' },
+    { q: 'What happens if the producer switches a value from reais to cents without changing its name or type?', a: 'Every schema test passes and the numbers become a hundred times larger. Only meaning and distribution rules, such as an expected value range, catch the change.' },
+  ]}
+/>
+
+<Related slugs={['open-specs/schema-evolution', 'delivery/contract-testing', 'data-architecture/data-mesh', 'data-architecture/data-pipelines']} />
+
+## Further reading
+
+- Bitol, [*Open Data Contract Standard*](https://bitol-io.github.io/open-data-contract-standard/): the open format for data contracts.
+- dbt, [*Add data tests to your DAG*](https://docs.getdbt.com/docs/build/data-tests): data tests as part of the pipeline.

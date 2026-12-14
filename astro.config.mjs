@@ -26,6 +26,7 @@ const TRACKS = [
 	{ dir: 'distributed-patterns', pt: 'Padrões distribuídos', en: 'Distributed patterns' },
 	{ dir: 'data-advanced', pt: 'Dados avançados', en: 'Advanced data' },
 	{ dir: 'databases', pt: 'Bancos por dentro', en: 'Database internals' },
+	{ dir: 'data-architecture', pt: 'Arquitetura de dados', en: 'Data architecture' },
 	{ dir: 'reliability', pt: 'Confiabilidade', en: 'Reliability' },
 	{ dir: 'security', pt: 'Segurança', en: 'Security' },
 	{ dir: 'performance', pt: 'Performance e capacidade', en: 'Performance & capacity' },
