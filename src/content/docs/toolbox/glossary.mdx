@@ -218,5 +218,6 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Contrato de dados', def: 'Acordo verificável entre produtor e consumidores sobre esquema, significado, qualidade e prazos de um conjunto de dados.', see: 'data-architecture/data-contracts' },
     { term: 'Concorrência otimista', def: 'Gravar só se a versão lida ainda for a atual, num comando atômico, e tratar a falha como conflito em vez de travar o registro.', see: 'data/optimistic-concurrency' },
     { term: 'ETag', def: 'Cabeçalho HTTP com a versão de um recurso; com If-Match, faz a escrita falhar com 412 se o recurso mudou desde a leitura.', see: 'data/optimistic-concurrency' },
+    { term: 'Execução durável', def: 'Modelo em que um motor grava o resultado de cada passo de um fluxo e o retoma do ponto exato depois de uma queda, reexecutando o código com os resultados gravados.', see: 'distributed-patterns/durable-execution' },
   ]}
 />

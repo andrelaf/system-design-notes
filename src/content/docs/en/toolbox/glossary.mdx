@@ -218,5 +218,6 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Data contract', def: 'A verifiable agreement between producer and consumers on a data set\'s schema, meaning, quality and deadlines.', see: 'data-architecture/data-contracts' },
     { term: 'Optimistic concurrency', def: 'Writing only if the version you read is still current, in one atomic statement, and treating a failure as a conflict instead of locking the record.', see: 'data/optimistic-concurrency' },
     { term: 'ETag', def: 'HTTP header with a resource\'s version; with If-Match, it makes a write fail with 412 if the resource changed since it was read.', see: 'data/optimistic-concurrency' },
+    { term: 'Durable execution', def: 'A model in which an engine records the result of each step of a flow and resumes it at the exact point after a crash, replaying the code with the recorded results.', see: 'distributed-patterns/durable-execution' },
   ]}
 />

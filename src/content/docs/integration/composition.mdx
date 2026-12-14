@@ -64,7 +64,7 @@ Quando o próximo passo depende do resultado do anterior, o fluxo precisa de mem
 | Aguardando estoque | Reservado | Pedir nota fiscal ou câmbio, conforme o vendedor |
 | Aguardando nota | Tempo esgotado | Tentar de novo e abrir alerta |
 
-Uma [saga orquestrada](../../distributed-patterns/saga/) é um process manager cujas ações de falha são **compensações**: desfazer a reserva e estornar o pagamento. Ferramentas de execução durável, como Temporal ou AWS Step Functions, gravam o progresso de cada instância e a retomam depois de uma queda: entregam prontos o estado persistido, os prazos e as retentativas.
+Uma [saga orquestrada](../../distributed-patterns/saga/) é um process manager cujas ações de falha são **compensações**: desfazer a reserva e estornar o pagamento. Ferramentas de [execução durável](../../distributed-patterns/durable-execution/), como Temporal ou AWS Step Functions, gravam o progresso de cada instância e a retomam depois de uma queda: entregam prontos o estado persistido, os prazos e as retentativas.
 
 Na **coreografia**, não há coordenador: cada serviço reage aos eventos dos outros e publica os seus, e o fluxo existe só como a soma dessas reações.
 

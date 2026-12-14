@@ -1,0 +1,172 @@
+---
+title: Durable execution
+description: Long-running flows written as ordinary code that survive crashes, deploys and multi-day waits, because the engine records each step and resumes at the exact point.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A business flow that calls several services and waits hours or days for answers tends to become a state machine scattered across tables, queues and scheduled jobs. With **durable execution**, the flow is written as ordinary sequential code, and a **workflow engine** records the result of each step in a **history**. If the process crashes, another process (a **worker**) runs the code again from the start (**replay**): steps that already finished return their recorded result, and the flow continues from the exact point where it stopped. In exchange, the flow code must be **deterministic**, and every step with an external effect must be **idempotent**.
+</TLDR>
+
+## The problem
+
+Paying out an approved insurance claim looks simple: check the fraud bureau, ask a supervisor to decide when the amount is over R$ 50,000, transfer the money and notify the policyholder. But the bureau sometimes takes minutes, the supervisor may take days, and the bank goes down a few times a month.
+
+The hand-built version ends up like this: a `payments` table with a status column, a job that runs every minute looking for stuck rows, retry-count columns, a deadlines table for "wait for the decision until Friday" and a queue consumer for each response. The flow, which fits in four steps on paper, is spread across six places, and nobody can answer "which step is claim 4812 on?" without joining two tables and the job logs.
+
+The worst case is a crash in the middle. The process transfers the money and dies before recording "paid". The job sees the old status and transfers again, or nobody notices and the claim sits there forever.
+
+## How it works
+
+The idea is to write the flow as if the process never crashed and leave durability to the engine:
+
+```text
+flow PayClaim(claim):
+    risk = step CheckBureau(claim)                 # retried under the failure policy
+    if claim.amount > 50,000 or risk = high:
+        step AskForDecision(claim)
+        decision = wait for signal "supervisor decision", up to 5 days
+        if there was no decision or it was a denial: stop
+    receipt = step Pay(claim, key = flow id + "/payment")
+    step NotifyPolicyholder(claim, receipt)
+```
+
+The picture below is that of a workflow server such as Temporal; [Ways to adopt it](#ways-to-adopt-it) shows how the pieces change in other products. There are three pieces and two kinds of event:
+
+```mermaid
+flowchart LR
+    accTitle: Pieces of a durable execution system
+    accDescr: Elements: Claims system, start flow 4812, Workflow engine, History per flow, Task queue, Workers running the flow and step code, result of each step, Fraud bureau, Bank, Supervisor, decision (signal).
+    AP(["Claims system"]) -->|"start flow 4812"| MO["Workflow engine"]
+    MO --- HI[("History<br/>per flow")]
+    MO --> FT[["Task queue"]]
+    FT --> WK["Workers<br/>(flow and<br/>step code)"]
+    WK -->|"result of<br/>each step"| MO
+    WK --> BU["Fraud bureau"]
+    WK --> BA["Bank"]
+    SV(["Supervisor"]) -.->|"decision (signal)"| MO
+```
+
+- **Workflow engine**: keeps, for each execution, an append-only **history**: "flow started", "bureau answered low risk", "5-day timer created", "signal received". It is [event sourcing](../event-sourcing/) of the flow itself.
+- **Task queue**: the engine does not run code; it puts tasks on a queue, and workers pick them up.
+- **Workers**: your own processes, which run the flow and step code. They scale like any [worker](../../app-architecture/background-workers/), and any of them can resume any flow.
+- **Signals and timers**: external events (the supervisor's decision) and deadlines ("up to 5 days") also go into the history. A 5-day timer is not a sleeping thread: it is a record the engine fires on that date, even after ten deploys. Because it lives inside the engine, the timer does not appear as a box in the diagram.
+
+## Replay: how the flow resumes
+
+When a worker crashes, the engine does not get the step result within the time limit and hands the flow to another worker, along with the history. The new worker runs the code **from the first line**, but each step already in the history returns its recorded result instead of running again:
+
+```mermaid
+sequenceDiagram
+    accTitle: A worker crashes during the payment and another resumes the flow
+    accDescr: Sequence: Worker 1, Engine, Bank, Worker 2, bureau finished: low risk, transfer with key 4812/payment, Worker 1 crashes before recording the result, step time limit expires, resume flow 4812 with the history, Replay: the bureau comes from the history and does not run again, transfer with the same key, already done: receipt 991, payment finished.
+    participant W1 as Worker 1
+    participant M as Engine
+    participant B as Bank
+    participant W2 as Worker 2
+    W1->>M: bureau finished: low risk
+    W1->>B: transfer, key 4812/payment
+    Note over W1: crashes before recording the result
+    Note over M: step time limit expires
+    M->>W2: resume flow 4812 with the history
+    Note over W2: replay: the bureau comes from the history
+    W2->>B: transfer, same key
+    B-->>W2: already done: receipt 991
+    W2->>M: payment finished
+```
+
+The diagram shows the real guarantee. The flow code runs again during replay, but the **flow's decisions** take effect only once: each decision already made is reproduced from the history, and the bureau is not called again. **Each step**, however, runs at least once: the payment ran twice, and it only avoided a double payment because the bank recognized the same [idempotency key](../idempotent-consumer/). The "exactly once" effect comes from combining the two.
+
+## Flow and step: two different rules
+
+The code splits into two kinds, each with its own rule:
+
+| Kind | What it does | Rule |
+|---|---|---|
+| **Flow** (*workflow*) | Decides the order, branches, waits for signals and deadlines | **Deterministic**: given the same history, it always makes the same decisions. No clock, random numbers, network or disk directly; the engine offers safe versions (the time "from the history", a reproducible random value) |
+| **Step** (*activity*) | Talks to the world: bureau, bank, email | **Idempotent**: it may run again after a timeout or a crash. Use a stable key, derived from the flow id and a step identifier that never repeats (the name, plus a number if the step runs in a loop) |
+
+The flow rule exists because of replay. If the code reads the clock to decide "if it is past 6 p.m., leave it for tomorrow", a replay at 9 a.m. the next day takes the other branch, and the history no longer matches the code. When the new branch asks for a step different from the recorded one, the engine notices and stops the flow with a non-determinism error. If the deviation does not change which steps are requested, nobody notices.
+
+Steps carry the failure policy: a maximum time per attempt, a growing interval between attempts and errors not worth retrying ("invalid account" does not improve on the tenth try). That moves the [retries and timeouts](../../reliability/resilience-patterns/) that used to be scattered through the business code into one place.
+
+## Changing the code with flows in progress
+
+A claim flow can last weeks. If a deploy adds a new check before the payment, the old executions, when resumed, will replay against the new code and find a different step in the history than expected.
+
+- **Mark the change**: the code asks the engine whether the execution started before or after the change (in Temporal, a *patch*) and takes the right branch for each. Once the old executions finish, you delete the old branch.
+- **Version the workers**: new executions go to workers running the new code; old ones finish on the old workers.
+- **Test with real histories**: in CI, replay histories downloaded from production against the new code. It is the most direct way to catch this error before the deploy.
+
+## Ways to adopt it
+
+| Option | Examples | How it works | Cost |
+|---|---|---|---|
+| **Workflow server** | Temporal, Restate | A cluster keeps the histories and hands tasks to your workers | One more critical piece to run, or to buy as a service |
+| **Library on your database** | DBOS (PostgreSQL) | Your own process records each step's result in the database you already have | Fewer pieces; scale is limited by the database, which now also carries the engine's load |
+| **Managed service** | Azure Durable Functions, AWS Lambda durable functions, AWS Step Functions | The cloud keeps the state. Durable Functions and Lambda use code with replay and the same determinism rules; Step Functions describes the flow as a JSON state machine that AWS interprets: no replay and no determinism rules, but no ordinary code either | Nothing to run; tied to the provider and its quotas |
+
+Compared with a hand-built orchestrated [saga](../saga/), the engine hands you the saga log, deadlines, retries and per-instance visibility out of the box. Compensations are still yours: the engine guarantees the compensation code will run, not what it does.
+
+<Pitfall title="A clock inside the flow">
+The flow code reads the system time, generates a GUID or queries a cache to choose a branch. On replay the answer differs, the branch changes, and the flow stops with a non-determinism error, or worse, follows a different decision from the original. Use only the engine's APIs for time and randomness, and move any external read into a step.
+</Pitfall>
+
+<Pitfall title="A step that is not idempotent">
+The payment step hits its time limit, but the bank had already transferred. The engine retries the step, as promised, and the policyholder gets paid twice. Every step with an external effect needs a stable key, such as the flow id plus the step name, that the system on the other side accepts.
+</Pitfall>
+
+<Pitfall title="A history that never stops growing">
+A per-customer flow that loops forever processing events piles up tens of thousands of entries. Replay gets slow, and engines cap history size (in Temporal, 51,200 events or 50 MB per execution, with a warning from 10,000). Restart the execution periodically with the current state (in Temporal, *continue-as-new*) and pass ids through the flow, not whole documents.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'The business flow is readable in one place, as sequential code.',
+    'Retries, deadlines and multi-day waits survive crashes and deploys without control tables.',
+    'Each execution has a queryable history, useful for support, auditing and debugging.',
+  ]}
+  cons={[
+    'The team has to learn determinism and versioning rules that ordinary code does not have.',
+    'It adds a critical piece of infrastructure, or a dependency on a provider.',
+    'Each step is a write to the engine, taking a few to tens of milliseconds, which does not suit low-latency paths.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Flows across several external services with partial failures, such as payments, onboarding and claims.',
+    'Long waits: human approval, multi-day deadlines, reminders.',
+    'Sagas with compensation where the hand-built saga log has become a project of its own.',
+    'Long jobs that must resume where they stopped, not from the beginning.',
+  ]}
+  avoid={[
+    'Single-step operations, where one transaction and a retry are enough.',
+    'Processing many events per second, where a queue and an idempotent consumer do the job.',
+    'Paths that must respond in a few milliseconds.',
+    'Batch data transformations, which belong in a pipeline orchestrator.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards cards={[
+  { q: 'What is durable execution?', a: 'A model in which the engine records the result of each step of a flow and, if the process crashes, runs the code again using the recorded results, resuming from the exact point where it stopped.' },
+  { q: 'Why must the flow code be deterministic?', a: 'Because on resume the engine runs the flow again from the start and checks each decision against the history. Reading the clock or a random value can lead down another branch, and the history no longer matches.' },
+  { q: 'Durable execution or a hand-built saga with a state table and an outbox?', a: 'Durable execution when the flow has many steps, long waits and deadlines, because the engine provides state, timers and retries. A hand-built saga when there are two or three short steps and running one more piece is not worth it.' },
+  { q: 'The worker crashes after the bank transferred and before recording the result. What happens?', a: 'The engine runs the payment step again. Without an idempotency key it pays twice; with a key derived from the flow id, the bank recognizes the repeat and returns the original receipt.' },
+]} />
+
+<Related slugs={['distributed-patterns/saga', 'distributed-patterns/idempotent-consumer', 'integration/composition', 'app-architecture/background-workers']} />
+
+## Further reading
+
+- Temporal, [*Workflows*](https://docs.temporal.io/workflows): event history, replay and the determinism constraints.
+- Microsoft, [*Orchestrator function code constraints*](https://learn.microsoft.com/en-us/azure/azure-functions/durable/durable-functions-code-constraints): the same rules in Azure Durable Functions.
+- Restate, [documentation](https://docs.restate.dev/): durable execution with a journal of steps.
+- DBOS, [documentation](https://docs.dbos.dev/): durable execution as a library on PostgreSQL.
+- AWS, [*What is Step Functions?*](https://docs.aws.amazon.com/step-functions/latest/dg/welcome.html): flows as managed state machines.

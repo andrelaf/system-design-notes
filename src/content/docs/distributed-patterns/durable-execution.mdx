@@ -1,0 +1,172 @@
+---
+title: Execução durável
+description: Fluxos longos escritos como código comum que sobrevivem a quedas, deploys e esperas de dias, porque o motor grava cada passo e retoma do ponto exato.
+level: advanced
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um fluxo de negócio que chama vários serviços e espera horas ou dias por respostas costuma virar uma máquina de estados espalhada em tabelas, filas e jobs agendados. Na **execução durável**, o fluxo é escrito como código sequencial comum, e um **motor de workflow** grava num **histórico** o resultado de cada passo. Se o processo cair, outro processo (um **worker**) reexecuta o código desde o início (**replay**): os passos já concluídos devolvem o resultado gravado, e o fluxo continua do ponto exato onde parou. Em troca, o código do fluxo precisa ser **determinístico**, e cada passo com efeito externo precisa ser **idempotente**.
+</TLDR>
+
+## O problema
+
+Pagar um sinistro aprovado parece simples: consultar o bureau de fraude, pedir a decisão de um supervisor quando o valor passa de R$ 50 mil, transferir o dinheiro e avisar o segurado. Mas o bureau às vezes demora minutos, o supervisor pode levar dias, e o banco fica fora do ar algumas vezes por mês.
+
+A versão feita à mão acaba assim: uma tabela `pagamentos` com coluna de status e contagem de tentativas, e um job que roda a cada minuto procurando quem está parado. Somam-se uma tabela de prazos para "esperar a decisão até sexta" e um consumidor de fila para cada resposta. O fluxo, que cabe em quatro passos no papel, fica espalhado em seis lugares, e ninguém consegue responder "em que passo está o sinistro 4812?" sem cruzar duas tabelas e os logs do job.
+
+O pior caso é a queda no meio. O processo transfere o dinheiro e cai antes de gravar "pago". O job vê o status antigo e transfere de novo, ou ninguém percebe e o sinistro fica parado para sempre.
+
+## Como funciona
+
+A ideia é escrever o fluxo como se o processo nunca caísse e deixar a durabilidade para o motor:
+
+```text
+fluxo PagarSinistro(sinistro):
+    risco = passo ConsultarBureau(sinistro)        # repetido conforme a política de falhas
+    se sinistro.valor > 50.000 ou risco = alto:
+        passo PedirDecisao(sinistro)
+        decisao = esperar sinal "decisão do supervisor", até 5 dias
+        se não houve decisão ou ela negou: encerrar
+    comprovante = passo Pagar(sinistro, chave = id do fluxo + "/pagamento")
+    passo AvisarSegurado(sinistro, comprovante)
+```
+
+O desenho abaixo é o de um servidor de workflow, como o Temporal; a seção [Formas de adotar](#formas-de-adotar) mostra como as peças mudam em outros produtos. São três peças e dois tipos de evento:
+
+```mermaid
+flowchart LR
+    accTitle: Peças de um sistema de execução durável
+    accDescr: Elementos: Sistema de sinistros, iniciar fluxo 4812, Motor de workflow, Histórico por fluxo, Fila de tarefas, Workers com o código do fluxo e dos passos, resultado de cada passo, Bureau de fraude, Banco, Supervisor, decisão (sinal).
+    AP(["Sistema de sinistros"]) -->|"iniciar fluxo 4812"| MO["Motor de workflow"]
+    MO --- HI[("Histórico<br/>por fluxo")]
+    MO --> FT[["Fila de tarefas"]]
+    FT --> WK["Workers<br/>(código do fluxo<br/>e dos passos)"]
+    WK -->|"resultado de<br/>cada passo"| MO
+    WK --> BU["Bureau de fraude"]
+    WK --> BA["Banco"]
+    SV(["Supervisor"]) -.->|"decisão (sinal)"| MO
+```
+
+- **Motor de workflow**: guarda, para cada execução, um **histórico** só de acréscimos: "fluxo iniciado", "bureau respondeu risco baixo", "timer de 5 dias criado", "sinal recebido". É um [event sourcing](../event-sourcing/) do próprio fluxo.
+- **Fila de tarefas**: o motor não executa código; ele coloca tarefas numa fila, e os workers as buscam.
+- **Workers**: processos da sua aplicação, que rodam o código do fluxo e dos passos. Escalam como qualquer [worker](../../app-architecture/background-workers/), e qualquer um pode retomar qualquer fluxo.
+- **Sinais e timers**: eventos externos (a decisão do supervisor) e prazos ("até 5 dias") também entram no histórico. Um timer de 5 dias não é uma thread dormindo: é um registro que o motor dispara na data, mesmo depois de dez deploys. Por viver dentro do motor, o timer não aparece como caixa no diagrama.
+
+## Replay: como o fluxo retoma
+
+Quando um worker cai, o motor não recebe o resultado do passo dentro do tempo máximo e entrega o fluxo a outro worker, junto com o histórico. O worker novo executa o código **desde a primeira linha**, mas cada passo que já consta no histórico devolve o resultado gravado em vez de rodar de novo:
+
+```mermaid
+sequenceDiagram
+    accTitle: Um worker cai durante o pagamento e outro retoma o fluxo
+    accDescr: Sequência: Worker 1, Motor, Banco, Worker 2, bureau concluído: risco baixo, transferir com chave 4812/pagamento, Worker 1 cai antes de registrar o resultado, tempo máximo do passo estoura, retomar fluxo 4812 com o histórico, Replay: o bureau vem do histórico e não roda de novo, transferir com a mesma chave, já feito: comprovante 991, pagamento concluído.
+    participant W1 as Worker 1
+    participant M as Motor
+    participant B as Banco
+    participant W2 as Worker 2
+    W1->>M: bureau concluído: risco baixo
+    W1->>B: transferir, chave 4812/pagamento
+    Note over W1: cai antes de registrar o resultado
+    Note over M: tempo máximo do passo estoura
+    M->>W2: retomar fluxo 4812 com o histórico
+    Note over W2: replay: o bureau vem do histórico
+    W2->>B: transferir, mesma chave
+    B-->>W2: já feito: comprovante 991
+    W2->>M: pagamento concluído
+```
+
+O diagrama mostra a garantia real. O código do fluxo roda de novo no replay, mas as **decisões do fluxo** valem uma vez só: cada decisão já tomada é reproduzida a partir do histórico, e o bureau não é consultado de novo. Já **cada passo** é executado pelo menos uma vez: o pagamento rodou duas vezes, e só não pagou em dobro porque o banco reconheceu a mesma [chave de idempotência](../idempotent-consumer/). O efeito "exatamente uma vez" vem da combinação das duas coisas.
+
+## Fluxo e passo: duas regras diferentes
+
+O código se divide em dois tipos, e cada um tem uma regra:
+
+| Tipo | O que faz | Regra |
+|---|---|---|
+| **Fluxo** (*workflow*) | Decide a ordem, ramifica, espera sinais e prazos | **Determinístico**: com o mesmo histórico, toma sempre as mesmas decisões. Sem relógio, número aleatório, rede ou disco direto; o motor oferece versões seguras (a hora "do histórico", um aleatório reproduzível) |
+| **Passo** (*activity*) | Fala com o mundo: bureau, banco, e-mail | **Idempotente**: pode rodar de novo após um timeout ou uma queda. Use uma chave estável, derivada do id do fluxo e de um identificador do passo que não se repita (o nome, mais um número se o passo roda em laço) |
+
+A regra do fluxo existe por causa do replay. Se o código lê o relógio para decidir "se passou das 18h, deixa para amanhã", o replay às 9h do dia seguinte toma o outro caminho, e o histórico deixa de casar com o código. Quando o caminho novo pede um passo diferente do registrado, o motor percebe e para o fluxo com um erro de não determinismo. Se o desvio não muda os passos pedidos, ninguém percebe.
+
+Os passos levam a política de falhas: tempo máximo por tentativa, intervalo crescente entre tentativas e erros que não valem repetir ("conta inválida" não melhora na décima tentativa). Isso tira do código de negócio as [retentativas e timeouts](../../reliability/resilience-patterns/) que antes ficavam espalhados.
+
+## Mudar o código com fluxos em andamento
+
+Um fluxo de sinistro pode durar semanas. Se um deploy acrescenta uma consulta nova antes do pagamento, as execuções antigas, quando retomadas, vão fazer replay com o código novo e encontrar no histórico um passo diferente do esperado.
+
+- **Marcar a mudança**: o código pergunta ao motor se a execução começou antes ou depois da mudança (no Temporal, um *patch*) e segue o caminho certo para cada uma. Depois que as antigas terminam, o ramo velho sai.
+- **Versionar os workers**: execuções novas vão para workers com o código novo; as antigas terminam nos workers antigos.
+- **Testar com históricos reais**: rode no CI o replay de históricos baixados de produção contra o código novo. É o jeito mais direto de pegar esse erro antes do deploy.
+
+## Formas de adotar
+
+| Forma | Exemplos | Como funciona | Custo |
+|---|---|---|---|
+| **Servidor de workflow** | Temporal, Restate | Um cluster guarda os históricos e distribui tarefas para os seus workers | Mais uma peça crítica para operar, ou contratar como serviço |
+| **Biblioteca sobre o seu banco** | DBOS (PostgreSQL) | O próprio processo grava o resultado de cada passo no banco que você já tem | Menos peças; a escala fica limitada pelo banco, que passa a carregar também a carga do motor |
+| **Serviço gerenciado** | Azure Durable Functions, AWS Lambda durable functions, AWS Step Functions | A nuvem guarda o estado. Durable Functions e Lambda usam código com replay e as mesmas regras de determinismo; no Step Functions, o fluxo é uma máquina de estados em JSON que a AWS interpreta, sem replay e sem essas regras, mas também sem código comum | Nada para operar; preso ao provedor e às cotas dele |
+
+Na comparação com uma [saga](../saga/) orquestrada feita à mão, o motor entrega prontos o log da saga, os prazos, as retentativas e a visibilidade de cada instância. As compensações continuam sendo suas: o motor garante que o código de compensação vai rodar, não o que ele faz.
+
+<Pitfall title="Relógio dentro do fluxo">
+O código do fluxo lê a hora do sistema, gera um GUID ou consulta um cache para decidir um caminho. No replay, a resposta é outra, o caminho muda e o fluxo trava com erro de não determinismo, ou pior, segue uma decisão diferente da original. Use só as APIs do motor para tempo e aleatoriedade e leve qualquer leitura externa para um passo.
+</Pitfall>
+
+<Pitfall title="Passo sem idempotência">
+O passo de pagamento estoura o tempo máximo, mas o banco já tinha transferido. O motor repete o passo, como prometido, e o segurado recebe duas vezes. Todo passo com efeito externo precisa de uma chave estável, como id do fluxo mais nome do passo, aceita pelo sistema do outro lado.
+</Pitfall>
+
+<Pitfall title="Histórico que não para de crescer">
+Um fluxo por cliente que fica em laço para sempre, processando eventos, acumula dezenas de milhares de entradas. O replay fica lento, e os motores impõem limite de tamanho de histórico (no Temporal, 51.200 eventos ou 50 MB por execução, com aviso a partir de 10 mil). Recomece a execução periodicamente com o estado atual (no Temporal, *continue-as-new*) e passe ids pelo fluxo, não documentos inteiros.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'O fluxo de negócio fica legível num só lugar, como código sequencial.',
+    'Retentativas, prazos e esperas de dias sobrevivem a quedas e deploys sem tabelas de controle.',
+    'Cada execução tem um histórico consultável, útil para suporte, auditoria e depuração.',
+  ]}
+  cons={[
+    'O time precisa aprender regras de determinismo e de versionamento que não existem no código comum.',
+    'Acrescenta uma peça crítica de infraestrutura, ou uma dependência de provedor.',
+    'Cada passo é uma gravação no motor, que leva de alguns a dezenas de milissegundos e não serve para caminhos de baixa latência.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Fluxos com vários serviços externos e falhas parciais, como pagamentos, onboarding e sinistros.',
+    'Esperas longas: aprovação humana, prazos de dias, lembretes.',
+    'Sagas com compensação em que o log da saga feito à mão já virou um projeto.',
+    'Jobs longos que precisam retomar de onde pararam, não do começo.',
+  ]}
+  avoid={[
+    'Operações de um passo só, em que uma transação e uma retentativa bastam.',
+    'Processamento de muitos eventos por segundo, em que fila e consumidor idempotente resolvem.',
+    'Caminhos que precisam responder em poucos milissegundos.',
+    'Transformações de dados em lote, que pertencem a um orquestrador de pipelines.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards cards={[
+  { q: 'O que é execução durável?', a: 'Um modelo em que o motor grava o resultado de cada passo de um fluxo e, se o processo cair, reexecuta o código usando os resultados gravados, retomando do ponto exato onde parou.' },
+  { q: 'Por que o código do fluxo precisa ser determinístico?', a: 'Porque, ao retomar, o motor reexecuta o fluxo desde o início e confere cada decisão com o histórico. Ler o relógio ou um aleatório pode levar a outro caminho, e o histórico deixa de casar.' },
+  { q: 'Execução durável ou saga feita à mão com tabela de estado e outbox?', a: 'Execução durável quando o fluxo tem muitos passos, esperas longas e prazos, porque o motor entrega estado, timers e retentativas prontos. Saga à mão quando são dois ou três passos curtos e não compensa operar mais uma peça.' },
+  { q: 'O worker cai depois que o banco transferiu e antes de registrar o resultado. O que acontece?', a: 'O motor executa o passo de pagamento de novo. Sem chave de idempotência, paga duas vezes; com uma chave derivada do id do fluxo, o banco reconhece a repetição e devolve o comprovante original.' },
+]} />
+
+<Related slugs={['distributed-patterns/saga', 'distributed-patterns/idempotent-consumer', 'integration/composition', 'app-architecture/background-workers']} />
+
+## Para aprofundar
+
+- Temporal, [*Workflows*](https://docs.temporal.io/workflows): histórico de eventos, replay e as restrições de determinismo.
+- Microsoft, [*Orchestrator function code constraints*](https://learn.microsoft.com/en-us/azure/azure-functions/durable/durable-functions-code-constraints): as mesmas regras no Azure Durable Functions.
+- Restate, [documentação](https://docs.restate.dev/): execução durável com diário de passos.
+- DBOS, [documentação](https://docs.dbos.dev/): execução durável como biblioteca sobre o PostgreSQL.
+- AWS, [*What is Step Functions?*](https://docs.aws.amazon.com/step-functions/latest/dg/welcome.html): fluxos como máquinas de estados gerenciadas.

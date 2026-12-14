@@ -64,7 +64,7 @@ When the next step depends on the previous result, the flow needs memory. The **
 | Waiting for stock | Reserved | Request the invoice or currency exchange, depending on the seller |
 | Waiting for invoice | Timed out | Retry and raise an alert |
 
-An [orchestrated saga](../../distributed-patterns/saga/) is a process manager whose failure actions are **compensations**: release the reservation and refund the payment. Durable execution tools such as Temporal or AWS Step Functions record each instance's progress and resume it after a crash: they provide the persisted state, the deadlines and the retries out of the box.
+An [orchestrated saga](../../distributed-patterns/saga/) is a process manager whose failure actions are **compensations**: release the reservation and refund the payment. [Durable execution](../../distributed-patterns/durable-execution/) tools such as Temporal or AWS Step Functions record each instance's progress and resume it after a crash: they provide the persisted state, the deadlines and the retries out of the box.
 
 With **choreography**, there is no coordinator: each service reacts to the others' events and publishes its own, and the flow exists only as the sum of those reactions.
 
