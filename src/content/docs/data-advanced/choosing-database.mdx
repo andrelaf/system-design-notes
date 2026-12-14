@@ -39,7 +39,7 @@ Cada banco novo traz migração de dados, mais um sistema para operar e cópias 
 | **Grafo** | Nós e arestas | Relações de muitos saltos, como fraude | Difícil de particionar | Neo4j, Amazon Neptune |
 | **Séries temporais** | Pontos indexados por tempo | Métricas, IoT | Ruim para atualizar registros | TimescaleDB, InfluxDB |
 | **Analítico** | Colunas comprimidas | Agregar bilhões de linhas | Não serve para OLTP; veja [OLTP e OLAP](../oltp-olap/) | ClickHouse, BigQuery |
-| **Vetorial** | Embeddings | Busca por similaridade, [RAG](../../ai/rag/) | Resultados aproximados | pgvector, Qdrant |
+| **Vetorial** | Embeddings | Busca por similaridade, [RAG](../../ai/rag/) | Resultados aproximados (ver [busca vetorial](../../databases/vector-search/)) | pgvector, Qdrant |
 
 Três termos da tabela: um **agregado** é um conjunto de dados lido e gravado junto, como um pedido com seus itens e endereço; um **índice invertido** liga cada palavra à lista de documentos que a contêm; e **embeddings** são vetores de números que representam o significado de um texto ou imagem, de modo que itens parecidos ficam próximos.
 

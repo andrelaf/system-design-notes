@@ -39,7 +39,7 @@ Every new database brings a data migration, one more system to run and copies th
 | **Graph** | Nodes and edges | Many-hop relationships, such as fraud | Hard to partition | Neo4j, Amazon Neptune |
 | **Time series** | Points indexed by time | Metrics, IoT | Poor at updating records | TimescaleDB, InfluxDB |
 | **Analytical** | Compressed columns | Aggregating billions of rows | Not for OLTP; see [OLTP and OLAP](../oltp-olap/) | ClickHouse, BigQuery |
-| **Vector** | Embeddings | Similarity search, [RAG](../../ai/rag/) | Approximate results | pgvector, Qdrant |
+| **Vector** | Embeddings | Similarity search, [RAG](../../ai/rag/) | Approximate results (see [vector search](../../databases/vector-search/)) | pgvector, Qdrant |
 
 Three terms from the table: an **aggregate** is a set of data read and written together, such as an order with its items and address; an **inverted index** maps each word to the list of documents that contain it; and **embeddings** are vectors of numbers that capture the meaning of a text or image, so similar items end up close together.
 

@@ -40,7 +40,7 @@ The diagram has two phases. In **indexing**, done ahead of time and off the ques
 | **Chunking** | Size, overlap, respecting sections | Chunks of a few hundred tokens, cut at natural boundaries (headings, paragraphs) |
 | **Chunk context** | Include the document's title, section and summary in the chunk | An isolated chunk ("the deadline is 30 days") loses meaning without context |
 | **Embeddings** | Model, dimension, language | Evaluate with real questions from your domain |
-| **Search** | Vector, text (BM25, the keyword ranking behind classic search engines) or hybrid | Hybrid combines meaning with exact terms (codes, names) |
+| **Search** | [Vector](../../databases/vector-search/), text (BM25, the keyword ranking behind classic search engines) or hybrid | Hybrid combines meaning with exact terms (codes, names) |
 | **Filters** | Permissions, date, document type | Apply inside the search itself, as a pre-filter; never retrieve what the user cannot see |
 | **Reranking** | Reorder candidates with a more precise model | Fetch 50 to 100, rerank, send the best 5 to 20; models tend to overlook what sits in the middle of long contexts |
 | **Generation** | Instructions to use only the context and cite sources | Allow "not found" |

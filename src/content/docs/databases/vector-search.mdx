@@ -1,0 +1,164 @@
+---
+title: Busca vetorial por dentro
+description: Como um índice vetorial acha os vizinhos mais próximos entre milhões de embeddings sem comparar com todos, e o que isso custa em memória, precisão e filtros.
+level: advanced
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma busca vetorial procura os itens cujos **embeddings** (vetores de números que representam o significado de um texto ou imagem) estão mais perto do vetor da pergunta. Comparar com todos os itens é exato, mas não escala muito além de um milhão de vetores. Por isso, os bancos usam **busca aproximada** (ANN): índices como **IVF** e **HNSW** examinam só uma fração dos vetores e trocam um pouco de **recall** (a fração dos vizinhos verdadeiros que aparece no resultado) por respostas em milissegundos. A **quantização** (guardar cada número com menos bits), os filtros e as atualizações decidem quanta memória o índice ocupa e quão confiável é o resultado.
+</TLDR>
+
+## O problema
+
+Um marketplace quer busca por significado: "tênis leve para correr na chuva" deve achar produtos que não usam essas palavras. O catálogo tem 50 milhões de produtos, e cada descrição vira um embedding de 768 números de 4 bytes, cerca de 3 KB por produto e 154 GB no total.
+
+A busca exata compara a pergunta com os 50 milhões de vetores: são 38 bilhões de multiplicações e a leitura dos 154 GB inteiros a cada pergunta. Mesmo com tudo em memória, ler 154 GB a ~50 GB/s leva uns 3 segundos, e o site precisa responder 200 buscas por segundo em menos de 100 ms. É o mesmo salto de uma tabela sem índice para uma com [índice](../../data/databases-indexing/), só que uma B-tree não ajuda aqui: ela ordena valores numa dimensão, e "perto" em 768 dimensões não tem uma ordem única.
+
+## Distância: o que é "perto"
+
+- **Cosseno**: compara só a direção dos vetores, não o tamanho. É a mais comum para texto.
+- **Produto interno**: a direção e o tamanho. Com vetores normalizados (tamanho 1), dá a mesma ordem que o cosseno e é mais barato de calcular.
+- **Euclidiana (L2)**: a distância em linha reta entre os pontos.
+
+Use a métrica com que o modelo de embedding foi treinado; a documentação do modelo diz qual. Se os vetores vierem normalizados, as três dão a mesma ordem e a escolha quase não importa. Se não vierem, a métrica errada não quebra nada visivelmente: apenas piora os resultados.
+
+## Busca aproximada
+
+Um índice **ANN** (*approximate nearest neighbor*) aceita errar um pouco para examinar muito menos. A qualidade se mede pelo **recall@k**, por exemplo com k = 10: dos 10 vizinhos verdadeiros, quantos vieram nos 10 resultados. Um recall@10 de 0,95 quer dizer que, em média, 9 ou 10 dos 10 resultados estão certos, e o que falta costuma ter sido trocado por um vizinho quase tão próximo.
+
+| Índice | Ideia | Parâmetros | Bom para |
+|---|---|---|---|
+| **Exato** (*flat*) | Compara com todos | Nenhum | Até ~1 milhão de vetores, ou depois de um filtro muito seletivo |
+| **IVF** | Agrupa os vetores em listas em volta de centros calculados pelo k-means (um algoritmo de agrupamento) e só examina as listas mais próximas da pergunta | Número de listas; quantas listas examinar por consulta | Construção rápida e pouca memória extra; os centros são calculados uma vez, então o recall cai quando os dados novos fogem deles |
+| **HNSW** | Um grafo em camadas em que cada vetor aponta para vizinhos próximos; a busca anda pelo grafo | Vizinhos por nó (M); candidatos na construção (ef_construction) e na consulta (ef_search) | O melhor equilíbrio de recall e latência quando cabe em memória |
+| **Grafo em disco** (DiskANN, da Microsoft Research) | Grafo no SSD, com vetores comprimidos em memória para guiar a busca | Tamanho da compressão; candidatos por consulta | Bilhões de vetores sem tudo em RAM |
+
+## Como o HNSW busca
+
+O HNSW (*Hierarchical Navigable Small World*) organiza os vetores em camadas. A de baixo tem todos; cada camada acima tem uma amostra cada vez menor, com ligações longas. A busca começa no topo, dá saltos grandes para chegar perto e desce camada a camada:
+
+```mermaid
+flowchart LR
+    accTitle: Busca num índice HNSW
+    accDescr: Elementos: Vetor da pergunta, Camada do topo: poucos nós e saltos longos, o mais próximo vira a entrada, Camada do meio, o mais próximo vira a entrada, Camada de baixo: todos os vetores, Busca local com ef candidatos, k mais próximos.
+    Q(["Vetor da<br/>pergunta"]) --> T["Camada do topo:<br/>poucos nós,<br/>saltos longos"]
+    T -->|"o mais próximo<br/>vira a entrada"| M["Camada do meio"]
+    M -->|"o mais próximo<br/>vira a entrada"| B["Camada de baixo:<br/>todos os vetores"]
+    B --> L["Busca local com<br/>ef candidatos"]
+    L --> R(["k mais próximos"])
+```
+
+Em cada camada, a busca vai para o vizinho mais próximo da pergunta até não achar nenhum melhor; ele vira o ponto de entrada da camada abaixo. Na última, mantém uma lista de **ef** candidatos (o ef_search) e explora os vizinhos deles. Um ef maior examina mais nós: o recall sobe e a latência também. O número de nós visitados cresce mais ou menos com o logaritmo do total, e é isso que leva de segundos a milissegundos.
+
+O custo fica na construção e na memória. Inserir um vetor exige buscar os vizinhos dele e religar o grafo, o que torna a carga inicial lenta. Apagar normalmente só marca o nó como removido: o grafo continua passando por ele e piora com o tempo até uma reconstrução.
+
+## Memória e quantização
+
+Quantizar é guardar cada vetor com menos bits. A escalar troca cada número de 4 bytes por um inteiro de 1 byte (int8), dentro da faixa de valores de cada dimensão. A binária guarda só o sinal de cada número. Para o catálogo de 50 milhões de vetores de 768 dimensões, o que fica em memória:
+
+| Forma de guardar | Por vetor | Em memória | Efeito no recall |
+|---|---|---|---|
+| **float32** (original) | 3 KB | 154 GB | Referência |
+| **float16** | 1,5 KB | 77 GB | Quase nenhum |
+| **int8** (quantização escalar) | 768 B | 38 GB | Pequeno |
+| **Binária** (1 bit por dimensão) | 96 B | 4,8 GB | Grande, compensado ao reordenar |
+| **PQ** (96 códigos de 1 byte) | 96 B | 4,8 GB | Médio, compensado ao reordenar |
+
+Com M = 16, o grafo do HNSW soma mais uns 100 a 200 bytes por vetor (cerca de 7 GB aqui), e o IVF quase nada. Com vetores binários, o grafo passa a pesar mais que os próprios vetores. A **quantização de produto** (PQ) divide os 768 números em 96 pedaços de 8; cada pedaço vira o número (1 byte) do centroide mais parecido, isto é, o ponto médio de um grupo, num dicionário de 256 centroides aprendido dos próprios dados.
+
+A técnica que torna a compressão forte utilizável é a **reordenação**: o índice comprimido devolve uma lista maior (por exemplo, 100 candidatos), e a distância desses 100 é recalculada com os vetores completos, que continuam no disco. O índice cabe em memória, e só 100 vetores completos são lidos por consulta. Não é o reranqueamento com um modelo do [RAG](../../ai/rag/): aqui só se refaz a mesma conta com mais precisão.
+
+```mermaid
+flowchart LR
+    accTitle: Como escolher o índice vetorial
+    accDescr: Elementos: Menos de 1 milhão de vetores ou filtro muito seletivo?, sim, Busca exata, não, Vetores e grafo cabem na RAM?, sim, HNSW, não, Comprimir resolve?, sim, HNSW com int8 ou binário mais reordenação, não, IVF-PQ ou grafo em disco.
+    N{"Menos de 1 milhão<br/>ou filtro muito seletivo?"} -->|"sim"| FL["Busca exata"]
+    N -->|"não"| MEM{"Vetores e grafo<br/>cabem na RAM?"}
+    MEM -->|"sim"| HN["HNSW"]
+    MEM -->|"não"| CQ{"Comprimir<br/>resolve?"}
+    CQ -->|"sim"| HQ["HNSW com int8 ou<br/>binário + reordenação"]
+    CQ -->|"não"| DK["IVF-PQ ou<br/>grafo em disco"]
+```
+
+## Filtros
+
+Quase toda busca real tem filtro: "só produtos em estoque", "só da loja 7", "só documentos que este usuário pode ver". O índice vetorial não sabe nada desses campos, e há três formas de combinar:
+
+- **Filtrar depois**: busca uma lista de candidatos próximos e descarta os que não passam. O índice devolve no máximo ef candidatos (40, por padrão, no pgvector). Se só 10% dos produtos estão na loja 7, sobram uns 4, e a tela pede 10. No pgvector, a varredura iterativa (desde a versão 0.8, e ligada por padrão nas mais novas) continua buscando até completar ou até um limite de itens examinados.
+- **Filtrar antes**: aplica o filtro e faz busca exata no que sobrou. Ótimo quando o filtro é muito seletivo (poucos milhares de itens), caro quando não é.
+- **Filtrar durante**: o índice só aceita no resultado os nós que passam, mas continua andando pelo grafo através dos que não passam. Bancos vetoriais dedicados e motores como o Elasticsearch fazem assim. Funciona bem com filtros moderados; com filtros muito seletivos (1% dos itens ou menos), a busca atravessa muitos nós reprovados antes de juntar k aprovados e fica lenta. Por isso, vários desses bancos passam sozinhos a filtrar antes quando estimam que sobram poucos itens.
+
+Para isolamento entre clientes, o filtro não basta como garantia: uma consulta que o esquece expõe dados de outro cliente. Ele também sai caro quando cada cliente é pequeno, porque vira um filtro muito seletivo, o caso difícil visto acima. Particionar o índice por cliente (um índice ou uma coleção por cliente, ou por grupo de clientes) resolve as duas coisas; ver [multi-tenancy](../../security/multi-tenancy/).
+
+## Onde rodar
+
+| Opção | Exemplos | Quando faz sentido |
+|---|---|---|
+| **Extensão do banco que você já tem** | pgvector no PostgreSQL | Até dezenas de milhões de vetores, com transação e filtros SQL junto dos dados |
+| **Motor de busca** | OpenSearch, Elasticsearch | Quando já existe busca textual e se quer busca híbrida no mesmo lugar |
+| **Banco vetorial dedicado** | Qdrant, Milvus, Weaviate | Centenas de milhões a bilhões, filtros durante a busca, quantização e sharding prontos |
+| **Biblioteca** | FAISS | Índices em memória dentro do seu serviço; salvar, replicar, apagar e servir em rede ficam por sua conta |
+
+A escala vem do [sharding](../../data/sharding/) por id, que espalha os vetores. Como os vizinhos podem estar em qualquer shard, toda consulta vai a todos: cada um busca os seus k melhores, e um coordenador junta os resultados. A latência passa a ser a do shard mais lento.
+
+<Pitfall title="Medir só a latência">
+O índice responde em 5 ms, e ninguém mede quantos dos resultados estão certos. Uma mudança de ef, de quantização ou um filtro novo derruba o recall de 0,95 para 0,7 sem nenhum erro. Guarde umas centenas de consultas reais com a resposta exata (busca *flat* sobre o catálogo inteiro) e meça o recall@k a cada mudança, junto com a latência.
+</Pitfall>
+
+<Pitfall title="Trocar o modelo de embedding aos poucos">
+Vetores de modelos diferentes vivem em espaços diferentes: a distância entre um vetor do modelo antigo e um do novo não significa nada. Trocar o modelo exige gerar de novo os embeddings de tudo, num índice paralelo, e virar a busca de uma vez, como numa migração de dados.
+</Pitfall>
+
+<Pitfall title="Filtro que esvazia o resultado">
+A busca pede 10 resultados com o filtro "em estoque na loja 7", o índice devolve os 40 vizinhos mais próximos do catálogo inteiro, e só 3 passam no filtro. A tela mostra 3 produtos, e parece que a loja tem pouco estoque. Use busca iterativa ou filtragem durante a busca, ou particione o índice quando o filtro é sempre o mesmo campo.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Busca por significado em milhões de itens com latência de milissegundos.',
+    'Recall, latência e memória são ajustáveis por parâmetros, sem mudar a aplicação.',
+    'A quantização com reordenação reduz a memória de 10 a 30 vezes mantendo resultados bons; os vetores completos ficam no disco.',
+  ]}
+  cons={[
+    'O resultado é aproximado: sem medir o recall, a qualidade cai em silêncio.',
+    'Índices de grafo pedem vetores e ligações em memória e são lentos para construir e atualizar.',
+    'Filtros e isolamento entre clientes exigem desenho próprio, ao contrário de um WHERE comum.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Busca semântica e RAG sobre milhões de documentos ou produtos.',
+    'Recomendação por similaridade: itens parecidos com o que a pessoa viu.',
+    'Detecção de duplicatas e quase duplicatas em texto ou imagem.',
+    'Busca híbrida, combinada com a busca textual por palavras-chave.',
+  ]}
+  avoid={[
+    'Poucos milhares de vetores: a busca exata é rápida e não erra.',
+    'Consultas por valor exato, código ou intervalo, que um índice comum resolve.',
+    'Quando o resultado precisa ser exato e auditável, como uma regra de negócio.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards cards={[
+  { q: 'O que é recall@k numa busca vetorial?', a: 'A fração dos k vizinhos verdadeiramente mais próximos que aparece nos k resultados do índice. Mede o quanto a busca aproximada erra em troca de velocidade.' },
+  { q: 'Por que uma B-tree não serve para buscar vizinhos em embeddings?', a: 'Porque ela ordena valores numa única dimensão, e proximidade em centenas de dimensões não tem uma ordem única. É preciso uma estrutura própria, como grafos (HNSW) ou agrupamentos (IVF).' },
+  { q: 'HNSW ou IVF para 50 milhões de vetores?', a: 'HNSW quando vetores e grafo cabem em memória e o recall com baixa latência importa mais. IVF, em geral com PQ, quando a memória é o limite e se aceita recall um pouco menor ou mais listas examinadas.' },
+  { q: 'O que acontece ao pedir 10 resultados com um filtro que só 10% dos itens passam, filtrando depois da busca?', a: 'O índice devolve os candidatos mais próximos do conjunto inteiro, e só cerca de um décimo passa: voltam bem menos de 10. A saída é busca iterativa, filtragem durante a busca ou particionar o índice pelo campo do filtro.' },
+]} />
+
+<Related slugs={['ai/rag', 'data/databases-indexing', 'data-advanced/choosing-database', 'data/sharding']} />
+
+## Para aprofundar
+
+- Yu. A. Malkov e D. A. Yashunin, [*Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs*](https://arxiv.org/abs/1603.09320) (2016): o artigo do HNSW.
+- Hervé Jégou, Matthijs Douze e Cordelia Schmid, *Product Quantization for Nearest Neighbor Search*, IEEE TPAMI (2011): a origem do PQ.
+- Suhas Jayaram Subramanya e outros, [*DiskANN: Fast Accurate Billion-point Nearest Neighbor Search on a Single Node*](https://proceedings.neurips.cc/paper/2019/hash/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Abstract.html) (NeurIPS 2019): o grafo em disco.
+- pgvector, [README](https://github.com/pgvector/pgvector): HNSW, IVFFlat, filtros e varredura iterativa no PostgreSQL.
+- FAISS, [wiki](https://github.com/facebookresearch/faiss/wiki): os tipos de índice e como escolher entre eles.

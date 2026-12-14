@@ -1,0 +1,164 @@
+---
+title: Vector search internals
+description: How a vector index finds the nearest neighbors among millions of embeddings without comparing against all of them, and what that costs in memory, accuracy and filters.
+level: advanced
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A vector search looks for the items whose **embeddings** (vectors of numbers that represent the meaning of a text or image) lie closest to the query vector. Comparing against every item is exact, but it does not scale much past a million vectors. So databases use **approximate search** (ANN): indexes such as **IVF** and **HNSW** examine only a fraction of the vectors and trade a little **recall** (the share of the true neighbors that shows up in the result) for answers in milliseconds. **Quantization** (storing each number in fewer bits), filters and updates decide how much memory the index takes and how trustworthy the result is.
+</TLDR>
+
+## The problem
+
+A marketplace wants search by meaning: "light running shoes for rainy days" should find products that never use those words. The catalog has 50 million products, and each description becomes an embedding of 768 four-byte numbers, about 3 KB per product and 154 GB in total.
+
+Exact search compares the query with all 50 million vectors: 38 billion multiplications and a read of the full 154 GB on every query. Even with everything in memory, reading 154 GB at ~50 GB/s takes about 3 seconds, and the site has to answer 200 searches per second in under 100 ms. It is the same jump as from a table without an [index](../../data/databases-indexing/) to one with an index, except that a B-tree does not help here: it orders values along one dimension, and "close" in 768 dimensions has no single order.
+
+## Distance: what "close" means
+
+- **Cosine**: compares only the direction of the vectors, not their length. It is the most common for text.
+- **Dot product**: direction and length. With normalized vectors (length 1), it gives the same ranking as cosine and is cheaper to compute.
+- **Euclidean (L2)**: the straight-line distance between the points.
+
+Use the metric the embedding model was trained with; the model's documentation says which. If the vectors come normalized, all three give the same ranking and the choice barely matters. If they do not, the wrong metric breaks nothing visibly: the results just get worse.
+
+## Approximate search
+
+An **ANN** (*approximate nearest neighbor*) index accepts being slightly wrong in order to examine far less. Quality is measured by **recall@k**, for example with k = 10: of the 10 true neighbors, how many came back in the 10 results. A recall@10 of 0.95 means that, on average, 9 or 10 of the 10 results are right, and the missing one was usually replaced by a neighbor almost as close.
+
+| Index | Idea | Parameters | Good for |
+|---|---|---|---|
+| **Exact** (*flat*) | Compares against all of them | None | Up to ~1 million vectors, or after a very selective filter |
+| **IVF** | Groups vectors into lists around centers computed by k-means (a clustering algorithm) and only examines the lists closest to the query | Number of lists; how many lists to examine per query | Fast build and little extra memory; the centers are computed once, so recall drops when new data drifts away from them |
+| **HNSW** | A layered graph where each vector points to close neighbors; the search walks the graph | Neighbors per node (M); candidates at build time (ef_construction) and query time (ef_search) | The best balance of recall and latency when it fits in memory |
+| **On-disk graph** (DiskANN, from Microsoft Research) | Graph on SSD, with compressed vectors in memory to guide the search | Compression size; candidates per query | Billions of vectors without everything in RAM |
+
+## How HNSW searches
+
+HNSW (*Hierarchical Navigable Small World*) arranges vectors in layers. The bottom one holds all of them; each layer above holds a smaller and smaller sample, with long links. The search starts at the top, takes big jumps to get close and goes down layer by layer:
+
+```mermaid
+flowchart LR
+    accTitle: Searching an HNSW index
+    accDescr: Elements: Query vector, Top layer: few nodes and long jumps, the closest becomes the entry point, Middle layer, the closest becomes the entry point, Bottom layer: all vectors, Local search with ef candidates, k nearest.
+    Q(["Query<br/>vector"]) --> T["Top layer:<br/>few nodes,<br/>long jumps"]
+    T -->|"the closest becomes<br/>the entry point"| M["Middle layer"]
+    M -->|"the closest becomes<br/>the entry point"| B["Bottom layer:<br/>all vectors"]
+    B --> L["Local search with<br/>ef candidates"]
+    L --> R(["k nearest"])
+```
+
+In each layer, the search moves to the neighbor closest to the query until it finds none better; that node becomes the entry point for the layer below. In the last one, it keeps a list of **ef** candidates (ef_search) and explores their neighbors. A larger ef examines more nodes: recall goes up, and so does latency. The number of nodes visited grows roughly with the logarithm of the total, and that is what takes seconds down to milliseconds.
+
+The cost shows up in build time and memory. Inserting a vector means searching for its neighbors and rewiring the graph, which makes the initial load slow. Deleting usually just marks the node as removed: the graph still routes through it and degrades over time until a rebuild.
+
+## Memory and quantization
+
+Quantizing means storing each vector in fewer bits. Scalar quantization replaces each 4-byte number with a 1-byte integer (int8), within the range of values of each dimension. Binary quantization keeps only the sign of each number. For the catalog of 50 million 768-dimensional vectors, what stays in memory:
+
+| Storage format | Per vector | In memory | Effect on recall |
+|---|---|---|---|
+| **float32** (original) | 3 KB | 154 GB | Baseline |
+| **float16** | 1.5 KB | 77 GB | Almost none |
+| **int8** (scalar quantization) | 768 B | 38 GB | Small |
+| **Binary** (1 bit per dimension) | 96 B | 4.8 GB | Large, offset by rescoring |
+| **PQ** (96 one-byte codes) | 96 B | 4.8 GB | Medium, offset by rescoring |
+
+With M = 16, the HNSW graph adds another 100 to 200 bytes per vector (about 7 GB here), and IVF almost nothing. With binary vectors, the graph ends up weighing more than the vectors themselves. **Product quantization** (PQ) splits the 768 numbers into 96 chunks of 8; each chunk becomes the number (1 byte) of the most similar centroid, that is, the midpoint of a group, in a dictionary of 256 centroids learned from the data itself.
+
+The technique that makes strong compression usable is **rescoring**: the compressed index returns a longer list (say, 100 candidates), and the distance for those 100 is recomputed with the full vectors, which stay on disk. The index fits in memory, and only 100 full vectors are read per query. This is not the model-based reranking used in [RAG](../../ai/rag/): it simply redoes the same math at full precision.
+
+```mermaid
+flowchart LR
+    accTitle: How to choose a vector index
+    accDescr: Elements: Under 1 million vectors or a very selective filter?, yes, Exact search, no, Do vectors and graph fit in RAM?, yes, HNSW, no, Does compression solve it?, yes, HNSW with int8 or binary plus rescoring, no, IVF-PQ or on-disk graph.
+    N{"Under 1 million<br/>or very selective filter?"} -->|"yes"| FL["Exact search"]
+    N -->|"no"| MEM{"Do vectors and graph<br/>fit in RAM?"}
+    MEM -->|"yes"| HN["HNSW"]
+    MEM -->|"no"| CQ{"Does compression<br/>solve it?"}
+    CQ -->|"yes"| HQ["HNSW with int8 or<br/>binary + rescoring"]
+    CQ -->|"no"| DK["IVF-PQ or<br/>on-disk graph"]
+```
+
+## Filters
+
+Almost every real search has a filter: "only products in stock", "only from store 7", "only documents this user can see". The vector index knows nothing about those fields, and there are three ways to combine them:
+
+- **Filter after**: fetch a list of nearby candidates and discard the ones that fail. The index returns at most ef candidates (40 by default in pgvector). If only 10% of products are in store 7, about 4 remain, and the page asks for 10. In pgvector, iterative scans (since version 0.8, and on by default in newer ones) keep searching until the result is complete or a limit on scanned items is reached.
+- **Filter before**: apply the filter and run an exact search over what remains. Great when the filter is very selective (a few thousand items), expensive when it is not.
+- **Filter during**: the index only lets passing nodes into the result, but keeps walking the graph through those that fail. Dedicated vector databases and engines such as Elasticsearch do this. It works well with moderate filters; with very selective ones (1% of items or fewer), the search walks through many failing nodes before it collects k passing ones and slows down. So several of these databases switch to filtering before on their own when they estimate few items remain.
+
+For isolation between customers, the filter is not enough as a guarantee: a query that forgets it exposes another customer's data. It is also expensive when each customer is small, because it becomes a very selective filter, the hard case above. Partitioning the index by customer (one index or collection per customer, or per group of customers) solves both; see [multi-tenancy](../../security/multi-tenancy/).
+
+## Where to run it
+
+| Option | Examples | When it makes sense |
+|---|---|---|
+| **Extension of the database you already have** | pgvector on PostgreSQL | Up to tens of millions of vectors, with transactions and SQL filters next to the data |
+| **Search engine** | OpenSearch, Elasticsearch | When text search already exists and you want hybrid search in one place |
+| **Dedicated vector database** | Qdrant, Milvus, Weaviate | Hundreds of millions to billions, filtering during search, quantization and sharding built in |
+| **Library** | FAISS | In-memory indexes inside your service; saving, replicating, deleting and serving over the network are up to you |
+
+Scale comes from [sharding](../../data/sharding/) by id, which spreads the vectors. Since the neighbors can be on any shard, every query goes to all of them: each searches for its own top k, and a coordinator merges the results. Latency becomes that of the slowest shard.
+
+<Pitfall title="Measuring only latency">
+The index answers in 5 ms, and nobody measures how many results are right. A change in ef, in quantization or a new filter drops recall from 0.95 to 0.7 with no error at all. Keep a few hundred real queries with their exact answers (a *flat* search over the whole catalog) and measure recall@k on every change, alongside latency.
+</Pitfall>
+
+<Pitfall title="Switching embedding models gradually">
+Vectors from different models live in different spaces: the distance between a vector from the old model and one from the new model means nothing. Switching models requires re-embedding everything into a parallel index and flipping search over in one go, as in a data migration.
+</Pitfall>
+
+<Pitfall title="A filter that empties the result">
+The search asks for 10 results with the filter "in stock at store 7", the index returns the 40 nearest neighbors across the whole catalog, and only 3 pass the filter. The page shows 3 products, and it looks as if the store has little stock. Use iterative search or filtering during the search, or partition the index when the filter is always on the same field.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Search by meaning over millions of items with millisecond latency.',
+    'Recall, latency and memory can be tuned through parameters, without changing the application.',
+    'Quantization with rescoring cuts memory by 10 to 30 times while keeping good results; the full vectors stay on disk.',
+  ]}
+  cons={[
+    'The result is approximate: without measuring recall, quality drops silently.',
+    'Graph indexes need vectors and links in memory and are slow to build and update.',
+    'Filters and isolation between customers need their own design, unlike an ordinary WHERE.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Semantic search and RAG over millions of documents or products.',
+    'Similarity recommendations: items like the one the person viewed.',
+    'Detecting duplicates and near-duplicates in text or images.',
+    'Hybrid search, combined with keyword text search.',
+  ]}
+  avoid={[
+    'A few thousand vectors: exact search is fast and never wrong.',
+    'Lookups by exact value, code or range, which an ordinary index handles.',
+    'When the result must be exact and auditable, such as a business rule.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards cards={[
+  { q: 'What is recall@k in vector search?', a: 'The share of the k truly nearest neighbors that appears in the index\'s k results. It measures how much the approximate search gets wrong in exchange for speed.' },
+  { q: 'Why does a B-tree not work for finding neighbors among embeddings?', a: 'Because it orders values along a single dimension, and closeness in hundreds of dimensions has no single order. You need a dedicated structure, such as graphs (HNSW) or clustering (IVF).' },
+  { q: 'HNSW or IVF for 50 million vectors?', a: 'HNSW when vectors and graph fit in memory and recall at low latency matters most. IVF, usually with PQ, when memory is the limit and you accept slightly lower recall or examine more lists.' },
+  { q: 'What happens when you ask for 10 results with a filter that only 10% of items pass, filtering after the search?', a: 'The index returns the nearest candidates across the whole set, and only about a tenth pass: far fewer than 10 come back. The fix is iterative search, filtering during the search or partitioning the index by the filter field.' },
+]} />
+
+<Related slugs={['ai/rag', 'data/databases-indexing', 'data-advanced/choosing-database', 'data/sharding']} />
+
+## Further reading
+
+- Yu. A. Malkov and D. A. Yashunin, [*Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs*](https://arxiv.org/abs/1603.09320) (2016): the HNSW paper.
+- Hervé Jégou, Matthijs Douze and Cordelia Schmid, *Product Quantization for Nearest Neighbor Search*, IEEE TPAMI (2011): where PQ comes from.
+- Suhas Jayaram Subramanya et al., [*DiskANN: Fast Accurate Billion-point Nearest Neighbor Search on a Single Node*](https://proceedings.neurips.cc/paper/2019/hash/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Abstract.html) (NeurIPS 2019): the on-disk graph.
+- pgvector, [README](https://github.com/pgvector/pgvector): HNSW, IVFFlat, filters and iterative scans in PostgreSQL.
+- FAISS, [wiki](https://github.com/facebookresearch/faiss/wiki): index types and how to choose among them.

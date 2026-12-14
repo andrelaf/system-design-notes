@@ -40,7 +40,7 @@ O diagrama tem duas fases. Na **indexação**, feita antes e fora do caminho da 
 | **Divisão (chunking)** | Tamanho, sobreposição, respeitar seções | Trechos de algumas centenas de tokens, cortados em limites naturais (títulos, parágrafos) |
 | **Contexto do trecho** | Incluir título, seção e resumo do documento no trecho | Um trecho isolado ("o prazo é 30 dias") perde o sentido sem o contexto |
 | **Embeddings** | Modelo, dimensão, idioma | Avalie com perguntas reais do seu domínio |
-| **Busca** | Vetorial, textual (BM25, o ranqueamento por palavras-chave dos buscadores clássicos) ou híbrida | Híbrida combina significado com termos exatos (códigos, nomes) |
+| **Busca** | [Vetorial](../../databases/vector-search/), textual (BM25, o ranqueamento por palavras-chave dos buscadores clássicos) ou híbrida | Híbrida combina significado com termos exatos (códigos, nomes) |
 | **Filtros** | Permissões, data, tipo de documento | Aplique na própria busca, como pré-filtro; nunca recupere o que o usuário não pode ver |
 | **Reranking** | Reordenar os candidatos com um modelo mais preciso | Busque 50 a 100, reordene, mande os 5 a 20 melhores; modelos tendem a ignorar o que fica no meio de contextos longos |
 | **Geração** | Instruções para usar só o contexto e citar fontes | Permita "não encontrei" |
