@@ -229,5 +229,8 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Alerta-sentinela', def: 'Alerta que dispara sempre e é enviado a um serviço externo, que avisa o plantão quando ele para de chegar; detecta a queda do próprio sistema de alertas. Em inglês, dead man\'s switch.', see: 'case-studies/metrics-system' },
     { term: 'Transformação operacional (OT)', def: 'Técnica de edição colaborativa que ajusta a posição de cada edição contra as edições concorrentes já aplicadas, com a ordem definida por um servidor central.', see: 'case-studies/collaborative-editor' },
     { term: 'Reconciliação', def: 'Comparar periodicamente o resultado de dois caminhos que deveriam concordar, como o total em tempo real e uma recontagem em lote com as mesmas regras, e alertar quando divergem.', see: 'case-studies/ad-click-aggregation' },
+    { term: 'Request e limit', def: 'No Kubernetes, o request é a reserva que o agendador usa para posicionar o pod; o limit é o teto aplicado pelo kernel, que estrangula CPU e mata o processo que passa da memória.', see: 'infrastructure/kubernetes-resources' },
+    { term: 'Classe de QoS', def: 'Classificação de um pod no Kubernetes (Guaranteed, Burstable ou BestEffort) pela relação entre requests e limits; indica quem tende a ser despejado primeiro quando falta memória no nó.', see: 'infrastructure/kubernetes-resources' },
+    { term: 'TIME_WAIT', def: 'Estado em que fica, por cerca de 60 s no Linux, o lado que fechou uma conexão TCP primeiro; acumulado no cliente, esgota as portas locais.', see: 'infrastructure/tcp-in-production' },
   ]}
 />

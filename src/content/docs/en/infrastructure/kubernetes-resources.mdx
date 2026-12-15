@@ -1,0 +1,157 @@
+---
+title: Kubernetes resources and scheduling
+description: How requests and limits decide where a pod runs and what it can use, QoS classes and eviction, priority, bin packing and the layers of autoscaling.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In a Kubernetes cluster, each container declares two numbers per resource. The **request** is the reservation: the scheduler only places the pod on a node with that much room left, and the autoscaler measures usage relative to it. The **limit** is the ceiling, enforced by the kernel: CPU above it is throttled, memory above it kills the process. Together they set the **QoS class**, which predicts who loses first when a node runs out of memory: the kubelet evicts pods over their request first, and the kernel kills pods with no reservation first. On top of that, three layered **autoscalers** adjust replicas, sizes and nodes, and their combined delay determines how much headroom a service needs.
+</TLDR>
+
+## The problem
+
+The company's deployment template sets a request of 100m CPU (0.1 vCPU) and 128 MiB of memory, with no limit, and several services copied it, checkout included. By request, each pod is tiny: an 8-vCPU, 32 GiB node fits 80 of them on CPU alone. The scheduler places 40 pods on one such node, some of them checkout replicas, and reserves only 4 vCPUs and 5 GiB.
+
+On Black Friday, each pod uses 400m of CPU and 900 MiB of memory. The node would need 16 vCPUs and 36 GiB but has 8 and 32. Each pod gets half the CPU it needs, requests pile up and latency climbs. Memory runs out, and the kubelet (the Kubernetes agent on every node) starts **evicting** pods, removing them from the node to free memory. It starts with those using more than they requested, which is all of them.
+
+None of this is a Kubernetes bug. The scheduler decides based on requests, not actual usage: if the request is wrong, the packing is wrong too.
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: From a declared pod to a limited container
+    accDescr: Elements: Pod with requests and limits; in the Scheduler, Filters nodes where the request fits and Scores: spread or pack; on the Chosen node, Kubelet, cgroups enforce the limits and Running container.
+    P(["Pod<br/>requests and limits"])
+    subgraph AG["Scheduler"]
+        F["Filters nodes where<br/>the request fits"] --> SC["Scores: spread<br/>or pack"]
+    end
+    subgraph ND["Chosen node"]
+        K["Kubelet"] --> CG["cgroups enforce<br/>the limits"]
+        CG --> C(["Running<br/>container"])
+    end
+    P --> F
+    SC --> K
+```
+
+1. The **scheduler** adds up the requests of the pods already assigned to each node and discards nodes where the new pod does not fit. It also discards nodes that violate affinity rules (a pod's preferences for certain nodes or neighbors) and nodes with exclusion marks (*taints*) the pod does not tolerate.
+2. Among the rest, it **scores** them. The default is to spread: replicas in different zones and a preference for less busy nodes. Configured to do so, it does the opposite and packs pods tightly, to free up whole nodes.
+3. On the chosen node, the **kubelet** creates the container and translates the numbers into [cgroups](../containers-internals/): the CPU request becomes a weight for sharing CPU under contention, the CPU limit becomes a quota per period and the memory limit becomes the ceiling that, once exceeded, makes the kernel kill the process (the OOM killer).
+
+CPU and memory behave differently. **CPU is compressible**: without CPU, the process waits and slows down, but stays alive. **Memory is not**: you cannot take memory away from a process without killing it. That is why going over the CPU limit causes latency, and going over the memory limit causes a restart with exit code 137.
+
+## QoS classes and eviction
+
+Kubernetes classifies each pod by how its requests relate to its limits:
+
+| Class | Criterion | When the node runs out of memory |
+|---|---|---|
+| **Guaranteed** | Every container has request equal to limit, for CPU and memory | Evicted last |
+| **Burstable** | At least one request or limit, without being Guaranteed | Evicted earlier if over its request |
+| **BestEffort** | No requests or limits at all | Evicted first |
+
+When the node's free memory drops below the threshold (100 MiB by default), the kubelet picks who to evict in this order: first, pods whose usage **exceeds their request**, ranked by priority and then by how far over they are; only then pods within what they requested. The class does not enter the calculation directly, but it lets you predict the outcome. In practice, the memory request is a contract: pods that stay within it are almost never evicted.
+
+Eviction is not the same as **OOMKilled**. With OOMKilled, the container went over its own limit and restarts on the same node. With eviction, the node ran out of memory and the whole pod leaves. Its controller (a Deployment, for example) creates a replacement on another node, if there is room, and in-memory state and open connections are lost.
+
+## Right-sized requests and overcommit
+
+Requests should come from measurement, not guesses: CPU from normal usage; memory from the measured peak plus a margin, because it will equal the limit (see below). Requests that are too low stack pods on a node that cannot handle them, as in the problem above. Requests that are too high make the cluster "full" to the scheduler and empty in reality: it is common to see clusters with 70% of CPU reserved and 20% used, and the difference is pure cost.
+
+The sum of the pods' **limits** on a node can exceed its capacity, which is called **overcommit**. For CPU, that is acceptable: if every pod wants CPU at once, each gets a share proportional to its request. For memory, it is a bet: if everyone uses up to their limit, the node runs out and starts evicting. The safest recommendation is a **memory request equal to the limit** and a CPU request equal to measured usage. That does not make the pod Guaranteed unless CPU also has request equal to limit, but it is enough for the pod to almost never be evicted. There is no consensus on CPU limits: they protect neighbors from a runaway process, but throttle legitimate bursts even when the machine is idle (see the warning in the [containers](../containers-internals/) note).
+
+Requests also cause **fragmentation**. Three nodes with 1 free vCPU each add up to 3 free vCPUs, but a pod requesting 2 fits on none of them. Large, mixed-size pods fragment more; bigger nodes and similarly sized pods fragment less.
+
+## Priority and preemption
+
+Each pod can have a **priority class**. If a high-priority pod fits nowhere, the scheduler **preempts**: it evicts lower-priority pods from a node to make room. This protects the purchase path from a reporting job that filled the cluster. Preemption tries to honor **PodDisruptionBudgets** (the minimum number of replicas that must stay up during voluntary disruptions, such as draining a node for an upgrade or removing an idle node), but does not guarantee it if there is no other way.
+
+## Layered autoscaling
+
+```mermaid
+flowchart TB
+    accTitle: The autoscaling chain
+    accDescr: Elements: Load rises, HPA creates replicas in 15 to 30 s, Pods pending with no room, Node autoscaler, New node ready in 1 to 3 min, Image pulled and pod ready in seconds to minutes.
+    subgraph RP["Replicas"]
+        L(["Load rises"]) -->|"~15-30 s"| H["HPA creates<br/>replicas"]
+        H --> PD["Pods pending<br/>(no room)"]
+    end
+    subgraph NO["Nodes"]
+        CA["Node<br/>autoscaler"] -->|"~1-3 min"| NN["New node<br/>ready"]
+        NN -->|"seconds to minutes"| RD(["Image pulled<br/>and pod ready"])
+    end
+    PD --> CA
+```
+
+- **Replicas** (*HorizontalPodAutoscaler*, HPA): measures a metric, such as CPU usage **relative to the request**, and adjusts the replica count. To scale up, it acts on the first high reading, up to doubling replicas (or adding 4) every 15 s. To scale down, it uses the highest recommendation from the last 5 minutes, so it only shrinks after load stayed low the whole time.
+- **Size** (*VerticalPodAutoscaler*, VPA): an add-on installed separately, which watches historical usage and recommends or applies new requests. To apply them, it recreates the pod. Since version 1.35, Kubernetes can change a running pod's CPU and memory without recreating it, but the VPA's integration with that feature is still in progress, and the QoS class set at creation does not change.
+- **Nodes** (the cluster autoscaler, or Karpenter, an alternative that picks the machine type to fit): when pods are pending for lack of room, it adds nodes; when nodes are underused, it moves their pods and removes the node, honoring PodDisruptionBudgets. It also counts by requests: an "underused" node is one with few requests, not one with little usage.
+
+The layers affect each other. The HPA measures relative to the request. If the VPA raises the request, "utilization" drops and the HPA removes replicas. With fewer replicas, each pod uses more, the VPA raises the request again, and the loop repeats. That is why the HPA and VPA should never adjust the same metric.
+
+The whole chain takes minutes: the HPA reacts in 15 to 30 s, a new node takes 1 to 3 min, and pulling the image and starting the pod add seconds to minutes. A spike that grows in seconds needs **headroom**: extra replicas, or low-priority **placeholder pods** that only hold space and give it up when real pods arrive. [Queueing theory](../../performance/queueing-theory/) explains why the utilization target has to stay well below 100%.
+
+<Pitfall title="A request copied from another service">
+The request comes from a template or another service, not from measurement. The scheduler stacks pods on a node that cannot handle real usage, and the first spike brings CPU contention and evictions. Measure usage under normal load (the VPA in recommendation mode helps) and revisit requests after every significant change.
+</Pitfall>
+
+<Pitfall title="Pods with no memory request">
+With no request and no limit, pods end up BestEffort; with a minimal request inherited from a namespace default, they are close to it. The node accepts more pods than fit, and when memory gets tight they are evicted first, in a cascade, and get rescheduled onto other nodes that also get tight. Set the memory request equal to the limit for important services.
+</Pitfall>
+
+<Pitfall title="Autoscaling with no headroom">
+The HPA targets 70% CPU and the cluster runs with no spare nodes. A spike arrives in 20 seconds, the HPA creates replicas, they sit pending, and the new node is only ready 3 minutes later. Until then, the service has to cope with the pods it already had. Size headroom for the whole chain, not just the HPA.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Requests give the scheduler a simple, predictable calculation for packing pods.',
+    'QoS classes and priorities decide in advance who suffers when resources run short.',
+    'The autoscaling layers adjust replicas, sizes and nodes without manual intervention.',
+  ]}
+  cons={[
+    'The scheduler trusts requests: wrong numbers lead to overloaded or idle nodes.',
+    'A memory request equal to the limit wastes memory the pod would only use at peak.',
+    'The autoscaling chain takes minutes, and the layers interfere with each other.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Memory request equal to the limit for services that must not be evicted.',
+    'CPU request from measured usage, revisited with the VPA in recommendation mode.',
+    'Priority classes to separate the critical path from jobs and tooling.',
+    'A PodDisruptionBudget on every service with more than one replica.',
+  ]}
+  avoid={[
+    'Pods with no requests in production, which become BestEffort.',
+    'HPA and VPA adjusting the same metric on the same workload.',
+    'Tight CPU limits on latency-sensitive services, without measuring throttling.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the difference between a request and a limit?', a: 'The request is the reservation the scheduler uses to decide where the pod fits. The limit is the ceiling enforced by the kernel: CPU above it is throttled and memory above it kills the process.' },
+    { q: 'Why does the HPA remove replicas when the VPA raises the request?', a: 'Because the HPA measures usage relative to the request: with a bigger request, the same load looks smaller and it removes replicas, which overloads the remaining ones and leads the VPA to raise the request again.' },
+    { q: 'HPA or VPA?', a: 'HPA when the service scales by adding replicas, with a metric that grows with load. VPA to right-size each pod, or for services that cannot scale horizontally. Do not use both on the same metric.' },
+    { q: 'A node runs out of memory. Which pods go first?', a: 'Those using more memory than they requested, ranked by priority and then by how far over they are. Pods within their request, such as Guaranteed ones, go last.' },
+  ]}
+/>
+
+<Related slugs={['infrastructure/containers-internals', 'infrastructure/reconciliation-loop', 'performance/scalability', 'performance/queueing-theory']} />
+
+## Further reading
+
+- Kubernetes, [*Resource Management for Pods and Containers*](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/): requests, limits and how the kubelet enforces them.
+- Kubernetes, [*Pod Quality of Service Classes*](https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/): the criteria for each class.
+- Kubernetes, [*Node-pressure Eviction*](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/): thresholds and eviction order.
+- Kubernetes, [*Pod Priority and Preemption*](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/): priority classes and what preemption honors.
+- Kubernetes, [*Horizontal Pod Autoscaling*](https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/): the algorithm, metrics and scale-up and scale-down behavior.
+- Kubernetes, [*Node Autoscaling*](https://kubernetes.io/docs/concepts/cluster-administration/node-autoscaling/): how the cluster adds and removes nodes.

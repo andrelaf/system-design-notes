@@ -1,0 +1,142 @@
+---
+title: TCP em produção
+description: "O TCP por baixo das chamadas entre serviços: ciclo de vida da conexão, timeouts de ociosidade, tamanho de pool, congestionamento e latência escondida."
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quase toda chamada entre serviços passa por uma conexão TCP, e muitos erros "aleatórios" de produção vêm de detalhes dela. Uma conexão tem **ciclo de vida**: quem fecha primeiro fica com o estado TIME_WAIT. Ela atravessa **equipamentos no caminho** (balanceadores, NAT, firewalls), cada um com seu próprio timeout de ociosidade, e em cada trecho quem reaproveita a conexão precisa desistir antes de quem a recebe. O **tamanho do pool** se calcula pela vazão e pela latência, e se multiplica pelas réplicas. E esperas internas do TCP, como o controle de congestionamento, as retransmissões e a interação entre o algoritmo de Nagle e o ACK atrasado, explicam boa parte da **latência de cauda** (as chamadas mais lentas, medidas pelo p99 e pelo p99,9).
+</TLDR>
+
+## O problema
+
+O checkout chama o serviço de pagamentos por um balanceador de rede (L4, como o NLB da AWS), com um pool de conexões que mantém até 50 conexões abertas por até 10 minutos. Toda manhã, as primeiras chamadas falham com "connection reset by peer", e o erro some sozinho em poucos segundos. Durante o dia, cerca de 0,1% das chamadas leva exatamente 200 ms a mais que o normal.
+
+Os dois sintomas têm causa no TCP. O balanceador esquece conexões ociosas depois de 350 segundos, e o pool, que as guardava por 10 minutos, reaproveita conexões que já não existem do outro lado. Os 200 ms são o tempo mínimo que o Linux espera para retransmitir um pacote perdido quando nada depois dele denuncia a perda.
+
+## Como funciona
+
+```mermaid
+sequenceDiagram
+    accTitle: Ciclo de vida de uma conexão TCP
+    accDescr: Sequência entre Cliente e Servidor: SYN, SYN-ACK, ACK (1 RTT), requisições e respostas reaproveitando a conexão, FIN do cliente, ACK e FIN do servidor na mesma mensagem, ACK do cliente. O cliente, que fechou primeiro, fica em TIME_WAIT por cerca de 60 s no Linux.
+    participant C as Cliente
+    participant S as Servidor
+    C->>S: SYN
+    S-->>C: SYN-ACK
+    C->>S: ACK (1 RTT gasto)
+    C->>S: requisição 1
+    S-->>C: resposta 1
+    C->>S: requisição 2 (mesma conexão)
+    S-->>C: resposta 2
+    C->>S: FIN (cliente fecha primeiro)
+    S-->>C: ACK e FIN
+    C->>S: ACK
+    Note over C: TIME_WAIT por ~60 s
+```
+
+1. O **aperto de mão em três vias** gasta um RTT (ida e volta) antes do primeiro byte útil; com TLS 1.3, mais um (com TLS 1.2, mais dois). Reaproveitar a conexão evita pagar isso a cada chamada (ver [redes](../../foundations/networking/)).
+2. Durante a vida da conexão, o TCP controla quanto pode enviar sem confirmação: a **janela de congestionamento**, que começa pequena e cresce enquanto não há perda.
+3. Quem fecha primeiro fica em **TIME_WAIT**. Isso garante que pacotes atrasados da conexão antiga não sejam confundidos com os de uma conexão nova entre as mesmas portas. A especificação sugere 4 minutos (duas vezes o tempo máximo de vida de um pacote); o Linux usa 60 s fixos.
+
+## Quem fica com o TIME_WAIT
+
+TIME_WAIT não é erro: é o custo de fechar uma conexão. O problema é onde ele se acumula. Um cliente que abre e fecha uma conexão por chamada, a 500 chamadas por segundo para o mesmo destino, mantém cerca de 30 mil conexões em TIME_WAIT, acima das ~28 mil portas locais que o Linux oferece por padrão para cada destino (o mesmo esgotamento de portas efêmeras da nota de [redes](../../foundations/networking/)).
+
+A solução é estrutural, não um ajuste do kernel: **reaproveitar conexões** com pools e keep-alive, para que o fechamento seja raro, e criar o cliente HTTP uma vez por processo, não uma vez por requisição. Se o servidor fecha primeiro, como muitos servidores HTTP fazem com conexões ociosas, o TIME_WAIT fica do lado dele. Ali ele custa só um pouco de memória: o servidor não gasta uma porta por conexão, porque todas usam a porta de escuta e se distinguem pelo IP e pela porta do cliente.
+
+## Timeouts de ociosidade no caminho
+
+```mermaid
+flowchart LR
+    accTitle: Timeouts de ociosidade ao longo do caminho
+    accDescr: Elementos: Pool do cliente descarta ociosas em 30 s, Balanceador (ALB 60 s, NLB 350 s), NAT ou firewall com timeout próprio, Servidor fecha ociosas em 75 s, acima dos 60 s do ALB. Regra: em cada trecho, quem reaproveita a conexão desiste antes.
+    PC(["Pool do cliente<br/>descarta ociosas em 30 s"]) --> LB["Balanceador<br/>ALB: 60 s · NLB: 350 s"]
+    LB --> NF["NAT ou firewall<br/>timeout próprio"]
+    NF --> SV(["Servidor fecha ociosas<br/>em 75 s (acima do ALB)"])
+```
+
+Uma conexão ociosa não troca pacotes, mas cada equipamento do caminho guarda o estado dela numa tabela, e cada um tem um prazo para descartá-lo. Os balanceadores da AWS são um exemplo: o de aplicação (ALB) fecha conexões ociosas em 60 segundos por padrão, e o de rede (NLB) esquece fluxos TCP ociosos em 350 segundos, sem avisar as pontas. Quando o cliente volta a usar a conexão, recebe um reset.
+
+A regra é que **quem reaproveita a conexão desista primeiro**. O pool do cliente descarta conexões ociosas antes do menor timeout do caminho. Um balanceador L7, como o ALB, termina o TCP e abre conexões próprias até o servidor (ver [balanceamento](../../architecture/load-balancing/)). Nesse segundo trecho, quem reaproveita é o balanceador, então o servidor precisa fechar as ociosas depois dele. Se fechar antes, o balanceador às vezes envia uma requisição numa conexão que o servidor acabou de fechar, e o cliente recebe um 502.
+
+Quando o caminho é desconhecido, mensagens de keep-alive periódicas mantêm a conexão viva nos equipamentos que as contam como atividade. Podem ser do TCP ou da aplicação, como os PINGs do HTTP/2. O keep-alive do TCP no Linux só começa após 2 horas ociosas, então precisa ser configurado abaixo do menor timeout do caminho. Mesmo assim, o cliente deve tratar uma falha na primeira escrita numa conexão reaproveitada como algo a repetir numa conexão nova, desde que a chamada seja [idempotente](../../communication/sync-apis/).
+
+## Tamanho do pool
+
+O número de conexões em uso ao mesmo tempo segue a [Lei de Little](../../performance/littles-law/): vazão vezes latência. Um serviço que faz 2.000 chamadas por segundo ao banco, com 5 ms cada, usa em média 10 conexões. Um pool de 20 dá folga para rajadas; um pool de 200 só esconde problemas e consome recursos do servidor.
+
+O número que importa para o servidor é o total: o pool **vezes as réplicas**. Com 200 réplicas e pool de 20, o banco recebe 4.000 conexões, e um PostgreSQL configurado para 500 recusa as que passam disso. No PostgreSQL, cada conexão é um processo com memória própria. A saída é um **proxy de conexões** entre os serviços e o banco, que multiplexa milhares de conexões de clientes em poucas dezenas de conexões reais.
+
+## Congestionamento e latência escondida
+
+- **Partida lenta**: a janela começa em 10 segmentos (pacotes TCP de até ~1.460 bytes de dados), cerca de 14 KB, e dobra a cada RTT sem perda. Uma resposta de 14 KB sai num RTT; uma de 1 MB numa conexão nova leva cerca de 7. Conexões reaproveitadas pulam essa subida, desde que estejam em uso: por padrão, o Linux volta a janela ao início quando a conexão fica ociosa.
+- **CUBIC e BBR**: o CUBIC, padrão no Linux, reduz a janela quando há perda de pacotes. O BBR estima a banda e o RTT do caminho e envia nesse ritmo, o que rende mais em links longos com perda aleatória, como entre continentes ou em redes móveis.
+- **Retransmissão**: quando há pacotes depois do perdido, o receptor avisa a falta e o TCP reenvia em cerca de 1 RTT. Se o pacote perdido é o último de uma requisição pequena, nada denuncia a perda, e o remetente espera o **tempo de retransmissão** (RTO, o cronômetro de reenvio), que no Linux tem mínimo de 200 ms. Num datacenter com RTT de 0,5 ms, essa única perda transforma uma chamada de 1 ms numa de 200 ms. Com perdas raras, isso aparece nos percentis mais altos, como o p99,9.
+- **Nagle e ACK atrasado**: o algoritmo de Nagle segura pacotes pequenos até receber a confirmação do anterior, e o receptor atrasa confirmações para agrupá-las. Juntos, eles se esperam. O cliente envia o cabeçalho e segura o corpo até receber o ACK. O servidor não responde a uma requisição incompleta e, por isso, só envia o ACK quando o cronômetro de atraso vence: 40 ms no Linux, até 200 ms em outros sistemas. Protocolos de requisição e resposta desligam o Nagle (`TCP_NODELAY`), e a maioria das bibliotecas HTTP já faz isso.
+- **Fila de conexões à espera** (*accept queue*): o kernel guarda ali as conexões com aperto de mão completo até a aplicação aceitá-las. Se a aplicação aceita devagar, por exemplo com o laço de eventos ocupado, a fila enche, e o kernel passa a descartar SYNs, o primeiro pacote do aperto de mão. O cliente reenvia o SYN depois de 1 s e dobra a espera a cada tentativa (2 s, depois 4 s). Em rajadas, isso aparece como latências extras de exatamente 1 s, 3 s e 7 s.
+
+<Pitfall title="Pool mais paciente que o balanceador">
+O pool guarda conexões ociosas por 10 minutos, e o balanceador as esquece em 350 segundos. Depois de qualquer período calmo, as primeiras chamadas usam conexões mortas e falham com reset. Configure o tempo de ociosidade do pool abaixo do menor timeout do caminho e repita numa conexão nova as chamadas idempotentes que falham na primeira escrita.
+</Pitfall>
+
+<Pitfall title="Pool multiplicado pelas réplicas">
+Cada réplica tem um pool de 50 conexões para o banco, o que parece pouco. O autoescalador sobe de 20 para 120 réplicas num pico, e o banco passa de 1.000 para 6.000 conexões, recusa as novas e fica lento com a memória gasta pelas conexões que já existem. Dimensione o pool pela Lei de Little, multiplique pelo número máximo de réplicas e use um proxy de conexões.
+</Pitfall>
+
+<Pitfall title="Servidor que fecha antes do balanceador">
+O servidor fecha conexões ociosas em 30 s, e o ALB as mantém por 60 s. De vez em quando, o ALB envia uma requisição numa conexão que o servidor acabou de fechar, e o cliente recebe um 502 que não aparece nos logs da aplicação. Configure o keep-alive do servidor acima do timeout de ociosidade do balanceador.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Conexões reaproveitadas eliminam o custo de aperto de mão, TLS e partida lenta.',
+    'Pools dimensionados pela Lei de Little protegem o servidor de excesso de conexões.',
+    'Entender retransmissões e Nagle explica latências de cauda sem precisar trocar a infraestrutura.',
+  ]}
+  cons={[
+    'Conexões longas atravessam equipamentos com timeouts que precisam ser conhecidos e coordenados.',
+    'Proxies de conexão em modo transação impedem recursos de sessão, como prepared statements e SET.',
+    'Ajustes de kernel e de congestionamento são específicos do ambiente e fáceis de errar.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Pools de conexões e keep-alive em toda chamada frequente entre serviços.',
+    'Tempo de ociosidade do pool menor que o timeout de qualquer equipamento no caminho.',
+    'Proxy de conexões na frente de bancos acessados por muitas réplicas.',
+    'BBR em servidores que enviam muito dado por links longos ou com perda.',
+  ]}
+  avoid={[
+    'Criar um cliente HTTP ou uma conexão por requisição.',
+    'Aumentar o pool para resolver latência, sem medir onde está o tempo.',
+    'Ajustar parâmetros do kernel copiados da internet sem entender o efeito.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é o estado TIME_WAIT?', a: 'O estado em que fica, por cerca de 60 s no Linux, o lado que fechou a conexão primeiro. Ele impede que pacotes atrasados da conexão antiga sejam aceitos por uma nova entre as mesmas portas.' },
+    { q: 'Por que o pool do cliente deve descartar conexões ociosas antes do balanceador?', a: 'Porque o balanceador esquece conexões ociosas sem avisar as pontas. Se o pool as guarda por mais tempo, reaproveita conexões mortas e a chamada falha com reset.' },
+    { q: 'CUBIC ou BBR?', a: 'CUBIC, o padrão do Linux, reage a perdas e funciona bem em redes de datacenter. BBR mede banda e RTT e rende mais em links longos ou com perda aleatória, como entre continentes ou em redes móveis.' },
+    { q: '0,1% das chamadas dentro do datacenter leva 200 ms a mais. O que suspeitar?', a: 'De retransmissões por tempo: a perda do último pacote de uma chamada pequena só é corrigida pelo tempo mínimo de retransmissão do Linux, 200 ms, muito acima do RTT local. Verifique contadores de retransmissão e perdas na rede.' },
+  ]}
+/>
+
+<Related slugs={['foundations/networking', 'architecture/load-balancing', 'performance/littles-law', 'infrastructure/io-models']} />
+
+## Para aprofundar
+
+- IETF, [*RFC 9293: Transmission Control Protocol*](https://www.rfc-editor.org/rfc/rfc9293): a especificação atual do TCP, incluindo estados e TIME_WAIT.
+- IETF, [*RFC 6298: Computing TCP's Retransmission Timer*](https://www.rfc-editor.org/rfc/rfc6298): o cálculo do RTO e o reenvio de SYN.
+- IETF, [*RFC 6928: Increasing TCP's Initial Window*](https://www.rfc-editor.org/rfc/rfc6928): a janela inicial de 10 segmentos.
+- IETF, [*RFC 9438: CUBIC*](https://www.rfc-editor.org/rfc/rfc9438): o controle de congestionamento padrão no Linux.
+- IETF, [*BBR Congestion Control*](https://datatracker.ietf.org/doc/draft-ietf-ccwg-bbr/): o rascunho que especifica o BBR.
+- AWS, [*Network Load Balancer: idle timeout*](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/update-idle-timeout.html): um exemplo concreto de timeout de ociosidade no caminho.

@@ -1,0 +1,157 @@
+---
+title: Recursos e agendamento no Kubernetes
+description: Como requests e limits decidem onde um pod roda e o que ele pode usar, classes de QoS e despejo, prioridade, empacotamento e as camadas de autoescala.
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Num cluster Kubernetes, cada container declara dois números por recurso. O **request** é a reserva: o agendador só põe o pod num nó que tenha esse espaço livre, e o autoescalador mede o uso em relação a ele. O **limit** é o teto, aplicado pelo kernel: CPU acima dele é estrangulada, memória acima dele mata o processo. A combinação dos dois define a **classe de QoS**, que antecipa quem perde primeiro quando falta memória no nó: o kubelet despeja antes quem passou do request, e o kernel mata antes os pods sem reserva. Por cima disso, três **autoescaladores** em camadas ajustam réplicas, tamanhos e nós, e o tempo somado deles define quanta folga o serviço precisa ter.
+</TLDR>
+
+## O problema
+
+O modelo de deploy da empresa traz request de 100m de CPU (0,1 vCPU) e 128 MiB de memória, sem limit, e vários serviços o copiaram, inclusive o checkout. Pelo request, cada pod é minúsculo: num nó de 8 vCPUs e 32 GiB cabem 80 deles só pela CPU. O agendador põe 40 pods num desses nós, entre eles réplicas do checkout, e reserva só 4 vCPUs e 5 GiB.
+
+Na Black Friday, cada pod usa 400m de CPU e 900 MiB de memória. O nó precisaria de 16 vCPUs e 36 GiB, mas tem 8 e 32. Cada pod recebe metade da CPU de que precisa, as requisições se acumulam e a latência dispara. A memória acaba, e o kubelet (o agente do Kubernetes em cada nó) começa a **despejar** pods, isto é, removê-los do nó para liberar memória. Os primeiros são os que usam mais do que pediram, ou seja, todos.
+
+Nada disso é bug do Kubernetes. O agendador decide pelos requests, não pelo uso real: se o request está errado, o empacotamento sai errado junto.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Do pod declarado ao container limitado
+    accDescr: Elementos: Pod com requests e limits; no Agendador, Filtra nós onde o request cabe e Pontua: espalhar ou empacotar; no Nó escolhido, Kubelet, cgroups aplicam os limits e Container rodando.
+    P(["Pod<br/>requests e limits"])
+    subgraph AG["Agendador"]
+        F["Filtra nós onde<br/>o request cabe"] --> SC["Pontua: espalhar<br/>ou empacotar"]
+    end
+    subgraph ND["Nó escolhido"]
+        K["Kubelet"] --> CG["cgroups aplicam<br/>os limits"]
+        CG --> C(["Container<br/>rodando"])
+    end
+    P --> F
+    SC --> K
+```
+
+1. O **agendador** soma os requests dos pods já atribuídos a cada nó e descarta os nós em que o novo pod não cabe. Também descarta os nós que violam regras de afinidade (preferências do pod por certos nós ou vizinhos) e os que têm marcas de exclusão (*taints*) que o pod não tolera.
+2. Entre os que sobraram, ele **pontua**. O padrão é espalhar: réplicas em zonas diferentes e preferência por nós menos ocupados. Configurado para isso, ele faz o contrário e empacota os pods, para liberar nós inteiros.
+3. No nó escolhido, o **kubelet** cria o container e traduz os números em [cgroups](../containers-internals/): o request de CPU vira um peso na divisão da CPU quando há disputa, o limit de CPU vira uma cota por período e o limit de memória vira o teto que, se ultrapassado, faz o kernel matar o processo (o OOM killer).
+
+CPU e memória se comportam de formas diferentes. **CPU é compressível**: sem CPU, o processo espera e fica mais lento, mas continua vivo. **Memória não é**: não dá para tirar memória de um processo sem matá-lo. Por isso, passar do limit de CPU gera latência, e passar do limit de memória gera um reinício com código 137.
+
+## Classes de QoS e despejo
+
+O Kubernetes classifica cada pod pela relação entre requests e limits:
+
+| Classe | Critério | Quando falta memória no nó |
+|---|---|---|
+| **Guaranteed** | Todos os containers com request igual ao limit, para CPU e memória | Despejado por último |
+| **Burstable** | Pelo menos um request ou limit, sem ser Guaranteed | Despejado antes se estiver acima do request |
+| **BestEffort** | Nenhum request nem limit | Despejado primeiro |
+
+Quando a memória livre do nó cai abaixo do limiar (100 MiB por padrão), o kubelet escolhe quem despejar nesta ordem: primeiro os pods cujo uso **passa do request**, ordenados pela prioridade e depois pelo tamanho do excesso; só depois os que estão dentro do que pediram. A classe não entra na conta diretamente, mas permite prever o resultado. Na prática, o request de memória é um contrato: quem fica dentro dele quase nunca é despejado.
+
+Despejo não é o mesmo que **OOMKilled**. No OOMKilled, o container passou do próprio limit e reinicia no mesmo nó. No despejo, o nó ficou sem memória e o pod inteiro sai. O controlador (um Deployment, por exemplo) cria um substituto em outro nó, se houver espaço, e o estado em memória e as conexões abertas se perdem.
+
+## Requests certos e sobrealocação
+
+O request deve vir de medição, não de palpite: o de CPU, pelo uso normal; o de memória, pelo pico medido com margem, porque ele vai ser igual ao limit (ver abaixo). Requests baixos demais empilham pods num nó que não os aguenta, como no problema acima. Requests altos demais deixam o cluster "cheio" pelo agendador e vazio pelo uso real: é comum ver clusters com 70% de CPU reservada e 20% usada, e a diferença é custo puro.
+
+A soma dos **limits** dos pods de um nó pode passar da capacidade dele, o que se chama **sobrealocação** (*overcommit*). Com CPU, isso é aceitável: se todos quiserem CPU ao mesmo tempo, cada um recebe a fatia proporcional ao seu request. Com memória, é uma aposta: se todos usarem até o limit, o nó fica sem memória e começa a despejar. A recomendação mais segura é **request de memória igual ao limit** e request de CPU igual ao uso medido. Isso não torna o pod Guaranteed, a menos que a CPU também tenha request igual ao limit, mas já basta para ele quase nunca ser despejado. Sobre o limit de CPU não há consenso: ele protege vizinhos de um processo descontrolado, mas estrangula rajadas legítimas mesmo com a máquina ociosa (ver o alerta na nota de [containers](../containers-internals/)).
+
+Requests também causam **fragmentação**. Três nós com 1 vCPU livre cada somam 3 vCPUs livres, mas um pod que pede 2 não cabe em nenhum. Pods grandes e heterogêneos fragmentam mais; nós maiores e pods de tamanhos parecidos fragmentam menos.
+
+## Prioridade e preempção
+
+Cada pod pode ter uma **classe de prioridade**. Se um pod de alta prioridade não cabe em lugar nenhum, o agendador faz **preempção**: despeja pods de prioridade menor num nó para abrir espaço. Isso protege o caminho de compra contra um job de relatório que ocupou o cluster. A preempção tenta respeitar os **PodDisruptionBudgets** (o mínimo de réplicas que precisa ficar de pé durante interrupções voluntárias, como esvaziar um nó para atualização ou remover um nó ocioso), mas não garante isso se não houver outra saída.
+
+## Autoescala em camadas
+
+```mermaid
+flowchart TB
+    accTitle: Cadeia da autoescala
+    accDescr: Elementos: Carga sobe, HPA cria réplicas em 15 a 30 s, Pods pendentes sem espaço, Autoescalador de nós, Nó novo pronto em 1 a 3 min, Imagem baixada e pod pronto em segundos a minutos.
+    subgraph RP["Réplicas"]
+        L(["Carga sobe"]) -->|"~15-30 s"| H["HPA cria<br/>réplicas"]
+        H --> PD["Pods pendentes<br/>(sem espaço)"]
+    end
+    subgraph NO["Nós"]
+        CA["Autoescalador<br/>de nós"] -->|"~1-3 min"| NN["Nó novo<br/>pronto"]
+        NN -->|"segundos a minutos"| RD(["Imagem baixada<br/>e pod pronto"])
+    end
+    PD --> CA
+```
+
+- **Réplicas** (*HorizontalPodAutoscaler*, HPA): mede uma métrica, como o uso de CPU **em relação ao request**, e ajusta o número de réplicas. Para subir, ele age já na primeira leitura alta, até dobrar as réplicas (ou somar 4) a cada 15 s. Para descer, usa a maior recomendação dos últimos 5 minutos: só reduz se a carga ficou baixa o tempo todo, para não oscilar.
+- **Tamanho** (*VerticalPodAutoscaler*, VPA): um complemento instalado à parte, que observa o uso histórico e recomenda ou aplica requests novos. Para aplicar, recria o pod. Desde a versão 1.35, o Kubernetes muda CPU e memória de um pod em execução sem recriá-lo, mas a integração do VPA com esse recurso ainda está em andamento, e a classe de QoS definida na criação não muda.
+- **Nós** (o autoescalador de cluster ou o Karpenter, uma alternativa que escolhe o tipo de máquina sob medida): quando há pods pendentes por falta de espaço, cria nós; quando nós ficam subutilizados, move os pods e remove o nó, respeitando os PodDisruptionBudgets. A conta dele também é feita por requests: um nó "subutilizado" é um nó com poucos requests, não com pouco uso.
+
+As camadas se afetam. O HPA mede em relação ao request. Se o VPA aumenta o request, a "utilização" cai e o HPA reduz réplicas. Com menos réplicas, cada pod usa mais, o VPA aumenta o request de novo, e o ciclo se repete. Por isso, HPA e VPA nunca devem ajustar a mesma métrica.
+
+A cadeia inteira leva minutos: o HPA reage em 15 a 30 s, o nó novo leva de 1 a 3 min, e baixar a imagem e iniciar o pod somam de segundos a minutos. Um pico que cresce em segundos precisa de **folga**: réplicas acima do necessário ou **pods de reserva**, de baixa prioridade, que só ocupam espaço e cedem o lugar quando os pods de verdade chegam. A [teoria das filas](../../performance/queueing-theory/) explica por que o alvo de utilização precisa ficar longe de 100%.
+
+<Pitfall title="Request copiado de outro serviço">
+O request vem de um modelo ou de outro serviço, não de medição. O agendador empilha pods num nó que não aguenta o uso real, e o primeiro pico gera disputa de CPU e despejos. Meça o uso em carga normal (o VPA em modo de recomendação ajuda) e revise os requests a cada mudança relevante.
+</Pitfall>
+
+<Pitfall title="Pods sem request de memória">
+Sem request nem limit, os pods ficam como BestEffort; com um request mínimo herdado de um padrão do namespace, ficam quase isso. O nó aceita mais pods do que cabe, e, quando a memória aperta, eles são os primeiros despejados, em cascata, e se reagendam em outros nós que também ficam apertados. Defina request de memória igual ao limit para serviços importantes.
+</Pitfall>
+
+<Pitfall title="Autoescala sem folga">
+O HPA está configurado para 70% de CPU e o cluster roda sem nós sobrando. Um pico chega em 20 segundos, o HPA cria réplicas, elas ficam pendentes, e o nó novo só fica pronto 3 minutos depois. Até lá, o serviço se vira com os pods que já tinha. Dimensione a folga pelo tempo da cadeia inteira, não só do HPA.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Requests dão ao agendador uma conta simples e previsível para empacotar pods.',
+    'Classes de QoS e prioridades decidem de antemão quem sofre quando falta recurso.',
+    'As camadas de autoescala ajustam réplicas, tamanhos e nós sem intervenção manual.',
+  ]}
+  cons={[
+    'O agendador confia nos requests: números errados geram nós sobrecarregados ou ociosos.',
+    'Request de memória igual ao limit desperdiça a memória que o pod só usaria nos picos.',
+    'A cadeia de autoescala leva minutos, e as camadas interferem umas nas outras.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Request de memória igual ao limit em serviços que não podem ser despejados.',
+    'Request de CPU pelo uso medido, revisado com o VPA em modo de recomendação.',
+    'Classes de prioridade para separar o caminho crítico de jobs e ferramentas.',
+    'PodDisruptionBudget em todo serviço com mais de uma réplica.',
+  ]}
+  avoid={[
+    'Pods sem request em produção, que viram BestEffort.',
+    'HPA e VPA ajustando a mesma métrica no mesmo workload.',
+    'Limit de CPU apertado em serviços sensíveis a latência, sem medir o estrangulamento.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual a diferença entre request e limit?', a: 'O request é a reserva que o agendador usa para decidir onde o pod cabe. O limit é o teto aplicado pelo kernel: CPU acima dele é estrangulada e memória acima dele mata o processo.' },
+    { q: 'Por que o HPA reduz réplicas quando o VPA aumenta o request?', a: 'Porque o HPA mede o uso em relação ao request: com request maior, a mesma carga parece menor e ele remove réplicas, o que sobrecarrega as restantes e leva o VPA a aumentar o request de novo.' },
+    { q: 'HPA ou VPA?', a: 'HPA quando o serviço escala adicionando réplicas, com uma métrica que cresce com a carga. VPA para acertar o tamanho de cada pod, ou para serviços que não escalam horizontalmente. Não use os dois sobre a mesma métrica.' },
+    { q: 'O nó fica sem memória. Quais pods saem primeiro?', a: 'Os que usam mais memória do que pediram, ordenados pela prioridade e depois pelo tamanho do excesso. Pods dentro do request, como os Guaranteed, saem por último.' },
+  ]}
+/>
+
+<Related slugs={['infrastructure/containers-internals', 'infrastructure/reconciliation-loop', 'performance/scalability', 'performance/queueing-theory']} />
+
+## Para aprofundar
+
+- Kubernetes, [*Resource Management for Pods and Containers*](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/): requests, limits e como o kubelet os aplica.
+- Kubernetes, [*Pod Quality of Service Classes*](https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/): critérios de cada classe.
+- Kubernetes, [*Node-pressure Eviction*](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/): limiares e ordem de despejo.
+- Kubernetes, [*Pod Priority and Preemption*](https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/): classes de prioridade e o que a preempção respeita.
+- Kubernetes, [*Horizontal Pod Autoscaling*](https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/): algoritmo, métricas e comportamento de subida e descida.
+- Kubernetes, [*Node Autoscaling*](https://kubernetes.io/docs/concepts/cluster-administration/node-autoscaling/): como o cluster cria e remove nós.
