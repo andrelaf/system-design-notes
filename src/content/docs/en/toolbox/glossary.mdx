@@ -224,5 +224,8 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Virtual waiting room', def: 'A queue at the entrance of a system that admits users, through signed tokens, at the pace the backend can handle during a spike.', see: 'case-studies/ticketing' },
     { term: 'Hinted handoff', def: 'When a replica is down, another node keeps the write with a hint saying who owns it and delivers it when the replica returns.', see: 'case-studies/distributed-kv' },
     { term: 'Tombstone', def: 'A "deleted" marker written instead of removing the data, so lagging replicas do not spread it back; it is dropped after a grace period.', see: 'case-studies/distributed-kv' },
+    { term: 'Cardinality (metrics)', def: 'The number of distinct time series, that is, of combinations of label values; it drives the memory and cost of a metrics system.', see: 'case-studies/metrics-system' },
+    { term: 'Downsampling', def: 'Replacing high-resolution samples with aggregates over larger windows (minimum, maximum, sum and count) so long periods can be queried cheaply.', see: 'case-studies/metrics-system' },
+    { term: 'Dead man\'s switch', def: 'An alert that always fires and is sent to an external service, which pages on-call when it stops arriving; it detects an outage of the alerting system itself.', see: 'case-studies/metrics-system' },
   ]}
 />

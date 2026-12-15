@@ -224,5 +224,8 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Sala de espera virtual', def: 'Fila na entrada de um sistema que admite usuários, por tokens assinados, no ritmo que o backend aguenta durante um pico.', see: 'case-studies/ticketing' },
     { term: 'Hinted handoff', def: 'Quando uma réplica está fora, outro nó guarda a escrita com uma dica de quem é o dono e a entrega quando a réplica volta.', see: 'case-studies/distributed-kv' },
     { term: 'Tombstone', def: 'Marcador de "apagado" gravado no lugar de remover o dado, para que réplicas atrasadas não o espalhem de volta; é descartado depois de um prazo.', see: 'case-studies/distributed-kv' },
+    { term: 'Cardinalidade (métricas)', def: 'Número de séries temporais diferentes, isto é, de combinações de valores de rótulos; define a memória e o custo de um sistema de métricas.', see: 'case-studies/metrics-system' },
+    { term: 'Reamostragem (downsampling)', def: 'Trocar amostras de alta resolução por agregados em janelas maiores (mínimo, máximo, soma e contagem) para consultar períodos longos de forma barata.', see: 'case-studies/metrics-system' },
+    { term: 'Alerta-sentinela', def: 'Alerta que dispara sempre e é enviado a um serviço externo, que avisa o plantão quando ele para de chegar; detecta a queda do próprio sistema de alertas. Em inglês, dead man\'s switch.', see: 'case-studies/metrics-system' },
   ]}
 />

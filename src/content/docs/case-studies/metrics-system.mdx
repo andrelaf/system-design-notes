@@ -1,0 +1,156 @@
+---
+title: Projetando um sistema de métricas
+description: Estudo de caso de um sistema de métricas em escala, com séries temporais, controle de cardinalidade, compressão, retenção por resolução e alertas.
+level: advanced
+sidebar:
+  order: 15
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um sistema de métricas recebe milhões de números por segundo, cada um pertencente a uma **série temporal** identificada por um nome e um conjunto de rótulos. O que define o custo não é o volume de amostras, que comprime muito bem, mas a **cardinalidade**: quantas séries diferentes existem. O desenho tem três partes: um **caminho de escrita**, em que coletores, distribuidores e ingestores guardam as últimas horas em memória; um **armazenamento de longo prazo** em blocos imutáveis, com **resolução reduzida** para períodos longos; e um **caminho de leitura** que junta os dois. Os alertas usam o mesmo caminho de leitura dos painéis, e o sistema inteiro precisa ser vigiado por algo que não falhe junto com ele.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Coletar métricas de serviços, máquinas e jobs: contadores, valores instantâneos (*gauges*) e histogramas.
+- Consultar e agregar por rótulos ("latência p99 por serviço e região na última hora") para painéis.
+- Avaliar regras de alerta continuamente e notificar quem está de plantão.
+
+**Não funcionais**
+- 100 mil instâncias, cada uma com ~1.000 séries, coletadas a cada 15 s.
+- Dado novo visível em painéis e alertas em menos de 1 minuto.
+- 15 dias em resolução total; 13 meses em resolução reduzida.
+- Continuar funcionando quando o resto da infraestrutura falha: é nessa hora que mais se olha para ele.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Séries ativas | 100 mil instâncias × 1.000 | 100 milhões |
+| Amostras por segundo | 100 milhões ÷ 15 s | ~6,7 milhões/s |
+| Amostras por dia | 6,7 milhões × 86.400 | ~576 bilhões |
+| Sem compressão (16 bytes por amostra) | 576 bilhões × 16 B | ~9 TB/dia |
+| Comprimido (~1,5 byte por amostra) | 576 bilhões × 1,5 B | ~860 GB/dia |
+| 15 dias em resolução total | 860 GB × 15 | ~13 TB |
+| 13 meses em janelas de 5 min (20 amostras viram 1), guardando 4 agregados | 860 GB ÷ 20 × 4 × 395 dias | ~68 TB |
+| Memória dos ingestores | 100 milhões × 3 réplicas × ~8 KB | ~2,4 TB |
+
+Os bytes cabem com folga no armazenamento de objetos. O gargalo é a memória: cada série ativa ocupa alguns KB no ingestor (índice, rótulos e o trecho atual de amostras), e cada série vive em três ingestores. São terabytes de RAM espalhados pelo cluster, e um rótulo mal escolhido pode multiplicar esse número por mil ou mais.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    accTitle: Arquitetura de um sistema de métricas
+    accDescr: Elementos: Serviços e máquinas, Coletores, Distribuidores, Ingestores (últimas horas em memória), Armazenamento de objetos (blocos), Compactador, Consultas, Painéis, Avaliador de regras, Gerenciador de alertas, Plantão.
+    SV(["Serviços<br/>e máquinas"]) --> CO["Coletores"]
+    CO --> DI["Distribuidores"]
+    DI --> IN["Ingestores<br/>(últimas horas<br/>em memória)"]
+    IN -->|"blocos de 2 h"| OS[("Armazenamento<br/>de objetos")]
+    CP["Compactador"] <--> OS
+    QY["Consultas"] --> IN
+    QY --> OS
+    PN(["Painéis"]) --> QY
+    RU["Avaliador<br/>de regras"] --> QY
+    RU --> AM["Gerenciador<br/>de alertas"]
+    AM --> PL(["Plantão"])
+```
+
+1. Os **coletores** buscam as métricas de cada instância (ou as recebem) e as enviam aos **distribuidores**, que validam limites e espalham as séries.
+2. Cada série vai para três **ingestores**, escolhidos por [hashing consistente](../../data/consistent-hashing/) dos rótulos, para que a queda de um não perca dados. Eles guardam as últimas horas em memória; antes, cada amostra é anotada num log de escrita em disco (WAL), relido se o processo reiniciar. A cada 2 horas, gravam um bloco imutável no **armazenamento de objetos**.
+3. O **compactador** junta blocos pequenos em blocos maiores, remove as cópias das réplicas e, em alguns sistemas, gera as versões de resolução reduzida (o Thanos faz isso; o Mimir não).
+4. As **consultas** juntam o dado recente dos ingestores com o histórico dos blocos, lido por um gateway que mantém os índices dos blocos em cache. Painéis e o **avaliador de regras** usam o mesmo caminho, e o **gerenciador de alertas** agrupa e entrega as notificações.
+
+## Aprofundamentos
+
+### Séries e cardinalidade
+
+Uma série é a combinação de um nome com valores de rótulos: `requisicoes_total{servico="checkout", rota="/pagar", status="500", regiao="sa-east"}`. Cada combinação diferente é uma série nova, com sua própria memória e índice. A **cardinalidade** de uma métrica é o número de combinações que de fato aparecem. O teto é o produto do número de valores de cada rótulo:
+
+| Rótulos | Valores possíveis | Séries |
+|---|---|---|
+| serviço × rota × status × região | 50 × 100 × 5 × 4 | 100 mil |
+| ... + id do cliente | × 1 milhão | 100 bilhões |
+
+O primeiro caso é normal. O segundo derruba qualquer cluster: alguém acrescentou o id do cliente "para depurar". Rótulos devem ter poucos valores e conhecidos; o que é único por requisição ou por cliente pertence a logs e traces (ver [observabilidade](../../reliability/observability/)). A defesa é em camadas: limite de séries ativas por time e por métrica nos distribuidores, regras nos coletores que descartam rótulos proibidos e um painel de "quem mais criou séries hoje".
+
+### Buscar ou receber
+
+- **Buscar** (*pull*): o coletor descobre as instâncias numa fonte de descoberta de serviços (a API do Kubernetes, por exemplo) e consulta cada uma a cada 15 s. Ele controla o ritmo, e uma instância que não responde vira um sinal claro de "fora do ar".
+- **Receber** (*push*): a instância envia, por exemplo em OTLP (o protocolo do [OpenTelemetry](../../open-specs/opentelemetry/)). Serve para jobs curtos, que terminam antes da próxima coleta, funções serverless e aparelhos atrás de NAT.
+
+Na prática, os dois convivem: o coletor roda como agente perto das instâncias, busca de umas, recebe de outras e encaminha tudo aos distribuidores pelo mesmo protocolo. Para não perder dados quando um coletor cai, dois coletores idênticos coletam as mesmas instâncias. O distribuidor aceita as amostras de um só e descarta as do outro; se o escolhido parar de enviar, ele passa a aceitar o outro em segundos.
+
+### Compressão de séries
+
+Uma amostra crua tem 16 bytes: 8 do horário e 8 do valor. A compressão do Gorilla, banco de séries temporais em memória do Facebook, explora duas regularidades:
+
+- **Horários**: as coletas vêm a cada 15 s (diferenças 15, 15, 15), então a diferença entre diferenças consecutivas é quase sempre zero, gravada em 1 bit.
+- **Valores**: um valor costuma ser parecido com o anterior. O XOR dos dois tem muitos zeros no início e no fim, e só o trecho do meio é gravado.
+
+O resultado fica entre 1 e 2 bytes por amostra, uma redução de cerca de 10 vezes. Por isso o volume de amostras importa menos que o número de séries.
+
+Em cada bloco, um **índice invertido** liga cada par rótulo=valor à lista de séries que o têm, e uma consulta por `regiao="sa-east"` vira a interseção dessas listas, como num [índice de busca](../../data/databases-indexing/).
+
+### Ler períodos longos
+
+Um gráfico de um ano em resolução de 15 s teria 2,1 milhões de pontos por série, mais do que a tela tem pixels. O compactador gera versões em janelas de 5 minutos e de 1 hora, e a consulta escolhe a resolução pelo período pedido. Cada janela guarda **mínimo, máximo, soma e contagem**, não só a média: um pico de 30 s some numa média de 1 hora, mas continua no máximo.
+
+Percentis não se agregam: a média dos p99 de dez servidores não é o p99 do conjunto. Por isso, latência é guardada como **histograma** (contagens por faixa de valor), e os histogramas se somam entre servidores e entre janelas antes de o percentil ser calculado.
+
+Na leitura, a consulta é dividida por intervalo de tempo e por série, executada em paralelo, e o resultado de intervalos já fechados vai para um cache, porque painéis repetem as mesmas consultas a cada atualização.
+
+### Alertas
+
+O avaliador roda milhares de regras a cada 30 s, cada uma uma consulta ("o checkout está consumindo o orçamento de erros 14 vezes mais rápido que o normal"). O gerenciador de alertas recebe os disparos e cuida do que importa para quem está de plantão: **agrupa** 200 alertas de um mesmo incidente numa só notificação, **remove duplicatas** quando dois avaliadores redundantes disparam o mesmo alerta, respeita **silenciamentos** durante manutenções e **roteia** para o time dono. A política do que deve acordar alguém está em [plantão e alertas](../../operations/on-call-alerting/).
+
+O sistema de métricas precisa ser vigiado de fora. Um alerta que dispara sempre (o **alerta-sentinela**, em inglês *dead man's switch*) é enviado a um serviço externo, que chama o plantão quando ele **para** de chegar. Assim, a queda do próprio sistema de alertas também gera alerta.
+
+<Tradeoffs
+  pros={[
+    'Métricas comprimem para 1 a 2 bytes por amostra, o que torna barato guardar meses de amostras.',
+    'Separar ingestão, armazenamento e consulta deixa cada parte escalar no seu ritmo.',
+    'A resolução reduzida permite consultar um ano em segundos sem perder os picos.',
+  ]}
+  cons={[
+    'A cardinalidade precisa ser controlada ativamente; um rótulo errado derruba o cluster.',
+    'Métricas são agregadas: respondem "quanto" e "quando", não "qual requisição".',
+    'O sistema tem muitas peças e precisa de um monitoramento independente dele mesmo.',
+  ]}
+/>
+
+<Pitfall title="Rótulo com id de cliente">
+Para depurar um problema, alguém acrescenta o id do cliente ou da requisição como rótulo. O número de séries passa de milhões para bilhões em horas, os ingestores ficam sem memória e o sistema de métricas cai, justamente no meio do incidente. Limite as séries ativas por métrica e por time, e guarde identificadores únicos em logs e traces.
+</Pitfall>
+
+<Pitfall title="Média de percentis">
+O painel mostra a média do p99 de cada servidor como "p99 do serviço". Um servidor com p99 de 4 s entre nove com 100 ms aparece como ~490 ms. O p99 real do serviço é bem maior, porque o 1% mais lento de todas as requisições vem quase todo do servidor ruim, e o painel subestima o problema. Guarde histogramas e calcule o percentil depois de somá-los.
+</Pitfall>
+
+<Pitfall title="Monitor que cai junto">
+O sistema de métricas roda no mesmo cluster, na mesma rede e na mesma região que os serviços que vigia. Quando a região tem problemas, os painéis e os alertas somem junto, no momento em que mais se precisa deles. Rode-o em outro domínio de falha, com rede e região próprias.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é cardinalidade num sistema de métricas?', a: 'O número de séries diferentes, isto é, de combinações de valores de rótulos. É ela que define a memória e o custo, mais que o número de amostras.' },
+    { q: 'Por que guardar mínimo, máximo, soma e contagem ao reduzir a resolução?', a: 'Porque a média de uma janela longa esconde picos curtos. Com os quatro valores, o gráfico de um ano ainda mostra o pico, e a média continua calculável.' },
+    { q: 'Buscar as métricas (pull) ou recebê-las (push)?', a: 'Buscar para serviços de longa duração, porque o coletor controla o ritmo e detecta quem parou de responder. Receber para jobs curtos, serverless e aparelhos atrás de NAT. Um agente local costuma combinar os dois.' },
+    { q: 'O sistema de alertas cai junto com a região. Como alguém fica sabendo?', a: 'Por um alerta-sentinela (dead man\'s switch): um alerta que dispara sempre é enviado a um serviço externo, que chama o plantão quando ele para de chegar.' },
+  ]}
+/>
+
+<Related slugs={['reliability/observability', 'open-specs/opentelemetry', 'operations/on-call-alerting', 'data/consistent-hashing']} />
+
+## Para aprofundar
+
+- Tuomas Pelkonen e outros, [*Gorilla: A Fast, Scalable, In-Memory Time Series Database*](https://www.vldb.org/pvldb/vol8/p1816-teller.pdf) (VLDB 2015): a compressão de horários e valores.
+- Prometheus, [*Storage*](https://prometheus.io/docs/prometheus/latest/storage/): blocos de 2 horas, log de escrita, compactação e retenção.
+- Thanos, [*Compactor*](https://thanos.io/tip/components/compact.md/): reamostragem em janelas de 5 minutos e de 1 hora.
+- Grafana Mimir, [*Architecture*](https://grafana.com/docs/mimir/latest/references/architecture/): distribuidores, ingestores, compactador e consultas num sistema distribuído.
+- Prometheus, [*Alertmanager*](https://prometheus.io/docs/alerting/latest/alertmanager/): agrupamento, deduplicação, silenciamento e roteamento de alertas.

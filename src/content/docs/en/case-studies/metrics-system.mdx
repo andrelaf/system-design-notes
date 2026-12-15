@@ -1,0 +1,156 @@
+---
+title: Designing a metrics system
+description: Case study of a metrics system at scale, with time series, cardinality control, compression, retention by resolution and alerting.
+level: advanced
+sidebar:
+  order: 15
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A metrics system takes in millions of numbers per second, each belonging to a **time series** identified by a name and a set of labels. What drives the cost is not the volume of samples, which compresses very well, but the **cardinality**: how many distinct series exist. The design has three parts: a **write path**, where collectors, distributors and ingesters keep the last few hours in memory; **long-term storage** in immutable blocks, with **reduced resolution** for long periods; and a **read path** that combines the two. Alerts use the same read path as dashboards, and the whole system has to be watched by something that does not fail along with it.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Collect metrics from services, machines and jobs: counters, gauges (point-in-time values) and histograms.
+- Query and aggregate by label ("p99 latency by service and region over the last hour") for dashboards.
+- Evaluate alert rules continuously and notify whoever is on call.
+
+**Non-functional**
+- 100,000 instances, each with ~1,000 series, collected every 15 s.
+- New data visible in dashboards and alerts in under 1 minute.
+- 15 days at full resolution; 13 months at reduced resolution.
+- Keep working when the rest of the infrastructure fails: that is exactly when people look at it most.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Active series | 100,000 instances × 1,000 | 100 million |
+| Samples per second | 100 million ÷ 15 s | ~6.7 million/s |
+| Samples per day | 6.7 million × 86,400 | ~576 billion |
+| Uncompressed (16 bytes per sample) | 576 billion × 16 B | ~9 TB/day |
+| Compressed (~1.5 bytes per sample) | 576 billion × 1.5 B | ~860 GB/day |
+| 15 days at full resolution | 860 GB × 15 | ~13 TB |
+| 13 months in 5-min windows (20 samples become 1), keeping 4 aggregates | 860 GB ÷ 20 × 4 × 395 days | ~68 TB |
+| Ingester memory | 100 million × 3 replicas × ~8 KB | ~2.4 TB |
+
+The bytes fit comfortably in object storage. The bottleneck is memory: each active series takes a few KB in the ingester (index, labels and the current chunk of samples), and each series lives on three ingesters. That is terabytes of RAM spread across the cluster, and one badly chosen label can multiply it by a thousand or more.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    accTitle: Architecture of a metrics system
+    accDescr: Elements: Services and machines, Collectors, Distributors, Ingesters (last hours in memory), Object storage (blocks), Compactor, Queries, Dashboards, Rule evaluator, Alert manager, On-call.
+    SV(["Services<br/>and machines"]) --> CO["Collectors"]
+    CO --> DI["Distributors"]
+    DI --> IN["Ingesters<br/>(last hours<br/>in memory)"]
+    IN -->|"2 h blocks"| OS[("Object<br/>storage")]
+    CP["Compactor"] <--> OS
+    QY["Queries"] --> IN
+    QY --> OS
+    PN(["Dashboards"]) --> QY
+    RU["Rule<br/>evaluator"] --> QY
+    RU --> AM["Alert<br/>manager"]
+    AM --> PL(["On-call"])
+```
+
+1. **Collectors** fetch metrics from each instance (or receive them) and send them to the **distributors**, which enforce limits and spread the series.
+2. Each series goes to three **ingesters**, chosen by [consistent hashing](../../data/consistent-hashing/) of its labels, so losing one loses no data. They keep the last few hours in memory, protected by a write-ahead log (WAL): a file on disk where each sample is recorded first, so it can be replayed after a restart. Every 2 hours, they write an immutable block to **object storage**.
+3. The **compactor** merges small blocks into larger ones, removes the replicas' duplicate copies and, in some systems, builds the reduced-resolution versions (Thanos does; Mimir does not).
+4. **Queries** combine recent data from the ingesters with history from the blocks, read through a gateway that keeps the block indexes in cache. Dashboards and the **rule evaluator** use the same path, and the **alert manager** groups and delivers notifications.
+
+## Deep dives
+
+### Series and cardinality
+
+A series is the combination of a name with label values: `requests_total{service="checkout", route="/pay", status="500", region="sa-east"}`. Each distinct combination is a new series, with its own memory and index. A metric's **cardinality** is the number of combinations that actually occur. The ceiling is the product of each label's number of values:
+
+| Labels | Possible values | Series |
+|---|---|---|
+| service × route × status × region | 50 × 100 × 5 × 4 | 100,000 |
+| ... + customer id | × 1 million | 100 billion |
+
+The first case is normal. The second takes down any cluster: someone added the customer id "for debugging". Labels should have few, known values; anything unique per request or per customer belongs in logs and traces (see [observability](../../reliability/observability/)). Defense comes in layers: a limit on active series per team and per metric at the distributors, collector rules that drop forbidden labels and a "who created the most series today" dashboard.
+
+### Pull or push
+
+- **Pull**: the collector discovers instances from a service discovery source (the Kubernetes API, for example) and scrapes each one every 15 s. It controls the pace, and an instance that does not answer becomes a clear "down" signal.
+- **Push**: the instance sends, for example over OTLP (the [OpenTelemetry](../../open-specs/opentelemetry/) protocol). It suits short jobs that end before the next scrape, serverless functions and devices behind NAT.
+
+In practice the two coexist: the collector runs as an agent close to the instances, pulls from some, receives from others and forwards everything to the distributors over the same protocol. To avoid losing data when a collector goes down, two identical collectors scrape the same instances. The distributor accepts samples from only one and drops the other's; if the chosen one stops sending, it switches to the other within seconds.
+
+### Compressing series
+
+A raw sample is 16 bytes: 8 for the timestamp and 8 for the value. The compression from Gorilla, Facebook's in-memory time series database, exploits two regularities:
+
+- **Timestamps**: scrapes happen every 15 s (deltas of 15, 15, 15), so the difference between consecutive differences is almost always zero, stored in 1 bit.
+- **Values**: a value is usually similar to the previous one. The XOR of the two has many leading and trailing zeros, and only the middle part is stored.
+
+The result is between 1 and 2 bytes per sample, roughly a 10x reduction. That is why the number of samples matters less than the number of series.
+
+In each block, an **inverted index** maps each label=value pair to the list of series that have it, and a query for `region="sa-east"` becomes the intersection of those lists, as in a [search index](../../data/databases-indexing/).
+
+### Reading long periods
+
+A one-year chart at 15 s resolution would have 2.1 million points per series, more than the screen has pixels. The compactor builds versions in 5-minute and 1-hour windows, and the query picks the resolution based on the requested period. Each window keeps **minimum, maximum, sum and count**, not just the average: a 30 s spike disappears in a 1-hour average but survives in the maximum.
+
+Percentiles do not aggregate: the average of ten servers' p99s is not the p99 of the whole. So latency is stored as a **histogram** (counts per value range), and histograms are summed across servers and windows before the percentile is computed.
+
+On read, the query is split by time range and by series, run in parallel, and results for closed ranges go to a cache, because dashboards repeat the same queries on every refresh.
+
+### Alerts
+
+The evaluator runs thousands of rules every 30 s, each one a query ("checkout is burning its error budget 14 times faster than normal"). The alert manager receives the firings and handles what matters to whoever is on call: it **groups** 200 alerts from the same incident into one notification, **deduplicates** when two redundant evaluators fire the same alert, honors **silences** during maintenance and **routes** to the owning team. The policy on what should wake someone up is in [on-call and alerting](../../operations/on-call-alerting/).
+
+The metrics system has to be watched from the outside. An alert that always fires (a **dead man's switch**) is sent to an external service, which pages on-call when it **stops** arriving. That way, an outage of the alerting system itself also raises an alert.
+
+<Tradeoffs
+  pros={[
+    'Metrics compress to 1 to 2 bytes per sample, which makes keeping months of samples cheap.',
+    'Separating ingestion, storage and queries lets each part scale at its own pace.',
+    'Reduced resolution lets you query a year in seconds without losing the spikes.',
+  ]}
+  cons={[
+    'Cardinality has to be controlled actively; one wrong label takes down the cluster.',
+    'Metrics are aggregated: they answer "how much" and "when", not "which request".',
+    'The system has many pieces and needs monitoring that is independent of itself.',
+  ]}
+/>
+
+<Pitfall title="A customer id as a label">
+To debug a problem, someone adds the customer or request id as a label. The number of series goes from millions to billions within hours, the ingesters run out of memory and the metrics system goes down, right in the middle of the incident. Limit active series per metric and per team, and keep unique identifiers in logs and traces.
+</Pitfall>
+
+<Pitfall title="Averaging percentiles">
+The dashboard shows the average of each server's p99 as "the service p99". One server with a 4 s p99 among nine at 100 ms shows up as ~490 ms. The real service p99 is much higher, because the slowest 1% of all requests comes almost entirely from the bad server, and the dashboard understates the problem. Store histograms and compute the percentile after summing them.
+</Pitfall>
+
+<Pitfall title="A monitor that fails along with everything else">
+The metrics system runs in the same cluster, network and region as the services it watches. When the region has problems, dashboards and alerts disappear with it, exactly when they are needed most. Run it in another failure domain, with its own network and region.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is cardinality in a metrics system?', a: 'The number of distinct series, that is, of combinations of label values. It drives memory and cost more than the number of samples does.' },
+    { q: 'Why keep minimum, maximum, sum and count when reducing resolution?', a: 'Because the average over a long window hides short spikes. With all four values, a one-year chart still shows the spike, and the average can still be computed.' },
+    { q: 'Pull metrics or push them?', a: 'Pull for long-running services, because the collector controls the pace and detects who stopped answering. Push for short jobs, serverless and devices behind NAT. A local agent usually combines the two.' },
+    { q: 'The alerting system goes down along with the region. How does anyone find out?', a: 'Through a dead man\'s switch: an alert that always fires is sent to an external service, which pages on-call when it stops arriving.' },
+  ]}
+/>
+
+<Related slugs={['reliability/observability', 'open-specs/opentelemetry', 'operations/on-call-alerting', 'data/consistent-hashing']} />
+
+## Further reading
+
+- Tuomas Pelkonen et al., [*Gorilla: A Fast, Scalable, In-Memory Time Series Database*](https://www.vldb.org/pvldb/vol8/p1816-teller.pdf) (VLDB 2015): compressing timestamps and values.
+- Prometheus, [*Storage*](https://prometheus.io/docs/prometheus/latest/storage/): 2-hour blocks, write-ahead log, compaction and retention.
+- Thanos, [*Compactor*](https://thanos.io/tip/components/compact.md/): downsampling into 5-minute and 1-hour windows.
+- Grafana Mimir, [*Architecture*](https://grafana.com/docs/mimir/latest/references/architecture/): distributors, ingesters, compactor and queries in a distributed system.
+- Prometheus, [*Alertmanager*](https://prometheus.io/docs/alerting/latest/alertmanager/): grouping, deduplication, silencing and routing of alerts.
