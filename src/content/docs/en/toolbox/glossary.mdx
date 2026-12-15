@@ -227,5 +227,7 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Cardinality (metrics)', def: 'The number of distinct time series, that is, of combinations of label values; it drives the memory and cost of a metrics system.', see: 'case-studies/metrics-system' },
     { term: 'Downsampling', def: 'Replacing high-resolution samples with aggregates over larger windows (minimum, maximum, sum and count) so long periods can be queried cheaply.', see: 'case-studies/metrics-system' },
     { term: 'Dead man\'s switch', def: 'An alert that always fires and is sent to an external service, which pages on-call when it stops arriving; it detects an outage of the alerting system itself.', see: 'case-studies/metrics-system' },
+    { term: 'Operational transformation (OT)', def: 'A collaborative editing technique that adjusts each edit\'s position against concurrent edits already applied, with the order defined by a central server.', see: 'case-studies/collaborative-editor' },
+    { term: 'Reconciliation', def: 'Periodically comparing the output of two paths that should agree, such as a real-time total and a batch recount with the same rules, and alerting when they diverge.', see: 'case-studies/ad-click-aggregation' },
   ]}
 />

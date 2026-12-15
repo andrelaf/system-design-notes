@@ -1,0 +1,152 @@
+---
+title: Designing ad click aggregation
+description: Case study of ad click aggregation, with each click counted only once, per-minute windows, a hot ad, invalid click filtering and reconciliation.
+level: advanced
+sidebar:
+  order: 17
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+An ad platform charges per click, and advertisers want to see the previous minute's clicks on their dashboard. The volume is moderate for a streaming system; the hard part is **correctness**, because every click is money. The design records each click in a **durable log**, aggregates it in **per-minute windows** in a stream processor that **counts each click only once**, filters out **invalid clicks** and writes totals with writes that can be repeated with no duplicate effect. The invoice does not come from the dashboard: a batch process recomputes everything from the raw data, and **reconciliation** checks that the two paths agree.
+</TLDR>
+
+## Requirements
+
+**Functional**
+- Record each click and redirect the user to the advertiser's site.
+- A dashboard with clicks per ad and per minute, at most 1 minute behind.
+- Queries by campaign, country and device over the last 90 days.
+- Daily billing per advertiser, excluding invalid clicks (bots, repeated clicks).
+
+**Non-functional**
+- The redirect must not get slower because of counting.
+- No click counted twice or lost on the invoice.
+- Peaks of 5 times the average during big events.
+
+## Estimates
+
+| Item | Math | Result |
+|---|---|---|
+| Clicks per day | given | 1 billion |
+| Average per second | 1 billion ÷ 86,400 | ~12,000/s |
+| Peak | 12,000 × 5 | ~60,000/s |
+| Raw event | ~500 bytes × 1 billion | ~500 GB/day |
+| Total rows per minute (ad, country, device) | 300,000 ads with clicks × ~2 combinations | ~600,000 |
+| Totals per day | 600,000 × 1,440 minutes × ~50 bytes | ~43 GB/day |
+| 90 days of totals | 43 GB × 90 | ~4 TB |
+
+Sixty thousand events per second, about 30 MB/s, fit on a small streaming cluster. Per-minute totals are an order of magnitude smaller than the raw data and feed the dashboard. What shapes the design is not throughput: it is making sure the sum on the dashboard and the sum on the invoice match, despite retries, failures, late events and bots.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    accTitle: Architecture of ad click aggregation
+    accDescr: Elements: User, Click server, redirects, Click log, Stream aggregator (filter and windows), Analytics database (per-minute totals), Advertiser dashboard, Data lake (raw), Batch recount, Billing, compares.
+    U(["User"]) --> SC["Click<br/>server"]
+    SC -.->|"redirects"| U
+    SC --> LG[["Click log"]]
+    LG --> AG["Stream aggregator<br/>(filter and windows)"]
+    AG --> OL[("Analytics database<br/>(per-minute totals)")]
+    OL --> PN(["Advertiser<br/>dashboard"])
+    LG --> LK[("Data lake<br/>(raw)")]
+    LK --> RC["Batch<br/>recount"]
+    RC --> FT["Billing"]
+    RC -.->|"compares"| OL
+```
+
+1. The ad's link points to the **click server**, which records the event, ships it to the **click log** and redirects the user to the advertiser.
+2. The **stream aggregator** drops duplicates and invalid clicks and sums clicks in 1-minute windows.
+3. Totals, keyed by (ad, minute, country, device), go to an [analytics database](../../databases/analytical-engines/) (columnar, built to sum and filter many rows), which answers dashboard queries. Campaign and advertiser come from an ads table.
+4. The log is also copied, raw, to the **data lake** (files in cheap object storage; see [lakehouse](../../data-architecture/lakehouse/)). Every day, a **batch recount** recomputes the totals from the raw data, produces the invoice and is compared with what the stream produced.
+
+## Deep dives
+
+### Recording without slowing the redirect
+
+The user clicked and expects to land on the advertiser's site; making them wait for the count would make them pay for the system's latency. The click server appends the event to a local file, which takes under 1 ms, and returns the redirect right away. A sidecar process ships that file to the log every few milliseconds. If the server restarts, the file is still on disk, and shipping resumes where it stopped. Only losing the disk loses clicks; to cover that case too, the server can wait for the log's acknowledgment before redirecting, at the cost of a few milliseconds per click.
+
+Each click carries a signed **impression identifier**, generated when the ad was shown: a unique impression id, the ad, the display time and a signature over all three. The signature stops anyone from forging clicks for an ad they never saw, and the unique id is the key for dropping duplicates.
+
+### Counting each click once
+
+There are duplicates at several layers: the user double-clicks, the browser repeats the request, the server resends to the log after a timeout. An idempotent producer on the log (Kafka offers one) removes the server's resends to the log; the rest is handled at three points:
+
+- **On input**: the aggregator keeps the impression identifiers it has seen for as long as it accepts late clicks (a few hours, measured by click time) and drops repeats. It is the [idempotent consumer](../../distributed-patterns/idempotent-consumer/) with bounded memory.
+- **During processing**: the aggregator periodically saves its state (the partial sums, the seen ids and its position in the log) in a checkpoint. After a failure, it goes back to the latest checkpoint and rereads the log from there, without counting twice what was already in the state (see [stream processing](../../data-architecture/stream-processing/)). The seen ids roll back with the sums; if they lived in an external store, the replay would find them already marked and drop legitimate clicks.
+- **On output**: each window's total is written under a key that **replaces** the previous value instead of incrementing it. If the aggregator rewrites the same window after a failure, the result is the same.
+
+### Windows and late clicks
+
+Windows use the **time of the click**, not the time of arrival. A click server in a region that lost its connection to the log holds events and delivers them minutes later, and they belong to the minute in which they happened. The aggregator closes each window when the **watermark** (the estimate that "everything up to here has arrived") passes its end, with about 1 minute of tolerance.
+
+What arrives later is not lost. Up to a few hours late, the aggregator reopens the window and rewrites the corrected total, and replacing by key keeps the dashboard consistent. After that, the click only enters the batch recount. That is why the dashboard may shift a little in the first hours, and the invoice is only closed the next day.
+
+### The hot ad
+
+The log is partitioned by impression identifier, which spreads clicks evenly. Inside the aggregator, clicks are reshuffled by ad id so that one ad's sums live in one process. During a big event, a single ad can get 30% of all clicks, and the process summing that ad is overloaded while the others sit idle.
+
+The way out is to aggregate in two stages. In the first, the key becomes (ad, hash of the impression identifier modulo 16), and each of the 16 pieces is summed in parallel. In the second, a light step merges the 16 subtotals of each window. The sum does not change, because addition does not depend on order or grouping, and the load spreads across 16 processes. Using a hash instead of a random draw keeps copies of the same click in the same piece, where deduplication finds them, and makes a replay after a failure produce the same split.
+
+The split only applies to hot ads. To detect them, the aggregator keeps a [Count-Min Sketch](../../data/probabilistic-structures/) of the last minute's clicks and flags any ad above, say, 1% of the total. The same structure counts clicks per device and IP address for the fraud filter, where there are too many keys to count one by one (see [sharding](../../data/sharding/) on hot keys).
+
+### Invalid clicks
+
+Bots and fraud can be 10% of clicks or more, and the advertiser does not pay for them. The filter works at two speeds:
+
+- **In the stream**: cheap rules drop the obvious, such as an invalid signature, a click before the impression, dozens of clicks from the same device on the same ad in one minute or known data center addresses.
+- **In batch**: more expensive models, which look at behavior across the day, flag clicks as invalid hours later. The invoice deducts them.
+
+No click is deleted. The raw data keeps every click with its valid or invalid flag and the reason, so that the advertiser can dispute it and a new rule can be applied to history.
+
+### Dashboard, invoice and reconciliation
+
+The dashboard comes from the stream: fast, but subject to delays and to filters that have not run yet. The invoice comes from the batch recount over the raw data: slow, but complete and auditable. This is the [Lambda architecture](../../data-architecture/stream-processing/) idea (a slow, correct batch path next to a fast, approximate stream path), applied only where money demands it.
+
+**Reconciliation** compares the stream with a recount that applies only the stream's own rules, before the batch fraud models. Compared this way, the two numbers should differ only by clicks that arrived after the stream's deadline. A gap above, say, 0.1% raises an alert, because it points to a bug in one of the paths, such as a duplicate that slipped through or a consumer that fell behind. The fraud models' deductions come afterwards, as a separate line on the invoice.
+
+<Tradeoffs
+  pros={[
+    'The redirect does not wait for counting, and the user never feels the system.',
+    'Replacing the total by key makes reprocessing and corrections safe.',
+    'The batch recount gives an auditable invoice, and reconciliation watches the real-time path.',
+  ]}
+  cons={[
+    'Two paths (stream and batch) mean two implementations of the same counting rule.',
+    'The dashboard shifts during the first hours because of delays and filters, which has to be explained to advertisers.',
+    'Keeping every raw click, with validity flags, costs storage and requires governance.',
+  ]}
+/>
+
+<Pitfall title="A counter incremented at the destination">
+The aggregator adds 1 to a counter in the database for each click. After a failure, it rereads the log from the latest checkpoint and adds the same clicks again. The advertiser pays twice. Write the window's total under a key that replaces the value; incrementing is only safe if the write is transactional and committed with the checkpoint.
+</Pitfall>
+
+<Pitfall title="An invoice taken from the dashboard">
+Billing reads totals from the analytics database, which the stream feeds. Clicks flagged as fraud overnight and late clicks never make it in, and the invoice drifts from the raw data without anyone noticing. Bill from the recount over the raw data and reconcile it with the dashboard.
+</Pitfall>
+
+<Pitfall title="One key for the ad of the year">
+Aggregation uses only the ad id as its key. At halftime of a championship final, one ad gets 30% of all clicks, and the process summing it falls minutes behind while the others sit idle. Partition the log by impression, detect hot ads and sum in two stages, with the key split.
+</Pitfall>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is reconciliation in click counting?', a: 'Comparing, per advertiser and per day, the stream\'s total with a batch recount over the raw data that applies the stream\'s own rules. A difference above the threshold points to a bug in one of the paths.' },
+    { q: 'Why write the window\'s total instead of incrementing a counter?', a: 'Because after a failure the aggregator reprocesses part of the log. A total written by key stays the same if rewritten; an increment counts the same clicks twice.' },
+    { q: 'Bill from the stream or from the batch recount?', a: 'From the batch recount, which sees every late click and every fraud filter. The stream serves the dashboard, fast and approximate in the first hours.' },
+    { q: 'One ad gets 30% of clicks and the process summing it falls behind. What do you do?', a: 'Split its key into pieces by the hash of the impression id, sum each piece in parallel and merge the subtotals in a second stage. The sum does not change and the load spreads out.' },
+  ]}
+/>
+
+<Related slugs={['data-architecture/stream-processing', 'distributed-patterns/idempotent-consumer', 'data/probabilistic-structures', 'data/sharding']} />
+
+## Further reading
+
+- Apache Flink, [*Fault Tolerance via State Snapshots*](https://nightlies.apache.org/flink/flink-docs-stable/docs/learn-flink/fault_tolerance/): checkpoints and the guarantee of processing each event once in state.
+- Apache Kafka, [*Message Delivery Semantics*](https://kafka.apache.org/documentation/#semantics): what the log guarantees under retries and failures.
+- Tyler Akidau et al., [*The Dataflow Model*](https://www.vldb.org/pvldb/vol8/p1792-Akidau.pdf) (VLDB 2015): event-time windows, watermarks and late data.

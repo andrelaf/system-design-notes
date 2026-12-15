@@ -1,0 +1,179 @@
+---
+title: Projetando um editor colaborativo
+description: Estudo de caso de um editor de documentos em tempo real, com transformação operacional ou CRDT, uma sessão por documento, log de operações, presença e edição offline.
+level: advanced
+sidebar:
+  order: 16
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Num editor colaborativo, várias pessoas digitam no mesmo documento e cada uma vê o texto das outras aparecer em uma fração de segundo, sem que nenhuma edição se perca. Cada cliente aplica a própria digitação na hora, numa cópia local, e o difícil é fazer as cópias **convergirem** quando edições concorrentes mudam as posições do texto. Há duas famílias de solução. A **transformação operacional** (OT) ajusta cada operação contra as concorrentes, com a ordem definida por um servidor central. Os **CRDTs de sequência** dão a cada caractere um identificador e dispensam essa ordem central. Em volta disso, o sistema tem uma **sessão por documento** que ordena e distribui as edições, um **log de operações** com snapshots para guardá-las e um canal separado de **presença** para cursores.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Vários editores no mesmo documento, vendo a digitação uns dos outros.
+- Cursores e seleções de quem está no documento.
+- Editar sem conexão e juntar tudo ao reconectar.
+- Histórico de versões e comentários presos a trechos do texto.
+- Permissões de leitura, comentário e edição.
+
+**Não funcionais**
+- A própria digitação aparece na hora; a dos outros, em menos de 200 ms na mesma região.
+- Nenhuma edição confirmada se perde, nem quando um servidor cai.
+- Todas as cópias terminam com exatamente o mesmo texto.
+- Pico de 5 milhões de sessões abertas, em 3 milhões de documentos.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Sessões abertas no pico | dado do problema | 5 milhões |
+| Digitando num dado momento | 5 milhões × 20% | 1 milhão |
+| Mensagens de edição | 1 milhão × 3 por segundo (o cliente agrupa a digitação a cada ~300 ms) | ~3 milhões/s |
+| Conexões abertas | 5 milhões, ~50 mil por servidor | ~100 servidores de conexão |
+| Log de operações | 3 milhões/s × ~100 bytes | ~300 MB/s no pico; ~26 TB/dia se o pico durasse o dia todo |
+
+A vazão total é alta, mas se divide entre milhões de documentos independentes: 3 milhões de mensagens por segundo em 3 milhões de documentos dão cerca de 1 mensagem por segundo por documento. O que pesa é outra coisa. Dentro de cada documento, as edições precisam de uma ordem que todos aceitem, com latência baixa. E o log cresce dezenas de TB por dia, então não dá para reconstruir um documento relendo tudo desde a criação.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    accTitle: Arquitetura de um editor colaborativo
+    accDescr: Elementos: Editor de Ana (cópia local), Editor de Bia (cópia local), Gateway de WebSocket, Diretório de sessões, Sessão do documento (ordem, presença), Permissões, Log de operações, Snapshots.
+    EA(["Editor de Ana<br/>(cópia local)"]) <--> GW["Gateway de<br/>WebSocket"]
+    EB(["Editor de Bia<br/>(cópia local)"]) <--> GW
+    GW -->|"quem atende<br/>o documento?"| DIR[("Diretório<br/>de sessões")]
+    GW <--> SS["Sessão do documento<br/>(ordem, presença)"]
+    SS --> PER["Permissões"]
+    SS --> LOG[["Log de<br/>operações"]]
+    SS --> SN[("Snapshots")]
+```
+
+1. Cada cliente mantém uma **cópia local** do documento e aplica a própria digitação nela na hora, sem esperar a rede.
+2. O cliente abre uma conexão persistente ([WebSocket](../../communication/real-time-push/)) com o gateway, que consulta o **diretório** para saber qual servidor atende aquele documento.
+3. A **sessão do documento** confere as permissões, dá a cada edição um número de sequência, grava no **log de operações** e repassa aos outros editores.
+4. De tempos em tempos, a sessão grava um **snapshot** do documento inteiro. Abrir o documento é carregar o último snapshot e aplicar as operações que vieram depois dele.
+
+## Aprofundamentos
+
+### O problema das posições
+
+O documento contém "gato". Ao mesmo tempo, Ana insere "s" na posição 4 (quer "gatos") e Bia apaga a posição 0 (quer "ato"). Cada uma aplica a própria edição e recebe a da outra. Na cópia de Bia, o texto agora é "ato", com 3 letras, e a posição 4 não existe. Num texto mais longo, ela existiria, mas apontaria uma letra depois da pretendida. Aplicadas sem ajuste, as operações deixam as cópias diferentes.
+
+- **Transformação operacional**: antes de aplicar uma operação, o editor ajusta a posição dela contra as operações concorrentes. Na cópia de Bia, a inserção de Ana vira "inserir na posição 3", porque Bia apagou um caractere antes dela. Na cópia de Ana, "apagar a posição 0" continua igual, porque está antes da inserção. As duas chegam a "atos". O servidor define a ordem oficial, e cada cliente ajusta as edições que recebe contra as próprias edições ainda não confirmadas.
+- **CRDT de sequência**: cada caractere ganha um identificador único, e a inserção de Ana não diz "posição 4", diz "depois do caractere *o* de id 7". Esse id continua existindo, não importa o que Bia apagou: um caractere apagado vira um **marcador de remoção**, invisível, mantido para que as operações que o citam continuem válidas. Assim, as operações podem chegar em ordens diferentes em cada cópia e ainda convergem (ver [CRDTs](../../data-advanced/crdts/)).
+
+| Critério | **Transformação operacional** | **CRDT de sequência** |
+|---|---|---|
+| Ordem das operações | Exige um servidor que a defina | Converge em qualquer ordem; a biblioteca só segura uma operação até chegar aquela de que ela depende |
+| Offline por horas | Caro: transforma contra tudo o que aconteceu | Natural: junta ao reconectar |
+| Metadados | Pequenos: posições | Um id por caractere e marcadores de remoção |
+| Ponto a ponto, sem servidor | Na prática, não | Sim |
+| Exemplos | Google Docs | Bibliotecas Yjs e Automerge |
+
+Mesmo com CRDT, o servidor continua útil: ele guarda o documento, confere permissões e distribui as edições. A diferença é que a correção não depende dele. Para objetos estruturados, como as formas num editor de design, há uma saída mais simples: cada propriedade de cada objeto é resolvida pela última escrita, e o servidor central define qual foi a última, sem relógio. É o que o Figma descreve.
+
+### Uma sessão por documento
+
+Cada edição viaja com o **número de base**: a última edição confirmada que o cliente conhecia quando a fez. É ele que diz contra quais edições ela precisa ser ajustada.
+
+```mermaid
+sequenceDiagram
+    accTitle: Edições concorrentes ordenadas pela sessão
+    accDescr: Sequência: Ana, Sessão do documento, Log, Bia. Ana envia inserir s na posição 4 e Bia envia apagar posição 0, ambas com base 41. A sessão grava a de Ana como nº 42, confirma a Ana e a repassa a Bia, que tem uma edição pendente e a ajusta para a posição 3, chegando a atos. A sessão ajusta a de Bia contra a nº 42, a posição 0 continua 0, grava como nº 43, confirma a Bia e repassa a Ana, cuja cópia passa de gatos para atos.
+    participant A as Ana
+    participant S as Sessão do documento
+    participant L as Log
+    participant B as Bia
+    A->>S: inserir "s" na posição 4 (base 41)
+    B->>S: apagar posição 0 (base 41)
+    S->>L: grava nº 42
+    S-->>A: confirmada nº 42
+    S->>B: nº 42: inserir "s" na posição 4
+    Note over B: tem edição pendente:<br/>ajusta para a posição 3, "atos"
+    Note over S: ajusta a de Bia contra a nº 42:<br/>a posição 0 continua 0
+    S->>L: grava nº 43
+    S-->>B: confirmada nº 43
+    S->>A: nº 43: apagar posição 0
+    Note over A: "gatos" vira "atos"
+```
+
+Todos os editores de um documento falam com o mesmo processo, a **sessão do documento**. Ela é o ponto que define a ordem, mantém o documento em memória e repassa cada edição aos outros sem consultar o banco. O **diretório de sessões** guarda qual servidor é dono de cada documento aberto, com um lease (uma posse com prazo), como na [eleição de líder](../../distributed-patterns/leader-election/).
+
+A sessão só confirma uma edição ao autor depois de gravá-la no log. Se o servidor cair, os clientes reconectam e o diretório escolhe outro dono, que carrega o snapshot e as operações seguintes. Quem tinha edições não confirmadas as reenvia, e o número de base diz à nova sessão contra o que ajustá-las. Para que um dono antigo, que voltou de uma pausa longa (de coleta de lixo, por exemplo), não continue gravando, o log aceita só escritas com o número de posse mais recente (um *fencing token*).
+
+Um documento muito popular, como um anúncio para a empresa inteira, pode ter 50 mil leitores e 10 editores. Os leitores não precisam passar pela sessão: um nível de distribuição só de leitura repassa as edições já numeradas, e a sessão atende apenas quem edita.
+
+### Log de operações e snapshots
+
+O log é a fonte da verdade: a sequência numerada de todas as edições do documento. Ele serve para reconectar (o cliente diz "minha última foi a 41", e a sessão manda da 42 em diante) e para reconstruir o documento. Com milhares de edições por dia num documento ativo, reconstruir desde a criação ficaria lento. Por isso, a sessão grava um snapshot a cada mil operações ou a cada poucos minutos, e o log antigo vai para armazenamento barato.
+
+O **histórico de versões** sai dos snapshots: cada versão nomeada é um snapshot mantido, e "ver como estava às 15h" é carregar o snapshot anterior e aplicar o log até 15h. Num CRDT, há um custo a mais: os marcadores de remoção precisam ser mantidos para que versões antigas possam ser restauradas, e o Yjs, por exemplo, exige desligar a coleta de lixo para isso.
+
+### Offline e reconexão
+
+O cliente guarda as edições feitas sem conexão numa fila local, junto com o número da última edição confirmada. Ao reconectar, troca com a sessão o que falta de cada lado. Com CRDT, juntar é aplicar as operações dos dois lados. Com OT, a sessão transforma cada edição offline contra tudo o que aconteceu desde então, o que pesa depois de horas desconectado.
+
+Convergir não é o mesmo que preservar a intenção. Se Ana e Bia reescreveram o mesmo parágrafo offline, o resultado pode intercalar frases das duas. Depois de uma ausência longa, vale mostrar ao usuário o que mudou e deixá-lo revisar.
+
+O **desfazer** também muda: num documento compartilhado, Ctrl+Z desfaz só as edições de quem o aperta, não a última edição do documento. Por isso, cada cliente guarda a própria pilha de desfazer. Como o texto mudou desde então, cada operação inversa passa pelo mesmo ajuste de posição (OT) ou se refere a ids de caractere (CRDT) antes de ser aplicada.
+
+### Presença e cursores
+
+Cursores, seleções e "quem está aqui" são **efêmeros**: mudam o tempo todo e não valem nada depois que a pessoa sai. Por isso, ficam num canal separado, em memória na sessão, fora do log. Cada cliente envia o próprio estado no máximo algumas vezes por segundo e repete periodicamente que continua ali; quem fica 30 segundos sem notícia some da lista.
+
+Cursores e comentários são presos a algo que acompanha o texto, nunca ao índice: com CRDT, ao **identificador do caractere**; com OT, a uma posição que a sessão ajusta a cada edição, como faz com as operações. Um comentário preso a "caracteres 120 a 140" pula para o trecho errado assim que alguém digita acima dele. Preso a uma âncora que acompanha o texto, ele segue a frase, e, se o trecho for apagado, fica sem âncora e vai para uma lista de comentários soltos.
+
+### Permissões
+
+A sessão busca a permissão no serviço de permissões quando o editor entra, guarda em memória e a confere em cada operação recebida: se um leitor manipula o cliente para enviar edições, a sessão as recusa. Quando o dono remove o acesso de alguém, o serviço de permissões avisa a sessão, que encerra a conexão dessa pessoa na hora, em vez de esperar que o cliente perceba.
+
+<Tradeoffs
+  pros={[
+    'A edição local é instantânea, e a rede só serve para sincronizar.',
+    'Uma sessão por documento define a ordem e distribui as edições em memória, sem tocar o banco a cada tecla.',
+    'O log com snapshots dá reconexão, histórico de versões e recuperação de falhas com o mesmo mecanismo.',
+  ]}
+  cons={[
+    'OT e CRDTs de sequência são difíceis de implementar corretamente; use uma biblioteca madura.',
+    'A sessão por documento exige um diretório com posse e fencing para nunca ter dois donos.',
+    'Edições concorrentes convergem, mas o resultado pode não ser o que nenhum dos dois queria.',
+  ]}
+/>
+
+<Pitfall title="Índice como âncora">
+Comentários e cursores guardam a posição como índice no texto. Qualquer edição acima deles desloca tudo, e um comentário sobre uma frase passa a apontar para outra. Ancore em identificadores de caractere (CRDT) ou em posições que a sessão ajusta a cada edição (OT).
+</Pitfall>
+
+<Pitfall title="Dois donos do mesmo documento">
+O servidor dono de um documento congela por uma pausa longa, o lease vence, e outro servidor assume. O antigo volta e continua numerando e gravando edições, e o log passa a ter duas sequências diferentes. Exija o número de posse mais recente em cada escrita no log.
+</Pitfall>
+
+<Pitfall title="Histórico sem snapshots">
+O documento é reconstruído relendo o log desde a criação. Depois de um ano de uso, abrir um documento ativo exige aplicar milhões de operações e leva segundos. Grave snapshots periódicos e carregue só o último mais as operações seguintes.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é transformação operacional (OT)?', a: 'Uma técnica que ajusta cada edição contra as edições concorrentes já aplicadas, corrigindo posições, para que todas as cópias convirjam. Na prática, depende de um servidor central que defina a ordem das operações.' },
+    { q: 'Por que todos os editores de um documento falam com a mesma sessão?', a: 'Para haver um único ponto que define a ordem das edições e as distribui em memória. Sem isso, cada servidor teria uma ordem diferente, e o banco seria consultado a cada tecla.' },
+    { q: 'OT ou CRDT de sequência?', a: 'OT quando há um servidor central e pouca edição offline, com metadados pequenos. CRDT quando a edição offline longa ou ponto a ponto importa, aceitando um id por caractere e marcadores de remoção.' },
+    { q: 'O servidor da sessão cai no meio da edição. O que acontece?', a: 'Os clientes reconectam, o diretório escolhe outro dono, e ele carrega o último snapshot mais o log. Os clientes reenviam as edições não confirmadas com o número de base, e nada confirmado se perde.' },
+  ]}
+/>
+
+<Related slugs={['data-advanced/crdts', 'communication/real-time-push', 'distributed-patterns/leader-election', 'case-studies/chat-system']} />
+
+## Para aprofundar
+
+- Google Drive Blog, [*What's different about the new Google Docs: Conflict resolution*](https://drive.googleblog.com/2010/09/whats-different-about-new-google-docs_22.html) (2010): transformação operacional explicada pelo time do Google Docs.
+- Evan Wallace, [*How Figma's multiplayer technology works*](https://www.figma.com/blog/how-figmas-multiplayer-technology-works/) (2019): servidor central e última escrita por propriedade, em vez de OT.
+- Yjs, [*Awareness*](https://docs.yjs.dev/api/about-awareness): presença e cursores como estado efêmero, separado do documento.
+- Automerge, [*Documentação*](https://automerge.org/docs/hello/): um CRDT de documentos para edição local e offline.

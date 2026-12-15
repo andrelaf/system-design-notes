@@ -1,0 +1,152 @@
+---
+title: Projetando a contagem de cliques em anúncios
+description: Estudo de caso de agregação de cliques em anúncios, com cada clique contado uma única vez, janelas por minuto, anúncio quente, filtro de fraude e reconciliação.
+level: advanced
+sidebar:
+  order: 17
+---
+
+import { TLDR, Tradeoffs, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma plataforma de anúncios cobra por clique, e o anunciante quer ver os cliques do minuto anterior no painel. O volume é moderado para um sistema de stream; o difícil é a **correção**, porque cada clique é dinheiro. O desenho registra cada clique num **log durável**, agrega em **janelas por minuto** num processador de stream que **conta cada clique uma vez só**, filtra **cliques inválidos** e grava os totais com escritas que podem ser repetidas sem efeito duplicado. A fatura não sai do painel: um processo em lote recalcula tudo sobre os dados brutos, e a **reconciliação** confere que os dois caminhos concordam.
+</TLDR>
+
+## Requisitos
+
+**Funcionais**
+- Registrar cada clique e redirecionar o usuário ao site do anunciante.
+- Painel com cliques por anúncio e por minuto, com atraso de até 1 minuto.
+- Consultas por campanha, país e aparelho nos últimos 90 dias.
+- Faturamento diário por anunciante, sem cliques inválidos (robôs, cliques repetidos).
+
+**Não funcionais**
+- O redirecionamento não pode ficar mais lento por causa da contagem.
+- Nenhum clique contado duas vezes nem perdido na fatura.
+- Pico de 5 vezes a média em grandes eventos.
+
+## Estimativas
+
+| Item | Conta | Resultado |
+|---|---|---|
+| Cliques por dia | dado do problema | 1 bilhão |
+| Média por segundo | 1 bilhão ÷ 86.400 | ~12 mil/s |
+| Pico | 12 mil × 5 | ~60 mil/s |
+| Evento bruto | ~500 bytes × 1 bilhão | ~500 GB/dia |
+| Linhas de total por minuto (anúncio, país, aparelho) | 300 mil anúncios com clique × ~2 combinações | ~600 mil |
+| Totais por dia | 600 mil × 1.440 minutos × ~50 bytes | ~43 GB/dia |
+| Totais por 90 dias | 43 GB × 90 | ~4 TB |
+
+Sessenta mil eventos por segundo, cerca de 30 MB/s, cabem num cluster pequeno de stream. Os totais por minuto são uma ordem de grandeza menores que os dados brutos e alimentam o painel. O que define o desenho não é a vazão: é garantir que a soma no painel e a soma na fatura batam, mesmo com reenvios, falhas, eventos atrasados e robôs.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    accTitle: Arquitetura da contagem de cliques
+    accDescr: Elementos: Usuário, Servidor de cliques, redireciona, Log de cliques, Agregador em stream (filtro e janelas), Banco analítico (totais por minuto), Painel do anunciante, Lago de dados (brutos), Recontagem em lote, Faturamento, compara.
+    U(["Usuário"]) --> SC["Servidor<br/>de cliques"]
+    SC -.->|"redireciona"| U
+    SC --> LG[["Log de cliques"]]
+    LG --> AG["Agregador em stream<br/>(filtro e janelas)"]
+    AG --> OL[("Banco analítico<br/>(totais por minuto)")]
+    OL --> PN(["Painel do<br/>anunciante"])
+    LG --> LK[("Lago de dados<br/>(brutos)")]
+    LK --> RC["Recontagem<br/>em lote"]
+    RC --> FT["Faturamento"]
+    RC -.->|"compara"| OL
+```
+
+1. O link do anúncio aponta para o **servidor de cliques**, que registra o evento, o envia ao **log de cliques** e redireciona o usuário ao anunciante.
+2. O **agregador em stream** descarta duplicatas e cliques inválidos e soma os cliques em janelas de 1 minuto.
+3. Os totais, com chave (anúncio, minuto, país, aparelho), vão para um [banco analítico](../../databases/analytical-engines/) (colunar, feito para somar e filtrar muitas linhas), que responde às consultas do painel. Campanha e anunciante vêm de uma tabela de anúncios.
+4. O log também é copiado, bruto, para o **lago de dados** (arquivos num armazenamento de objetos barato; ver [lakehouse](../../data-architecture/lakehouse/)). Todo dia, uma **recontagem em lote** recalcula os totais sobre os brutos, gera a fatura e é comparada com o que o stream produziu.
+
+## Aprofundamentos
+
+### Registrar sem atrasar o redirecionamento
+
+O usuário clicou e espera ir ao site do anunciante; fazê-lo esperar a contagem seria cobrar dele a latência do sistema. O servidor de cliques grava o evento num arquivo local só de acréscimo, o que leva menos de 1 ms, e responde com o redirecionamento na hora. Um processo ao lado envia esse arquivo ao log a cada poucos milissegundos. Se o servidor reiniciar, o arquivo continua no disco, e o envio recomeça de onde parou. Só a perda do disco perde cliques; para cobrir também esse caso, o servidor pode esperar a confirmação do log antes de redirecionar, ao custo de alguns milissegundos por clique.
+
+Cada clique carrega um **identificador de impressão** assinado, gerado quando o anúncio foi exibido: um id único da exibição, o anúncio, o momento da exibição e uma assinatura sobre os três. A assinatura impede que alguém forje cliques para um anúncio que nunca viu, e o id único é a chave para descartar duplicatas.
+
+### Contar cada clique uma vez
+
+Há duplicatas em várias camadas: o usuário clica duas vezes, o navegador repete a requisição, o servidor reenvia ao log depois de um timeout. Um produtor idempotente no log (o Kafka oferece um) elimina os reenvios do servidor ao log; o resto se resolve em três pontos:
+
+- **Na entrada**: o agregador guarda os identificadores de impressão já vistos, pelo mesmo prazo em que aceita cliques atrasados (algumas horas, contadas pelo momento do clique), e descarta os repetidos. É o [consumidor idempotente](../../distributed-patterns/idempotent-consumer/) com memória limitada.
+- **No processamento**: o agregador salva periodicamente o estado (as somas parciais, os ids vistos e a posição no log) num checkpoint. Depois de uma falha, volta ao último checkpoint e relê o log dali, sem somar duas vezes o que já estava no estado (ver [processamento de streams](../../data-architecture/stream-processing/)). Os ids vistos voltam junto com as somas; se ficassem num banco externo, a releitura os encontraria já marcados e descartaria cliques legítimos.
+- **Na saída**: o total de cada janela é gravado com uma chave que **substitui** o valor anterior, em vez de incrementá-lo. Se o agregador regravar a mesma janela depois de uma falha, o resultado é o mesmo.
+
+### Janelas e cliques atrasados
+
+As janelas usam o **momento do clique**, não o de chegada. Um servidor de cliques numa região que perdeu a conexão com o log guarda os eventos e só os entrega minutos depois, e eles pertencem ao minuto em que aconteceram. O agregador fecha cada janela quando o **watermark** (a estimativa de que "já chegou tudo até aqui") passa do fim dela, com uma tolerância de cerca de 1 minuto.
+
+O que chega depois não se perde. Até algumas horas de atraso, o agregador reabre a janela e regrava o total corrigido, e a substituição por chave mantém o painel coerente. Depois disso, o clique só entra na recontagem em lote. É por isso que o painel pode mudar um pouco nas primeiras horas, e a fatura só é fechada no dia seguinte.
+
+### O anúncio quente
+
+O log é particionado pelo identificador de impressão, que espalha os cliques por igual. Dentro do agregador, os cliques são redistribuídos pelo id do anúncio, para que as somas de um anúncio fiquem num mesmo processo. Num grande evento, um único anúncio pode receber 30% de todos os cliques, e o processo que soma esse anúncio fica sobrecarregado enquanto os outros sobram.
+
+A saída é agregar em dois estágios. No primeiro, a chave passa a ser (anúncio, hash do identificador de impressão módulo 16), e cada um dos 16 pedaços é somado em paralelo. No segundo, um passo leve junta os 16 subtotais de cada janela. A soma não muda, porque não depende da ordem nem do agrupamento, e a carga se espalha por 16 processos. Usar o hash, e não um sorteio, garante que as cópias de um mesmo clique caiam sempre no mesmo pedaço, onde a deduplicação as encontra, e que uma releitura depois de falha repita a mesma divisão.
+
+A divisão só vale para os anúncios quentes. Para detectá-los, o agregador mantém um [Count-Min Sketch](../../data/probabilistic-structures/) dos cliques do último minuto e marca como quente o anúncio que passa de, por exemplo, 1% do total. A mesma estrutura conta cliques por aparelho e por endereço IP no filtro de fraude, onde há chaves demais para contar uma a uma (ver [sharding](../../data/sharding/) sobre chaves quentes).
+
+### Cliques inválidos
+
+Robôs e fraudes podem ser 10% ou mais dos cliques, e o anunciante não paga por eles. O filtro tem dois tempos:
+
+- **No stream**: regras baratas descartam o óbvio, como assinatura inválida, clique antes da exibição, dezenas de cliques do mesmo aparelho no mesmo anúncio em um minuto ou endereços de data center conhecidos.
+- **Em lote**: modelos mais caros, que olham o comportamento ao longo do dia, marcam cliques como inválidos horas depois. A fatura os desconta.
+
+Nenhum clique é apagado. O dado bruto guarda cada clique com a marca de válido ou inválido e o motivo, para que o anunciante possa contestar e para que uma regra nova possa ser aplicada ao histórico.
+
+### Painel, fatura e reconciliação
+
+O painel vem do stream: rápido, mas sujeito a atrasos e a filtros que ainda não rodaram. A fatura vem da recontagem em lote sobre os brutos: lenta, mas completa e auditável. É a ideia da [arquitetura Lambda](../../data-architecture/stream-processing/) (um caminho em lote, lento e correto, ao lado de um em stream, rápido e aproximado), aplicada só onde o dinheiro exige.
+
+A **reconciliação** compara o stream com uma recontagem que aplica só as mesmas regras do stream, antes dos modelos de fraude em lote. Comparados assim, os dois números só deveriam diferir pelos cliques que chegaram depois do prazo do stream. Uma diferença acima de, por exemplo, 0,1% dispara um alerta, porque indica um erro em um dos caminhos, como uma duplicata que escapou ou um consumidor que ficou para trás. O desconto dos modelos de fraude entra depois, como uma linha à parte na fatura.
+
+<Tradeoffs
+  pros={[
+    'O redirecionamento não espera a contagem, e o usuário não sente o sistema.',
+    'Substituir o total por chave torna reprocessar e corrigir seguros.',
+    'A recontagem em lote dá uma fatura auditável, e a reconciliação vigia o caminho em tempo real.',
+  ]}
+  cons={[
+    'Dois caminhos (stream e lote) significam duas implementações da mesma regra de contagem.',
+    'O painel muda nas primeiras horas por causa de atrasos e filtros, o que precisa ser explicado ao anunciante.',
+    'Guardar todos os cliques brutos, com marcas de validade, custa armazenamento e exige governança.',
+  ]}
+/>
+
+<Pitfall title="Contador incrementado no destino">
+O agregador soma 1 a um contador no banco a cada clique. Depois de uma falha, ele relê o log a partir do último checkpoint e soma de novo os mesmos cliques. O anunciante paga duas vezes. Grave o total da janela com uma chave que substitui o valor; incrementar só é seguro se a escrita for transacional e confirmada junto com o checkpoint.
+</Pitfall>
+
+<Pitfall title="Fatura tirada do painel">
+O faturamento lê os totais do banco analítico, que o stream alimenta. Cliques marcados como fraude à noite e cliques atrasados nunca entram, e a fatura diverge dos dados brutos sem que ninguém perceba. Fature a partir da recontagem sobre os brutos e reconcilie com o painel.
+</Pitfall>
+
+<Pitfall title="Uma chave para o anúncio do ano">
+A agregação usa só o id do anúncio como chave. No intervalo de uma final de campeonato, um anúncio recebe 30% dos cliques, e o processo que soma esse anúncio acumula minutos de atraso enquanto os outros ficam ociosos. Particione o log pela impressão, detecte anúncios quentes e some em dois estágios, com a chave dividida.
+</Pitfall>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é a reconciliação na contagem de cliques?', a: 'Comparar, por anunciante e por dia, o total do stream com uma recontagem em lote sobre os brutos que aplica as mesmas regras do stream. Uma diferença acima do limite indica erro em um dos caminhos.' },
+    { q: 'Por que gravar o total da janela em vez de incrementar um contador?', a: 'Porque depois de uma falha o agregador reprocessa parte do log. Um total gravado por chave fica igual se for regravado; um incremento conta os mesmos cliques duas vezes.' },
+    { q: 'Faturar pelo stream ou pela recontagem em lote?', a: 'Pela recontagem em lote, que vê todos os cliques atrasados e todos os filtros de fraude. O stream serve ao painel, rápido e aproximado nas primeiras horas.' },
+    { q: 'Um anúncio recebe 30% dos cliques e o processo que o soma atrasa. O que fazer?', a: 'Dividir a chave dele em pedaços, pelo hash do id da impressão, somar cada pedaço em paralelo e juntar os subtotais num segundo estágio. A soma não muda e a carga se espalha.' },
+  ]}
+/>
+
+<Related slugs={['data-architecture/stream-processing', 'distributed-patterns/idempotent-consumer', 'data/probabilistic-structures', 'data/sharding']} />
+
+## Para aprofundar
+
+- Apache Flink, [*Fault Tolerance via State Snapshots*](https://nightlies.apache.org/flink/flink-docs-stable/docs/learn-flink/fault_tolerance/): checkpoints e a garantia de processar cada evento uma vez no estado.
+- Apache Kafka, [*Message Delivery Semantics*](https://kafka.apache.org/documentation/#semantics): o que o log garante em reenvios e falhas.
+- Tyler Akidau e outros, [*The Dataflow Model*](https://www.vldb.org/pvldb/vol8/p1792-Akidau.pdf) (VLDB 2015): janelas por tempo do evento, watermarks e dados atrasados.
