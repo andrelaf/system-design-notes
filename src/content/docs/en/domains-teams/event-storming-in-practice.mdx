@@ -1,0 +1,150 @@
+---
+title: Event Storming in practice
+description: "From sticky notes to design: a complete example, from the timeline to contexts, aggregates, policies and services, with hotspots and remote sessions."
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Knowing the color grammar does not tell you what to do with a full wall. This example walks the whole path for an **expense reimbursement** system: the Big Picture session produces the timeline, **pivotal events** and **swimlanes** split the flow, and where the language changes, **bounded contexts** appear. **Hotspots** become questions, decisions or experiments. At design level, each element on the wall becomes a piece of software.
+</TLDR>
+
+## The problem
+
+A company with 3,000 employees wants to replace its expense reimbursement system, a spreadsheet full of macros and a form nobody understands. The team ran an Event Storming session and came out with a wall of 400 sticky notes and the feeling of having understood everything. Two weeks later, nobody knows how to turn that into services, and the first sketch has one microservice per aggregate (large yellow sticky).
+
+The notation is in the [Event Storming note](../event-storming/). The focus here is the path from the wall to the design.
+
+## From the wall to the timeline
+
+After the initial chaos, the group orders the events and finds the backbone of the process:
+
+1. Expense recorded (the employee uploads a photo of the receipt)
+2. Report submitted
+3. Report approved by the manager, or sent back for correction
+4. Report audited, when it falls into the random sample or exceeds $1,000
+5. Report released for payment
+6. Reimbursement scheduled and reimbursement paid
+7. Accounting entry recorded
+
+Some of these facts are **pivotal events**: they mark a change of phase in the business, often with another area taking over. They are the milestones from the Big Picture script. Here, "Report submitted", "Report released for payment" and "Reimbursement paid" are pivotal. When the same flow has parallel paths, horizontal **swimlanes** separate them: expenses paid with the corporate card generate no reimbursement, only reconciliation (matching the card statement against the receipts), and get their own lane.
+
+**Hotspots** show up in red and are not resolved on the spot: "who approves when the manager is on vacation?", "which exchange rate applies to foreign-currency expenses, the one on the purchase date or on the payment date?", "can the auditor reject something the manager already approved?" and "does the random sample catch problems the $1,000 threshold misses?".
+
+## From pivotal events to contexts
+
+```mermaid
+flowchart LR
+    accTitle: Contexts in expense reimbursement
+    accDescr: Four contexts linked by events. Expenses publishes Report submitted to Approval. Approval publishes Report released to Payments. Payments publishes Reimbursement paid to Accounting.
+    DS["Expenses<br/>receipts and reports"] -->|"Report submitted"| AP["Approval<br/>manager and audit"]
+    AP -->|"Report released"| PG["Payments<br/>schedules and pays"]
+    PG -->|"Reimbursement paid"| CT["Accounting<br/>entries"]
+```
+
+Pivotal events are boundary candidates, but **language** is what confirms them. For the employee, an "expense" is a receipt with a photo and a category. For accounting, an "expense" is an entry with an account, a cost center and an accrual period (the month the spending belongs to). When the same word changes meaning, or when different people start making the decisions, there is a boundary between **bounded contexts** (see [strategic DDD](../strategic-ddd/)).
+
+The result is a map with four contexts, each with its own events, actors and rules, and the pivotal events as contracts between them. Note that there are 4 contexts, not 40: the wall had 400 stickies, but each one fits into one of a few cohesive groups.
+
+## Handling hotspots
+
+Every hotspot leaves the session with a destination:
+
+- **A question for someone**: "who approves during vacations?" goes to HR, which answers with the delegation rule. "Can the auditor reject what the manager approved?" goes to compliance. The answer, yes, until release, shapes the design: a report only becomes immutable once released.
+- **A design decision**: "which exchange rate applies?" becomes an architecture decision record (ADR) with finance, because it affects amounts paid.
+- **An experiment**: "does the random sample catch what the $1,000 threshold misses?" becomes a one-quarter trial, comparing what each criterion finds.
+
+Designing over an open hotspot means picking an answer without asking the people who know. An ignored hotspot usually comes back as a production bug.
+
+## Design level for one context
+
+In the Approval context, a smaller session, with just the team and the domain experts, goes through the process and design levels: commands, aggregates and policies. Each element on the wall becomes a piece of software:
+
+| On the wall | In the software | In the example |
+|---|---|---|
+| **Command** | An API operation or a message | Approve report |
+| **Aggregate** | The unit that validates the command and enforces the rules in one transaction | Report: approves only if submitted and within the manager's approval limit |
+| **Event** | A fact that is stored and, if it crosses the boundary, published | Report released for payment |
+| **Policy** | An event consumer or, if it waits on several steps over days, a [saga](../../distributed-patterns/saga/) | Whenever a report exceeds $1,000, send it to audit |
+| **Read model** | A query or projection (a table built from the events, ready to read) | The manager's pending reports, with the month's total |
+| **External system** | An integration behind a translation layer | The bank that executes the payment |
+
+To find the aggregate, look for the **rules that must always hold**, in a single transaction: "a released report never changes" and "the report amount never exceeds the manager's approval limit" (the most they can sign off alone) belong to the same Report (see [tactical DDD](../tactical-ddd/)). A monthly limit, adding up several reports, would no longer fit in a single aggregate.
+
+Policies that cross contexts, such as the one that schedules payment after release, become event consumers, not direct calls: that way Approval does not need to know about Payments and keeps approving even if Payments is down. Integrations with external systems sit behind an [anti-corruption layer](../anti-corruption-layer/).
+
+## From context to team
+
+With the context map in hand, the next question is who owns each context. Expenses and Approval often change together and have simple rules, so one team can own both. Payments has a bank integration and high risk, and justifies its own team. The decision uses the same criteria of fracture planes and cognitive load (see [Team Topologies in practice](../team-topologies-in-practice/)).
+
+## Remote sessions
+
+On a virtual board, the same dynamic works with some adjustments:
+
+- **Duration**: 2-to-3-hour sessions instead of a full day.
+- **Preparation**: the legend and an empty timeline ready before the session.
+- **Silent chaos**: each person posts events alone for 15 minutes, so nobody anchors on the ideas of whoever speaks first.
+- **Two roles**: one facilitator only tends the board, another leads the conversation.
+- **Groups of up to 8 people per board**, which then merge their timelines in a joint round.
+
+<Pitfall title="One microservice per sticky note">
+The team turns every aggregate or policy on the wall into a service. An approval now takes five network calls, and the rules for a single report are scattered. Services come from bounded contexts; aggregates and policies are pieces inside them.
+</Pitfall>
+
+<Pitfall title="Jumping straight to design level">
+The team starts the session with the commands and aggregates of the system it imagines, without the end-to-end view. The session produces a detailed design of a context with the wrong boundaries, because nobody saw where the language changed. Run the Big Picture session first, even a short one.
+</Pitfall>
+
+<Pitfall title="The wall photo as the deliverable">
+The session ends with photos in a shared drive and no artifacts. A month later, nobody remembers what the hotspots meant. Turn the wall into living artifacts the same day: the context map, the list of hotspots with an owner and a destination, and the pivotal events as the first contracts.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'It connects business understanding to concrete design decisions, such as contexts, aggregates and events.',
+    'Hotspots make explicit the doubts that would otherwise turn into bugs.',
+    'The same map serves to design services and to assign teams.',
+  ]}
+  cons={[
+    'It takes several sessions and the time of business experts, not just one workshop.',
+    'Turning the wall into artifacts is extra work that many teams skip.',
+    'The result depends on facilitation; a poorly run session produces a misleading map.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'When redesigning a process that involves several areas, before choosing services.',
+    'When a monolith has to be split and the boundaries are not obvious.',
+    'To detail a context already identified before implementing it.',
+  ]}
+  avoid={[
+    'Simple, single-area flows where a conversation is enough.',
+    'Sessions without business experts, which only reproduce the current system.',
+    'Treating one session\'s design as final, without revisiting it as the system evolves.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a pivotal event?', a: 'An event that marks a change of phase in the business, such as Report submitted. It is a candidate for a boundary between contexts, to be confirmed by the language test.' },
+    { q: 'Why not turn each aggregate on the wall into a microservice?', a: 'Because services come from bounded contexts. A context usually has several aggregates and policies; splitting them into services scatters rules and multiplies network calls.' },
+    { q: 'Are a pivotal event and a context boundary the same thing?', a: 'No. A pivotal event marks a change of phase and is a boundary candidate; the boundary is only confirmed when the language or the decision-makers change on each side.' },
+    { q: 'The word "expense" means different things to the employee and to accounting. What does that tell you?', a: 'There is a boundary between bounded contexts. Each context keeps its own model, and an event such as Reimbursement paid serves as the contract between them.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/event-storming', 'domains-teams/strategic-ddd', 'domains-teams/tactical-ddd', 'domains-teams/team-topologies-in-practice']} />
+
+## Further reading
+
+- Alberto Brandolini, [*Introducing EventStorming*](https://leanpub.com/introducing_eventstorming): the book by the technique's creator, with the Big Picture and design-level formats.
+- DDD Crew, [*EventStorming Glossary & Cheat sheet*](https://github.com/ddd-crew/eventstorming-glossary-cheat-sheet): pivotal events, swimlanes and hotspots.
+- DDD Crew, [*Bounded Context Canvas*](https://github.com/ddd-crew/bounded-context-canvas): a template for documenting each context.
+- DDD Crew, [*Aggregate Design Canvas*](https://github.com/ddd-crew/aggregate-design-canvas): questions for designing an aggregate.
+- DDD Crew, [*Context Mapping*](https://github.com/ddd-crew/context-mapping): patterns for relationships between contexts.

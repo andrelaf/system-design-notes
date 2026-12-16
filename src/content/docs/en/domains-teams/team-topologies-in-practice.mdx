@@ -1,0 +1,147 @@
+---
+title: Team Topologies in practice
+description: "How to apply Team Topologies in a real organization: mapping dependencies, finding fracture planes, measuring cognitive load and evolving interactions."
+level: intermediate
+sidebar:
+  order: 11
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Knowing the four team types does not tell you how to reorganize a real company. In practice, the work starts with **measuring the current flow**: which teams each piece of work crosses and where it waits. Next come the **fracture planes**, the lines along which to split the system and the teams. Then comes adjusting **cognitive load**: cutting the part that adds nothing and protecting the part that does. The topology is not a final org chart: interaction modes **change over time**, and concrete signals tell you when to reorganize again.
+</TLDR>
+
+## The problem
+
+A marketplace has 8 teams and 60 engineers. The teams read about Team Topologies, renamed the back-end team "orders stream-aligned team" and the infrastructure team "platform". Six months later, nothing has changed: a new checkout feature still goes through four teams, the orders team owns 14 unrelated services, and the "platform" is still a ticket queue with a two-week turnaround.
+
+The mistake was changing the names without changing the boundaries. Team types and interaction modes (see [Team Topologies and Conway's Law](../team-topologies/)) are the vocabulary. This note is about the method: how to find where the right boundaries are and how to know whether they are still right.
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: The team design cycle
+    accDescr: Map the current flow, that is, which teams each change crosses. Find fracture planes. Assess each team's cognitive load. Design the target topology and interaction modes. Watch the signals, which lead back to mapping the flow.
+    MF["Map the flow<br/>which teams each<br/>change crosses"] --> PF["Find fracture<br/>planes"]
+    PF --> CC["Assess cognitive<br/>load"]
+    CC --> TA["Design topology<br/>and interactions"]
+    TA --> SN["Watch<br/>the signals"]
+    SN -.->|"revisit"| MF
+```
+
+1. **Map the current flow.** Take the last 20 or 30 features you shipped and note which teams each one had to involve and how long it waited on another team. A **dependency matrix**, team by team, shows where the real dependencies are, which rarely match the org chart.
+2. **Find fracture planes.** Look for the lines along which the system can be split without the parts having to change together.
+3. **Assess cognitive load.** For each candidate boundary, ask whether a team of 5 to 9 people (the size Team Topologies recommends so everyone can trust and talk to each other directly) can master what it would own.
+4. **Design the target topology.** Define the teams, what each one owns and how they interact, with an end date for every collaboration.
+5. **Watch the signals** and repeat the cycle when they show up.
+
+## Fracture planes
+
+A **fracture plane** is a natural line along which to split the system. The best one is usually the domain's **bounded context** (see [strategic DDD](../strategic-ddd/)), but there are others:
+
+| Fracture plane | When to use it | Marketplace example |
+|---|---|---|
+| **Business context** | Parts with their own language and rules | Catalog, checkout, logistics |
+| **Regulation** | One part needs controls the rest does not | Card data under PCI isolated in one service and one team |
+| **Pace of change** | One part changes every week, another almost never | Promotions versus tax registration |
+| **Risk profile** | Failures with very different costs | Payments versus recommendations |
+| **Performance isolation** | One part has peaks that must not affect the others | Search on Black Friday |
+| **Technology** | One part needs a very different skill set | A recommendation model, which becomes a complicated subsystem |
+
+The book also lists team location (different time zones) and user personas. Use technology with care: it is only a good plane when the skill is truly rare, such as a machine learning model. Splitting by front end, back end and database is the most common wrong fracture plane.
+
+The question that tests a fracture is: does a typical change stay on one side? If almost every checkout feature also touches logistics, the line is in the wrong place.
+
+## Cognitive load, by type
+
+Cognitive load comes in three types, and each calls for a different action:
+
+- **Intrinsic**: the fundamental knowledge for the task, such as the language and framework. It shrinks with training and hiring, and with enabling teams for a while.
+- **Extraneous**: friction from the environment, such as remembering deploy commands or filing tickets to create a database. It adds nothing, and it is what the [platform](../../delivery/platform-engineering/) should remove.
+- **Germane**: the domain knowledge that makes the team good at what it does, such as shipping rules. It is the load you want to keep and grow.
+
+A practical yardstick comes from Skelton and Pais. Each domain belongs to a single team. A team can handle two or three **simple** domains (most of the work has a known path). A **complex** domain (solutions need experimentation to find) gets the team to itself. And no team should hold two **complicated** domains (they need analysis and specialists, but the answer is knowable). A short, regular survey of the team itself ("how much of your time goes to things outside your domain?") is worth more than any formula.
+
+## Interactions that evolve
+
+```mermaid
+flowchart LR
+    accTitle: How the interactions between checkout and payments evolve
+    accDescr: Checkout and payments collaborate for six weeks to launch installment payments. Once the API stabilizes, payments offers an API as X-as-a-Service. An observability enabling team facilitates checkout for three months and leaves once the capability is acquired.
+    CO["Checkout + payments<br/>collaboration, 6 weeks"] -->|"stable API"| XS["Payments offers an API<br/>X-as-a-Service"]
+    FA["Observability enabling<br/>facilitation, 3 months"] -.->|"capability acquired"| SA(["Enabling team leaves"])
+```
+
+Interaction modes are choices with a deadline, not permanent traits. To launch installment payments, checkout and payments **collaborate** for six weeks, because the boundary is still being discovered. Once the API stabilizes, the relationship becomes **X-as-a-Service**, and each team goes back to moving on its own. An observability enabling team **facilitates** for three months and leaves once checkout builds its own dashboards.
+
+Declaring the mode and a review date prevents endless collaboration: both teams pay the coordination cost of one oversized team and lose the autonomy they had apart. Record the mode and the review date in the [team API](../team-topologies/).
+
+## Signals to reorganize
+
+The signs of high cognitive load from the [basic note](../team-topologies/) still apply. With the dependency matrix, they get numbers:
+
+- **Work that crosses many teams**: more than a third of the features in the matrix involve two or more teams.
+- **Waits between teams**: a feature spends more time waiting on another team than being worked on.
+- **Incidents that need several teams**: the same group of teams shows up together in post-incident reviews.
+- **Collaboration with no end**: two teams "collaborating temporarily" are past their declared review date.
+
+<Pitfall title="Renaming without changing boundaries">
+Teams get Team Topologies names but stay split by technical layer. Work crosses the same teams as before, now with new labels. Start with the dependency matrix and change what each team owns; the name is the last thing to change.
+</Pitfall>
+
+<Pitfall title="Reorganizing all at once">
+Leadership redraws the whole org chart over a weekend from a diagram. Half the teams lose the knowledge they had, and delivery stalls for months. Change one pair of boundaries at a time, where the signals are strongest, and measure the flow before and after.
+</Pitfall>
+
+<Pitfall title="An ops team rebranded as platform">
+The old infrastructure team becomes "platform" but keeps handling tickets one by one. It does not reduce the other teams' load; it just centralizes it in a queue. A platform offers self-service; as long as routine tasks need a ticket, it is an operations team with another name.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Organizational decisions rest on flow data, not preference.',
+    'Fracture planes tie how teams are split to how the system is split.',
+    'Separating the types of cognitive load shows what the platform should absorb.',
+  ]}
+  cons={[
+    'Mapping flow and load takes data and interviews that many companies do not have at hand.',
+    'Changing boundaries affects people and takes months to settle.',
+    'Signals are hints, not proof; they take judgment to read.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'When simple features cross three or more teams.',
+    'Before splitting a monolith, to design teams and services together.',
+    'When creating or reviewing a platform team or an enabling team.',
+  ]}
+  avoid={[
+    'Organizations with two or three teams, where talking solves it.',
+    'Reorganizing to follow the model, with no flow problem to solve.',
+    'Using the vocabulary only to rename existing teams.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a fracture plane?', a: 'A natural line for splitting the system and the teams, where a typical change stays on one side. The business context is the most common, but regulation, pace of change and risk work too.' },
+    { q: 'Why split cognitive load into intrinsic, extraneous and germane?', a: 'Because each calls for a different action: the platform should remove extraneous load, germane load should be kept, and intrinsic load shrinks with training and enabling teams.' },
+    { q: 'Is filing a ticket to create a database extraneous or germane load?', a: 'Extraneous: it is friction from the environment, not domain knowledge. The platform should remove it with self-service, leaving room for germane load.' },
+    { q: 'Almost every checkout feature also needs the logistics team. What does that tell you?', a: 'That the boundary between them is in the wrong place or a stable contract is missing. Revisit the fracture plane or stabilize the API, and measure the dependency matrix again.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/team-topologies', 'delivery/platform-engineering', 'domains-teams/service-boundaries', 'domains-teams/event-storming-in-practice']} />
+
+## Further reading
+
+- Team Topologies, [*Key concepts*](https://teamtopologies.com/key-concepts): team types, interaction modes and the thinnest viable platform. Fracture planes are covered in the *Team Topologies* book.
+- Matthew Skelton and Manuel Pais, [*Team Cognitive Load*](https://itrevolution.com/articles/cognitive-load/) (IT Revolution, 2021): the three types of cognitive load applied to teams.
+- Martin Fowler, [*Team Topologies*](https://martinfowler.com/bliki/TeamTopologies.html): the platform as a reducer of cognitive load.
+- Team Topologies, [*Independent Service Heuristics*](https://github.com/TeamTopologies/Independent-Service-Heuristics): questions to test whether a part can be an independent stream.
+- Team Topologies, [*Team API template*](https://github.com/TeamTopologies/Team-API-template): a template for each team's API.

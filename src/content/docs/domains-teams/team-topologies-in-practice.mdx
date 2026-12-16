@@ -1,0 +1,147 @@
+---
+title: Team Topologies na prática
+description: "Como aplicar Team Topologies numa organização real: mapear dependências, achar planos de fratura, medir carga cognitiva e evoluir as interações."
+level: intermediate
+sidebar:
+  order: 11
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Conhecer os quatro tipos de time não diz como reorganizar uma empresa de verdade. Na prática, o trabalho começa por **medir o fluxo atual**: quais times cada entrega atravessa e onde ela espera. Depois vêm os **planos de fratura**, as linhas por onde dividir o sistema e os times. Em seguida, o ajuste da **carga cognitiva**: cortar a parte que não agrega e proteger a que agrega. A topologia não é um organograma final: os modos de interação **mudam com o tempo**, e sinais concretos dizem quando reorganizar de novo.
+</TLDR>
+
+## O problema
+
+Um marketplace tem 8 times e 60 engenheiros. Os times leram sobre Team Topologies, renomearam o time de back-end para "stream-aligned de pedidos" e o de infraestrutura para "plataforma". Seis meses depois, nada mudou: uma funcionalidade nova no checkout ainda passa por quatro times, o time de pedidos cuida de 14 serviços sem relação entre si e a "plataforma" continua sendo uma fila de chamados com prazo de duas semanas.
+
+O erro foi trocar os nomes sem mudar as fronteiras. Os tipos de time e os modos de interação (ver [Team Topologies e a Lei de Conway](../team-topologies/)) são o vocabulário. Esta nota trata do método: como descobrir onde estão as fronteiras certas e como saber se elas continuam certas.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Ciclo de desenho de times
+    accDescr: Mapear o fluxo atual, ou seja, quais times cada entrega atravessa. Achar planos de fratura. Avaliar a carga cognitiva de cada time. Desenhar a topologia alvo e os modos de interação. Acompanhar os sinais, que levam de volta ao mapeamento do fluxo.
+    MF["Mapear o fluxo<br/>quem cada entrega atravessa"] --> PF["Achar planos<br/>de fratura"]
+    PF --> CC["Avaliar a carga<br/>cognitiva"]
+    CC --> TA["Desenhar topologia<br/>e interações"]
+    TA --> SN["Acompanhar<br/>os sinais"]
+    SN -.->|"revisar"| MF
+```
+
+1. **Mapear o fluxo atual.** Pegue as últimas 20 ou 30 entregas e anote quais times cada uma precisou envolver e quanto tempo ficou esperando por outro time. Uma **matriz de dependências**, time contra time, mostra onde estão as dependências reais, que raramente batem com o organograma.
+2. **Achar planos de fratura.** Procure as linhas por onde o sistema pode ser dividido sem que as partes precisem mudar juntas.
+3. **Avaliar a carga cognitiva.** Para cada fronteira candidata, pergunte se um time de 5 a 9 pessoas (o tamanho que Team Topologies recomenda para manter confiança e conversa direta entre todos) consegue dominar o que ficaria com ele.
+4. **Desenhar a topologia alvo.** Defina os times, o que cada um possui e como interagem, com prazo para cada colaboração.
+5. **Acompanhar os sinais** e repetir o ciclo quando eles aparecerem.
+
+## Planos de fratura
+
+Um **plano de fratura** é uma linha natural de divisão do sistema. O melhor costuma ser o **contexto delimitado** do domínio (ver [DDD estratégico](../strategic-ddd/)), mas há outros:
+
+| Plano de fratura | Quando usar | Exemplo no marketplace |
+|---|---|---|
+| **Contexto de negócio** | Partes com linguagem e regras próprias | Catálogo, checkout, logística |
+| **Regulação** | Uma parte exige controles que o resto não precisa | Dados de cartão sob PCI isolados num serviço e num time |
+| **Ritmo de mudança** | Uma parte muda toda semana e outra quase nunca | Promoções x cadastro fiscal |
+| **Perfil de risco** | Falhas com custos muito diferentes | Pagamentos x recomendações |
+| **Isolamento de desempenho** | Uma parte tem picos que não podem afetar as outras | Busca na Black Friday |
+| **Tecnologia** | Uma parte exige habilidade muito diferente | Modelo de recomendação, que vira um subsistema complicado |
+
+O livro cita ainda a localização dos times (fusos horários diferentes) e os perfis de usuário. Use a tecnologia com cuidado: ela só é um bom plano quando a habilidade é de fato rara, como um modelo de aprendizado de máquina. Dividir por front-end, back-end e banco é o plano de fratura errado mais comum.
+
+A pergunta que testa uma fratura é: uma mudança típica fica dentro de um lado só? Se quase toda funcionalidade de checkout também mexe em logística, a linha está no lugar errado.
+
+## Carga cognitiva, por tipo
+
+A carga cognitiva tem três tipos, e cada um pede uma ação diferente:
+
+- **Intrínseca**: o conhecimento fundamental da tarefa, como a linguagem e o framework. Reduz-se com treino e contratação, e com times enabling por um período.
+- **Estranha** (*extraneous*): o atrito do ambiente, como lembrar os comandos de deploy ou abrir chamados para criar um banco. Não agrega nada, e é a que a [plataforma](../../delivery/platform-engineering/) deve eliminar.
+- **Pertinente** (*germane*): o conhecimento do domínio que torna o time bom no que faz, como as regras de frete. É a que se quer preservar e aumentar.
+
+Uma régua prática vem de Skelton e Pais. Cada domínio fica com um único time. Um time dá conta de dois ou três domínios **simples** (o caminho da maior parte do trabalho é conhecido). Um domínio **complexo** (a solução exige experimentar para descobrir) fica sozinho com o time. E nenhum time deve acumular dois domínios **complicados** (exigem análise e especialistas, mas têm resposta conhecida). Uma pesquisa curta e periódica com o próprio time ("quanto do seu tempo vai para coisas fora do seu domínio?") vale mais do que qualquer fórmula.
+
+## Interações que evoluem
+
+```mermaid
+flowchart LR
+    accTitle: Evolução das interações entre checkout e pagamentos
+    accDescr: Checkout e pagamentos colaboram por seis semanas para lançar o Pix parcelado. Quando a API estabiliza, pagamentos passa a oferecer uma API como X-as-a-Service. Um time enabling de observabilidade facilita o checkout por três meses e sai quando a capacidade foi adquirida.
+    CO["Checkout + pagamentos<br/>colaboração, 6 semanas"] -->|"API estável"| XS["Pagamentos oferece API<br/>X-as-a-Service"]
+    FA["Enabling observabilidade<br/>facilitação, 3 meses"] -.->|"capacidade adquirida"| SA(["Time enabling sai"])
+```
+
+Os modos de interação são escolhas com prazo, não traços permanentes. Para lançar o Pix parcelado, checkout e pagamentos **colaboram** por seis semanas, porque a fronteira ainda está sendo descoberta. Quando a API estabiliza, a relação vira **X-as-a-Service**, e cada time volta a andar sozinho. Um time enabling de observabilidade **facilita** por três meses e sai quando o checkout já cria os próprios painéis.
+
+Declarar o modo e a data de revisão evita a colaboração eterna: os dois times passam a pagar o custo de coordenação de um time grande demais e perdem a autonomia que tinham separados. Registre o modo e a data de revisão na [API do time](../team-topologies/).
+
+## Sinais para reorganizar
+
+Os sinais de carga cognitiva alta da [nota básica](../team-topologies/) continuam valendo. Com a matriz de dependências, eles ganham números:
+
+- **Entregas que atravessam muitos times**: mais de um terço das entregas da matriz envolve dois ou mais times.
+- **Esperas entre times**: a entrega passa mais tempo esperando outro time do que sendo trabalhada.
+- **Incidentes que exigem vários times**: o mesmo grupo de times aparece junto nas revisões pós-incidente.
+- **Colaboração sem fim**: dois times que "colaboram temporariamente" já passaram da data de revisão declarada.
+
+<Pitfall title="Renomear sem mudar fronteiras">
+Os times ganham nomes de Team Topologies, mas continuam divididos por camada técnica. As entregas atravessam os mesmos times de antes, agora com rótulos novos. Comece pela matriz de dependências e mude o que cada time possui; o nome é a última coisa a mudar.
+</Pitfall>
+
+<Pitfall title="Reorganização de uma vez só">
+A diretoria redesenha o organograma inteiro num fim de semana a partir de um diagrama. Metade dos times perde o conhecimento que tinha, e a entrega para por meses. Mude um par de fronteiras por vez, onde os sinais são mais fortes, e meça o fluxo antes e depois.
+</Pitfall>
+
+<Pitfall title="Time de operações renomeado para plataforma">
+O antigo time de infraestrutura vira "plataforma", mas continua atendendo chamados um a um. Ele não reduz a carga dos outros times, só a centraliza numa fila. Uma plataforma oferece autoatendimento; enquanto houver chamado para tarefa rotineira, é um time de operações com outro nome.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Decisões de organização passam a se apoiar em dados de fluxo, não em preferência.',
+    'Planos de fratura ligam a divisão dos times à divisão do sistema.',
+    'Separar os tipos de carga cognitiva mostra o que a plataforma deve absorver.',
+  ]}
+  cons={[
+    'Mapear o fluxo e a carga exige dados e entrevistas que muitas empresas não têm prontos.',
+    'Mudar fronteiras mexe com pessoas e leva meses para estabilizar.',
+    'Os sinais são indícios, não provas; exigem julgamento para interpretar.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Quando entregas simples atravessam três ou mais times.',
+    'Antes de dividir um monólito, para desenhar times e serviços juntos.',
+    'Ao criar ou rever um time de plataforma ou um time enabling.',
+  ]}
+  avoid={[
+    'Organizações com dois ou três times, em que conversar resolve.',
+    'Reorganizar para seguir o modelo, sem um problema de fluxo para resolver.',
+    'Usar o vocabulário só para renomear times existentes.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um plano de fratura?', a: 'Uma linha natural de divisão do sistema e dos times, em que uma mudança típica fica de um lado só. O contexto de negócio é o mais comum, mas regulação, ritmo de mudança e risco também servem.' },
+    { q: 'Por que separar a carga cognitiva em intrínseca, estranha e pertinente?', a: 'Porque cada uma pede uma ação diferente: a estranha deve ser eliminada pela plataforma, a pertinente preservada e a intrínseca reduzida com treino e times enabling.' },
+    { q: 'Abrir chamado para criar um banco é carga estranha ou pertinente?', a: 'Estranha: é atrito do ambiente, não conhecimento do domínio. A plataforma deve eliminá-la com autoatendimento, para sobrar espaço para a carga pertinente.' },
+    { q: 'Quase toda entrega do checkout precisa também do time de logística. O que isso indica?', a: 'Que a fronteira entre os dois está no lugar errado ou que falta um contrato estável. Revise o plano de fratura ou estabilize a API, e meça de novo a matriz de dependências.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/team-topologies', 'delivery/platform-engineering', 'domains-teams/service-boundaries', 'domains-teams/event-storming-in-practice']} />
+
+## Para aprofundar
+
+- Team Topologies, [*Key concepts*](https://teamtopologies.com/key-concepts): tipos de time, modos de interação e a menor plataforma viável. Os planos de fratura estão no livro *Team Topologies*.
+- Matthew Skelton e Manuel Pais, [*Team Cognitive Load*](https://itrevolution.com/articles/cognitive-load/) (IT Revolution, 2021): os três tipos de carga cognitiva aplicados a times.
+- Martin Fowler, [*Team Topologies*](https://martinfowler.com/bliki/TeamTopologies.html): a plataforma como redutora de carga cognitiva.
+- Team Topologies, [*Independent Service Heuristics*](https://github.com/TeamTopologies/Independent-Service-Heuristics): perguntas para testar se uma parte pode ser um fluxo independente.
+- Team Topologies, [*Team API template*](https://github.com/TeamTopologies/Team-API-template): um modelo para a API de cada time.

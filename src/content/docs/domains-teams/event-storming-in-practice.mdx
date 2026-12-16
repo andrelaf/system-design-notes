@@ -1,0 +1,150 @@
+---
+title: Event Storming na prática
+description: "Do post-it ao desenho: um exemplo completo, da linha do tempo aos contextos, agregados, políticas e serviços, com hotspots e sessões remotas."
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Saber a gramática das cores não diz o que fazer com a parede cheia. Este exemplo percorre o caminho inteiro num sistema de **reembolso de despesas**: a sessão Big Picture produz a linha do tempo, os **eventos pivô** e as **raias** dividem o fluxo, e onde a linguagem muda aparecem os **contextos delimitados**. Os **hotspots** viram perguntas, decisões ou experimentos. No nível de desenho, cada elemento da parede vira uma peça de software.
+</TLDR>
+
+## O problema
+
+Uma empresa de 3 mil funcionários quer substituir o sistema de reembolso de despesas, uma planilha com macros e um formulário que ninguém entende. O time fez uma sessão de Event Storming e saiu com uma parede de 400 post-its e a sensação de ter entendido tudo. Duas semanas depois, ninguém sabe como transformar aquilo em serviços, e o primeiro esboço tem um microsserviço por agregado (post-it amarelo grande).
+
+A notação está na [nota de Event Storming](../event-storming/). Aqui o foco é o caminho entre a parede e o desenho.
+
+## Da parede à linha do tempo
+
+Depois do caos inicial, o grupo ordena os eventos e encontra a espinha do processo:
+
+1. Despesa registrada (foto do recibo enviada pelo funcionário)
+2. Relatório enviado
+3. Relatório aprovado pelo gestor, ou devolvido para correção
+4. Relatório auditado, quando cai na amostra aleatória ou passa de R$ 5 mil
+5. Relatório liberado para pagamento
+6. Reembolso agendado e reembolso pago
+7. Lançamento contábil registrado
+
+Alguns desses fatos são **eventos pivô**: marcam uma mudança de fase do negócio, muitas vezes com outra área assumindo. São os marcos do roteiro Big Picture. Aqui, "Relatório enviado", "Relatório liberado para pagamento" e "Reembolso pago" são pivôs. Quando o mesmo fluxo tem caminhos paralelos, **raias** horizontais os separam: despesas pagas com o cartão corporativo não geram reembolso, só conciliação (conferir a fatura do cartão com os recibos), e ganham uma raia própria.
+
+Os **hotspots** aparecem em vermelho e não são resolvidos na hora: "quem aprova quando o gestor está de férias?", "qual câmbio vale para despesa em moeda estrangeira, o do dia da compra ou o do pagamento?", "o auditor pode reprovar algo que o gestor já aprovou?" e "a amostra aleatória acha problemas que o corte de R$ 5 mil não pega?".
+
+## Dos eventos pivô aos contextos
+
+```mermaid
+flowchart LR
+    accTitle: Contextos do reembolso de despesas
+    accDescr: Quatro contextos ligados por eventos. Despesas publica Relatório enviado para Aprovação. Aprovação publica Relatório liberado para Pagamentos. Pagamentos publica Reembolso pago para Contabilidade.
+    DS["Despesas<br/>recibos e relatórios"] -->|"Relatório enviado"| AP["Aprovação<br/>gestor e auditoria"]
+    AP -->|"Relatório liberado"| PG["Pagamentos<br/>agenda e paga"]
+    PG -->|"Reembolso pago"| CT["Contabilidade<br/>lançamentos"]
+```
+
+Os eventos pivô são candidatos a fronteiras, mas quem confirma é a **linguagem**. Para o funcionário, uma "despesa" é um recibo com foto e categoria. Para a contabilidade, "despesa" é um lançamento com conta, centro de custo e competência (o mês a que o gasto pertence). Quando a mesma palavra muda de significado, ou quando pessoas diferentes passam a decidir, há uma fronteira entre **contextos delimitados** (ver [DDD estratégico](../strategic-ddd/)).
+
+O resultado é um mapa com quatro contextos, cada um com seus eventos, atores e regras, e os eventos pivô como contratos entre eles. Repare que são 4 contextos, não 40: a parede tinha 400 post-its, mas cada um cabe em um dos poucos grupos coesos.
+
+## Tratar os hotspots
+
+Cada hotspot sai da sessão com um destino:
+
+- **Pergunta para alguém**: "quem aprova nas férias?" vai para o RH, que responde com a regra de delegação. "O auditor pode reprovar o que o gestor aprovou?" vai para o compliance. A resposta, sim, até a liberação, define o desenho: o relatório só fica imutável depois de liberado.
+- **Decisão de desenho**: "qual câmbio vale?" vira um registro de decisão (ADR) com o financeiro, porque afeta valores pagos.
+- **Experimento**: "a amostra aleatória acha o que o corte de R$ 5 mil não pega?" vira um teste por um trimestre, comparando o que cada critério encontra.
+
+Desenhar por cima de um hotspot aberto é escolher uma resposta sem perguntar a quem sabe. O hotspot ignorado costuma voltar como bug em produção.
+
+## Nível de desenho de um contexto
+
+No contexto de Aprovação, uma sessão menor, só com o time e os especialistas, passa pelos níveis de processo e de desenho: comandos, agregados e políticas. Cada elemento da parede vira uma peça do software:
+
+| Na parede | No software | No exemplo |
+|---|---|---|
+| **Comando** | Uma operação da API ou uma mensagem | Aprovar relatório |
+| **Agregado** | A unidade que valida o comando e garante as regras numa transação | Relatório: só aprova se estiver enviado e dentro da alçada do gestor |
+| **Evento** | Um fato gravado e, se cruza a fronteira, publicado | Relatório liberado para pagamento |
+| **Política** | Um consumidor de eventos ou, se espera vários passos ao longo de dias, uma [saga](../../distributed-patterns/saga/) | Sempre que um relatório passar de R$ 5 mil, enviar para auditoria |
+| **Modelo de leitura** | Uma consulta ou projeção (uma tabela montada a partir dos eventos, pronta para leitura) | Relatórios pendentes do gestor, com o total do mês |
+| **Sistema externo** | Uma integração atrás de uma camada de tradução | Banco que executa o pagamento |
+
+Para achar o agregado, procure as **regras que precisam valer sempre**, numa única transação: "um relatório liberado não muda mais" e "o valor do relatório não passa da alçada do gestor" (o valor máximo que ele pode aprovar sozinho) pertencem ao mesmo Relatório (ver [DDD tático](../tactical-ddd/)). Um limite mensal, somando vários relatórios, já não caberia num agregado só.
+
+Políticas que atravessam contextos, como a que agenda o pagamento depois da liberação, viram consumidores de eventos, não chamadas diretas: assim a Aprovação não precisa conhecer Pagamentos e continua aprovando mesmo se Pagamentos estiver fora do ar. Integrações com sistemas externos ficam atrás de uma [camada anticorrupção](../anti-corruption-layer/).
+
+## Do contexto ao time
+
+Com o mapa de contextos, a pergunta seguinte é quem cuida de cada um. Despesas e Aprovação mudam juntas com frequência e têm regras simples, então podem ficar com um time só. Pagamentos tem integração bancária e risco alto, e justifica um time próprio. A decisão usa os mesmos critérios de planos de fratura e carga cognitiva (ver [Team Topologies na prática](../team-topologies-in-practice/)).
+
+## Sessões remotas
+
+Num quadro virtual, a mesma dinâmica funciona com ajustes:
+
+- **Duração**: sessões de 2 a 3 horas em vez de um dia inteiro.
+- **Preparação**: legenda e linha do tempo vazia prontas antes da sessão.
+- **Caos em silêncio**: cada pessoa cola eventos sozinha por 15 minutos, para que ninguém se ancore nas ideias de quem fala primeiro.
+- **Dois papéis**: um facilitador cuida só do quadro, outro conduz a conversa.
+- **Grupos de até 8 pessoas por quadro**, que depois juntam as linhas do tempo numa rodada comum.
+
+<Pitfall title="Um microsserviço por post-it">
+O time transforma cada agregado ou cada política da parede num serviço. Uma aprovação passa a exigir cinco chamadas de rede, e as regras de um mesmo relatório ficam espalhadas. Serviços nascem dos contextos delimitados; agregados e políticas são peças dentro deles.
+</Pitfall>
+
+<Pitfall title="Pular direto para o nível de desenho">
+O time começa a sessão pelos comandos e agregados do sistema que imagina, sem a visão de ponta a ponta. A sessão produz um desenho detalhado de um contexto com fronteiras erradas, porque ninguém viu onde a linguagem mudava. Faça a sessão Big Picture antes, mesmo que curta.
+</Pitfall>
+
+<Pitfall title="A foto da parede como entrega">
+A sessão termina com fotos no drive e nenhum artefato. Um mês depois, ninguém lembra o que os hotspots significavam. Converta a parede em artefatos vivos no mesmo dia: o mapa de contextos, a lista de hotspots com dono e destino, e os eventos pivô como primeiros contratos.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Liga o entendimento do negócio a decisões concretas de desenho, como contextos, agregados e eventos.',
+    'Os hotspots tornam explícitas as dúvidas que, de outra forma, virariam bugs.',
+    'O mesmo mapa serve para desenhar serviços e distribuir os times.',
+  ]}
+  cons={[
+    'Exige várias sessões e tempo de especialistas do negócio, não só uma oficina.',
+    'Converter a parede em artefatos é trabalho extra que muitos times pulam.',
+    'O resultado depende da facilitação; uma sessão mal conduzida produz um mapa enganoso.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Ao redesenhar um processo com várias áreas envolvidas, antes de escolher serviços.',
+    'Quando um monólito precisa ser dividido e as fronteiras não são óbvias.',
+    'Para detalhar um contexto já identificado antes de implementá-lo.',
+  ]}
+  avoid={[
+    'Fluxos simples, de uma área só, em que uma conversa resolve.',
+    'Sessões sem especialistas do negócio, que só reproduzem o sistema atual.',
+    'Tratar o desenho de uma sessão como definitivo, sem revisão conforme o sistema evolui.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um evento pivô?', a: 'Um evento que marca uma mudança de fase do negócio, como Relatório enviado. É candidato a fronteira entre contextos, a confirmar pelo teste de linguagem.' },
+    { q: 'Por que não transformar cada agregado da parede num microsserviço?', a: 'Porque serviços nascem de contextos delimitados. Um contexto costuma ter vários agregados e políticas; separá-los em serviços espalha regras e multiplica chamadas de rede.' },
+    { q: 'Evento pivô e fronteira de contexto são a mesma coisa?', a: 'Não. O evento pivô marca uma mudança de fase e é candidato a fronteira; a fronteira só se confirma quando a linguagem ou quem decide muda dos dois lados.' },
+    { q: 'A palavra "despesa" significa coisas diferentes para o funcionário e para a contabilidade. O que isso indica?', a: 'Uma fronteira entre contextos delimitados. Cada contexto mantém seu modelo, e um evento como Reembolso pago serve de contrato entre eles.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/event-storming', 'domains-teams/strategic-ddd', 'domains-teams/tactical-ddd', 'domains-teams/team-topologies-in-practice']} />
+
+## Para aprofundar
+
+- Alberto Brandolini, [*Introducing EventStorming*](https://leanpub.com/introducing_eventstorming): o livro do criador da técnica, com os formatos Big Picture e de desenho.
+- DDD Crew, [*EventStorming Glossary & Cheat sheet*](https://github.com/ddd-crew/eventstorming-glossary-cheat-sheet): eventos pivô, raias e hotspots.
+- DDD Crew, [*Bounded Context Canvas*](https://github.com/ddd-crew/bounded-context-canvas): um modelo para documentar cada contexto.
+- DDD Crew, [*Aggregate Design Canvas*](https://github.com/ddd-crew/aggregate-design-canvas): perguntas para desenhar um agregado.
+- DDD Crew, [*Context Mapping*](https://github.com/ddd-crew/context-mapping): os padrões de relação entre contextos.
