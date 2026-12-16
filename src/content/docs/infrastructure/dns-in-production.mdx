@@ -1,0 +1,143 @@
+---
+title: DNS em produção
+description: "Por que trocar um registro não move o tráfego na hora: caches em camadas, conexões longas, cache negativo, ndots no Kubernetes e o DNS como dependência."
+level: intermediate
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O DNS parece simples: um nome, um endereço, um TTL. Em produção, a resposta passa por **caches em várias camadas** (runtime da aplicação, sistema operacional ou cache do nó, resolvedor recursivo), e alguns deles a seguram por mais tempo do que o TTL diz. Pior, **conexões já abertas ignoram o DNS**: um pool que não renova conexões continua no endereço antigo até a conexão cair. O **cache negativo** guarda até o "esse nome não existe", e, no Kubernetes, a configuração padrão de **ndots** transforma uma consulta em várias. Como quase tudo começa por uma consulta, o DNS é uma **dependência crítica**, que merece redundância e cache que sobreviva à falha.
+</TLDR>
+
+## O problema
+
+O banco da região A do serviço de pagamentos falha. O balanceador da região continua no ar e aceita conexões, mas responde 503 a tudo. O time troca o registro `api.pagamentos.example` para apontar para a região B. O TTL é de 60 segundos, então a expectativa é que o tráfego mude em um minuto. Dez minutos depois, metade do tráfego ainda vai para a região A e falha.
+
+Três coisas seguraram o endereço antigo. Alguns clientes rodam num runtime com cache próprio de DNS, que não olha o TTL. O resolvedor da operadora de alguns usuários impõe um TTL mínimo maior. E, principalmente, o checkout mantém um pool de conexões abertas há horas com a região A: conexões abertas não consultam o DNS de novo, e só são refeitas quando caem.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Caches de DNS ao longo do caminho
+    accDescr: Elementos: Aplicação com cache do runtime, Sistema operacional ou cache local do nó, Resolvedor recursivo com TTL mínimo e serve-stale, Servidor autoritativo com o registro e o TTL.
+    AP(["Aplicação<br/>cache do runtime"]) --> SO["Sistema operacional<br/>ou cache do nó"]
+    SO --> RR["Resolvedor recursivo<br/>TTL mínimo, serve-stale"]
+    RR --> AU(["Autoritativo<br/>registro e TTL"])
+```
+
+1. O **servidor autoritativo** guarda o registro e diz por quanto tempo a resposta pode ser reaproveitada: o TTL.
+2. O **resolvedor recursivo** (da nuvem, da operadora ou um público) faz a busca completa e guarda a resposta. Alguns impõem um TTL mínimo, e muitos podem servir uma resposta vencida quando o autoritativo não responde (*serve-stale*).
+3. No nó, um **cache local** (do sistema ou um agente como o NodeLocal DNSCache no Kubernetes) evita ir ao resolvedor a cada consulta.
+4. Na **aplicação**, o runtime ou a biblioteca HTTP pode ter um cache próprio, com regras próprias (ver [descoberta de serviços](../../architecture/service-discovery/)).
+
+Um cache que segue as regras repassa o TTL que resta e não acrescenta atraso. O atraso extra vem das camadas que impõem um TTL mínimo ou ignoram o TTL, e das conexões já abertas, que não consultam nada. Por isso, trate o TTL como o melhor cenário de uma troca, nunca como o prazo garantido.
+
+## Conexões que ignoram o DNS
+
+O DNS só é consultado quando uma conexão é aberta. Um pool com conexões que vivem horas fica preso ao endereço que resolveu na abertura, não importa o que aconteça com o registro. O mesmo vale para gRPC e bancos de dados, que mantêm conexões longas por desenho.
+
+Para que uma troca de DNS tenha efeito, as conexões precisam de um **tempo máximo de vida**: depois de, por exemplo, 5 minutos, o pool fecha a conexão ao terminar a requisição em curso e abre outra, consultando o DNS de novo. Some uma variação aleatória ao prazo, para que as conexões não se refaçam todas no mesmo segundo. No gRPC, o próprio servidor pode impor essa idade máxima e avisar o cliente para reconectar. Isso também redistribui a carga quando novos servidores entram atrás do mesmo nome (ver [TCP em produção](../tcp-in-production/)).
+
+## Cache negativo
+
+Uma resposta "esse nome não existe" (NXDOMAIN) também vai para o cache. O tempo vem do registro SOA da zona (o registro com os metadados da zona): é o menor valor entre o TTL do SOA e o campo MINIMUM dele, que costuma ficar entre minutos e horas. Se um deploy consulta `novo-servico.interno` um segundo antes de o registro ser criado, a resposta negativa fica no cache, e o serviço continua "inexistente" para aquele cliente mesmo depois de criado. Crie os registros antes de qualquer cliente procurá-los e mantenha curto o campo MINIMUM do SOA das zonas que mudam com frequência.
+
+## DNS no Kubernetes
+
+```mermaid
+sequenceDiagram
+    accTitle: Expansão de uma consulta com ndots 5
+    accDescr: Um pod no namespace loja consulta api.pagamentos.example. Como o nome tem menos de 5 pontos, o resolvedor tenta antes os domínios de busca: api.pagamentos.example.loja.svc.cluster.local, api.pagamentos.example.svc.cluster.local e api.pagamentos.example.cluster.local, todos sem resposta, e só então o nome como foi escrito, que responde.
+    participant P as Pod (namespace loja)
+    participant D as DNS do cluster
+    P->>D: api.pagamentos.example.loja.svc.cluster.local?
+    D-->>P: não existe
+    P->>D: api.pagamentos.example.svc.cluster.local?
+    D-->>P: não existe
+    P->>D: api.pagamentos.example.cluster.local?
+    D-->>P: não existe
+    P->>D: api.pagamentos.example?
+    D-->>P: 203.0.113.10
+```
+
+Cada pod recebe uma lista de **domínios de busca**, que são sufixos que o resolvedor acrescenta a nomes incompletos (`loja.svc.cluster.local`, `svc.cluster.local`, `cluster.local`). Recebe também a opção `ndots:5`: se o nome tiver menos de 5 pontos, o resolvedor tenta antes cada sufixo e só depois o nome como foi escrito. O valor alto existe para que nomes internos longos, como `estoque.loja.svc`, também passem pelos sufixos.
+
+O efeito colateral é que cada consulta a um nome externo gera ao menos três consultas inúteis antes da certa, e mais se o nó tiver domínios de busca próprios, como é comum na nuvem. Como o cliente costuma pedir o registro A (IPv4) e o AAAA (IPv6) de cada nome, o número dobra: são 8 consultas para obter 1 resposta. Num cluster com milhares de pods, o DNS do cluster pode virar gargalo.
+
+As saídas: baixar o `ndots` (para 2, por exemplo) na configuração de DNS dos pods que falam mais com fora do que com dentro; escrever nomes externos com o ponto final (`api.pagamentos.example.`), que diz ao resolvedor que o nome já está completo, testando antes, porque alguns servidores HTTP tratam o nome com ponto final como outro host; e rodar um **cache de DNS em cada nó**.
+
+Esse cache também resolve um problema conhecido. A glibc envia as consultas A e AAAA ao mesmo tempo, pelo mesmo socket, e o kernel traduz o destino de ambas para um pod do DNS do cluster. Nessa tradução, o conntrack (a tabela de conexões do kernel) às vezes descarta um dos dois pacotes. O resolvedor só repete a consulta depois do timeout, que na glibc é de 5 s por padrão. Daí vêm latências misteriosas de pouco mais de 5 segundos. O NodeLocal DNSCache atende num endereço local do nó, sem essa tradução, e fala com o DNS do cluster por TCP.
+
+## O DNS como dependência crítica
+
+Quase toda chamada começa por uma consulta, então uma falha de DNS derruba serviços que estão perfeitamente saudáveis. A defesa tem camadas:
+
+- **Dois provedores autoritativos**, ambos listados como servidores de nome do domínio, para que a queda de um não apague o domínio. Os resolvedores tentam o outro quando um não responde. O custo é manter as duas zonas idênticas e abrir mão de recursos proprietários, como o roteamento geográfico, que não se replicam entre provedores.
+- **Serve-stale** nos resolvedores e caches locais, que continuam respondendo com a última resposta conhecida enquanto o autoritativo não volta. Ele só cobre nomes que já estavam em cache e costuma vir desligado: ative-o nos resolvedores e caches que você controla.
+- **TTLs pensados**: curtos (30 a 60 s) só nos registros do plano de failover; longos no resto, para sobreviver a uma queda do DNS (o equilíbrio está em [redes](../../foundations/networking/)).
+
+Roteamento por DNS, como responder com a região mais próxima ou só com as regiões saudáveis, é útil para direcionar tráfego entre regiões ([multirregião](../../reliability/multi-region/)), mas é lento para failover. Quando a troca precisa acontecer em segundos, a ferramenta certa é um balanceador global com **anycast**: o mesmo IP é anunciado em várias regiões, e a rede entrega cada pacote ao ponto mais próximo. O cliente nunca troca de endereço. Quem muda o destino é o balanceador, que escolhe uma região saudável a cada requisição, mesmo numa conexão já aberta.
+
+<Pitfall title="Pool que nunca resolve de novo">
+O registro troca para a região B, mas o pool mantém conexões abertas há horas com a região A e nunca consulta o DNS de novo. O tráfego só muda quando as conexões caem, o que pode levar horas. Defina um tempo máximo de vida para conexões, curto o bastante para o failover que você espera.
+</Pitfall>
+
+<Pitfall title="Nome que ainda não existia">
+Um job procura o nome de um serviço segundos antes de o registro ser criado. A resposta "não existe" fica no cache pelo TTL negativo da zona, e o job continua falhando por uma hora depois de o serviço estar no ar. Crie os registros antes do primeiro uso e mantenha curto o TTL negativo de zonas dinâmicas.
+</Pitfall>
+
+<Pitfall title="Um único provedor de DNS">
+Todos os domínios da empresa estão num único provedor autoritativo. Quando ele sofre um ataque ou uma pane, os serviços continuam no ar, mas ninguém consegue achá-los. Use dois provedores com os mesmos registros e caches que sirvam respostas vencidas durante a falha.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Caches em camadas tornam a resolução rápida e aliviam os servidores autoritativos.',
+    'Roteamento por DNS direciona usuários entre regiões sem mudar nada no cliente.',
+    'Serve-stale e dois provedores fazem o DNS sobreviver a falhas do autoritativo.',
+  ]}
+  cons={[
+    'O TTL é o melhor caso: caches que o ignoram e conexões abertas atrasam qualquer troca de registro.',
+    'O cache negativo transforma um erro momentâneo em minutos ou horas de falha.',
+    'Configurações padrão, como o ndots do Kubernetes, multiplicam consultas sem que ninguém perceba.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Tempo máximo de vida nas conexões dos pools, para que trocas de DNS tenham efeito.',
+    'Cache de DNS em cada nó em clusters grandes.',
+    'Dois provedores autoritativos para domínios críticos.',
+    'ndots menor, ou nomes externos com ponto final, em pods que chamam muito para fora.',
+  ]}
+  avoid={[
+    'Failover por DNS quando a troca precisa acontecer em segundos.',
+    'TTL de horas em registros que fazem parte do plano de failover.',
+    'Confiar no TTL como prazo garantido de uma troca de registro.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é cache negativo no DNS?', a: 'O cache da resposta "esse nome não existe", guardado por um tempo derivado do registro SOA da zona. Um nome procurado antes de existir continua inexistente para quem consultou até o cache vencer.' },
+    { q: 'Por que trocar um registro com TTL de 60 s pode levar muito mais de um minuto para mover o tráfego?', a: 'Porque runtimes e resolvedores podem segurar a resposta por mais tempo, e, principalmente, conexões já abertas não consultam o DNS de novo. Só conexões novas veem o endereço novo.' },
+    { q: 'Failover por DNS ou por um balanceador global com anycast?', a: 'DNS para direcionar tráfego entre regiões quando minutos de convergência são aceitáveis. Balanceador global com anycast quando a troca precisa acontecer em segundos: o endereço não muda, e o balanceador escolhe a região saudável a cada requisição.' },
+    { q: 'Pods de um cluster têm latências esporádicas de pouco mais de 5 s. O que suspeitar?', a: 'De consultas DNS por UDP descartadas pelo conntrack quando A e AAAA saem juntas: a glibc só repete depois do timeout padrão de 5 s. Um cache de DNS em cada nó evita a tradução que causa o descarte, e um ndots menor reduz o número de consultas.' },
+  ]}
+/>
+
+<Related slugs={['foundations/networking', 'reliability/multi-region', 'architecture/service-discovery', 'infrastructure/tcp-in-production']} />
+
+## Para aprofundar
+
+- IETF, [*RFC 2308: Negative Caching of DNS Queries*](https://www.rfc-editor.org/rfc/rfc2308): como e por quanto tempo o "não existe" fica em cache.
+- IETF, [*RFC 8767: Serving Stale Data to Improve DNS Resiliency*](https://www.rfc-editor.org/rfc/rfc8767): responder com dados vencidos quando o autoritativo falha.
+- Kubernetes, [*DNS for Services and Pods*](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/): domínios de busca, ndots e configuração por pod.
+- Kubernetes, [*Using NodeLocal DNSCache*](https://kubernetes.io/docs/tasks/administer-cluster/nodelocaldns/): cache de DNS em cada nó e as corridas do conntrack com UDP.
+- Linux, [*resolv.conf(5)*](https://man7.org/linux/man-pages/man5/resolv.conf.5.html): timeout, tentativas e ndots do resolvedor.

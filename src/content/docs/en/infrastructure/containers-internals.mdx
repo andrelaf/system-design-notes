@@ -83,7 +83,7 @@ A JVM older than Java 10 (or 8u191), for example, reads the node's memory and CP
 </Pitfall>
 
 <Pitfall title="Treating a container as a strong security boundary">
-The team runs customers' code in containers side by side, as root and with every capability. Because the kernel is shared, a kernel bug or a loose setting lets code escape to the node and reach the other containers. Run as an unprivileged user, drop capabilities, enable the `RuntimeDefault` seccomp profile (Kubernetes doesn't turn it on by default) and, for untrusted code, use stronger isolation such as microVMs or kernel sandboxes.
+The team runs customers' code in containers side by side, as root and with every capability. Because the kernel is shared, a kernel bug or a loose setting lets code escape to the node and reach the other containers. Run as an unprivileged user, drop capabilities, enable the `RuntimeDefault` seccomp profile (Kubernetes doesn't turn it on by default) and, for untrusted code, use stronger isolation such as microVMs or kernel sandboxes (see [workload isolation](../workload-isolation/)).
 </Pitfall>
 
 <Tradeoffs

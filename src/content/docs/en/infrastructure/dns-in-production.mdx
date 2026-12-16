@@ -1,0 +1,143 @@
+---
+title: DNS in production
+description: "Why changing a record does not move traffic right away: layered caches, long-lived connections, negative caching, ndots in Kubernetes and DNS as a dependency."
+level: intermediate
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+DNS looks simple: a name, an address, a TTL. In production, the answer passes through **caches at several layers** (the application runtime, the operating system or node cache, a recursive resolver), and some of them hold it longer than the TTL says. Worse, **open connections ignore DNS**: a pool that never renews its connections stays on the old address until the connection drops. **Negative caching** even keeps "this name does not exist", and in Kubernetes, the default **ndots** setting turns one lookup into several. Since almost everything starts with a lookup, DNS is a **critical dependency** that deserves redundancy and caches that survive an outage.
+</TLDR>
+
+## The problem
+
+The database in region A of the payments service fails. The region's load balancer stays up and accepts connections, but answers every request with a 503. The team changes the `api.payments.example` record to point to region B. The TTL is 60 seconds, so the expectation is that traffic moves within a minute. Ten minutes later, half of the traffic still goes to region A and fails.
+
+Three things held on to the old address. Some clients run on a runtime with its own DNS cache that ignores the TTL. Some users' ISP resolvers enforce a higher minimum TTL. And above all, checkout keeps a pool of connections that have been open to region A for hours: open connections do not look up DNS again, and are only reopened once they drop.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: DNS caches along the path
+    accDescr: Elements: Application with a runtime cache, Operating system or node-local cache, Recursive resolver with minimum TTL and serve-stale, Authoritative server with the record and TTL.
+    AP(["Application<br/>runtime cache"]) --> SO["Operating system<br/>or node cache"]
+    SO --> RR["Recursive resolver<br/>min TTL, serve-stale"]
+    RR --> AU(["Authoritative<br/>record and TTL"])
+```
+
+1. The **authoritative server** holds the record and says how long the answer may be reused: the TTL.
+2. The **recursive resolver** (the cloud's, the ISP's or a public one) does the full lookup and caches the answer. Some enforce a minimum TTL, and many can serve an expired answer when the authoritative server does not respond (*serve-stale*).
+3. On the node, a **local cache** (the system's, or an agent such as NodeLocal DNSCache in Kubernetes) avoids going to the resolver on every lookup.
+4. In the **application**, the runtime or the HTTP library may keep a cache of its own, with its own rules (see [service discovery](../../architecture/service-discovery/)).
+
+A cache that follows the rules passes on the remaining TTL and adds no delay. The extra delay comes from layers that enforce a minimum TTL or ignore it, and from open connections, which look nothing up. Treat the TTL as the best case for a change, never as a guaranteed deadline.
+
+## Connections that ignore DNS
+
+DNS is only queried when a connection is opened. A pool whose connections live for hours stays bound to the address it resolved at opening, whatever happens to the record. The same goes for gRPC and databases, which keep long-lived connections by design.
+
+For a DNS change to take effect, connections need a **maximum lifetime**: after, say, 5 minutes, the pool closes the connection once the current request finishes and opens a new one, looking up DNS again. Add some random jitter to that deadline so connections do not all reopen in the same second. In gRPC, the server itself can enforce that maximum age and tell the client to reconnect. This also rebalances load when new servers join behind the same name (see [TCP in production](../tcp-in-production/)).
+
+## Negative caching
+
+A "this name does not exist" answer (NXDOMAIN) also gets cached. The duration comes from the zone's SOA record (the record holding the zone's metadata): it is the lower of the SOA's own TTL and its MINIMUM field, typically somewhere between minutes and hours. If a deployment looks up `new-service.internal` one second before the record is created, the negative answer stays cached, and the service remains "nonexistent" for that client even after it is created. Create records before any client looks for them, and keep the SOA MINIMUM short on zones that change often.
+
+## DNS in Kubernetes
+
+```mermaid
+sequenceDiagram
+    accTitle: Expansion of a lookup with ndots 5
+    accDescr: A pod in the shop namespace looks up api.payments.example. Since the name has fewer than 5 dots, the resolver first tries the search domains: api.payments.example.shop.svc.cluster.local, api.payments.example.svc.cluster.local and api.payments.example.cluster.local, all with no answer, and only then the name as written, which answers.
+    participant P as Pod (shop namespace)
+    participant D as Cluster DNS
+    P->>D: api.payments.example.shop.svc.cluster.local?
+    D-->>P: does not exist
+    P->>D: api.payments.example.svc.cluster.local?
+    D-->>P: does not exist
+    P->>D: api.payments.example.cluster.local?
+    D-->>P: does not exist
+    P->>D: api.payments.example?
+    D-->>P: 203.0.113.10
+```
+
+Each pod gets a list of **search domains**, which are suffixes the resolver appends to incomplete names (`shop.svc.cluster.local`, `svc.cluster.local`, `cluster.local`). It also gets the `ndots:5` option: if a name has fewer than 5 dots, the resolver tries each suffix before the name as written. The high value exists so that long internal names, such as `inventory.shop.svc`, still go through the suffixes.
+
+The side effect is that every lookup of an external name generates at least three useless queries before the right one, and more if the node has its own search domains, as is common in the cloud. Since clients usually ask for both the A (IPv4) and AAAA (IPv6) record of each name, that doubles: 8 queries to get 1 answer. In a cluster with thousands of pods, the cluster DNS can become a bottleneck.
+
+The fixes: lower `ndots` (to 2, say) in the DNS configuration of pods that talk to the outside more than the inside; write external names with a trailing dot (`api.payments.example.`), which tells the resolver the name is already complete, after testing, because some HTTP servers treat the trailing-dot name as a different host; and run a **DNS cache on every node**.
+
+That cache also fixes a well-known problem. glibc sends the A and AAAA queries at the same time over the same socket, and the kernel rewrites both to point at a cluster DNS pod. During that rewrite, conntrack (the kernel's connection table) sometimes drops one of the two packets. The resolver only retries after its timeout, 5 s by default in glibc, which is the classic cause of mysterious latencies of just over 5 seconds. NodeLocal DNSCache answers on a node-local address, skips the rewrite, and talks to the cluster DNS over TCP.
+
+## DNS as a critical dependency
+
+Almost every call starts with a lookup, so a DNS failure takes down services that are perfectly healthy. The defense has layers:
+
+- **Two authoritative providers**, both listed as the domain's name servers, so that losing one does not erase the domain. Resolvers try the other when one does not answer. The cost is keeping both zones identical and giving up proprietary features, such as geo routing, that do not carry over between providers.
+- **Serve-stale** in resolvers and local caches, which keep answering with the last known response until the authoritative server is back. It only covers names that were already cached and is usually off by default: turn it on in the resolvers and caches you control.
+- **Deliberate TTLs**: short (30 to 60 s) only on records in the failover plan; long everywhere else, to survive a DNS outage (the balance is covered in [networking](../../foundations/networking/)).
+
+DNS-based routing, such as answering with the nearest region or only with healthy regions, is useful for steering traffic between regions ([multi-region](../../reliability/multi-region/)), but it is slow for failover. When the switch has to happen in seconds, the right tool is a global load balancer with **anycast**: the same IP is announced from several regions, and the network delivers each packet to the nearest one. The client never changes address. The load balancer moves the traffic by picking a healthy region for each request, even on a connection that is already open.
+
+<Pitfall title="A pool that never resolves again">
+The record switches to region B, but the pool keeps connections that have been open to region A for hours and never looks up DNS again. Traffic only moves when connections drop, which can take hours. Set a maximum connection lifetime, short enough for the failover you expect.
+</Pitfall>
+
+<Pitfall title="A name that did not exist yet">
+A job looks up a service's name seconds before its record is created. The "does not exist" answer stays cached for the zone's negative TTL, and the job keeps failing for an hour after the service is up. Create records before their first use and keep the negative TTL short on dynamic zones.
+</Pitfall>
+
+<Pitfall title="A single DNS provider">
+All of the company's domains live on a single authoritative provider. When it suffers an attack or an outage, the services stay up, but nobody can find them. Use two providers with the same records and caches that serve stale answers during the outage.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Layered caches make resolution fast and take load off authoritative servers.',
+    'DNS-based routing steers users between regions without changing anything on the client.',
+    'Serve-stale and two providers let DNS survive authoritative outages.',
+  ]}
+  cons={[
+    'The TTL is the best case: caches that ignore it and open connections delay any record change.',
+    'Negative caching turns a momentary error into minutes or hours of failure.',
+    'Defaults such as Kubernetes ndots multiply lookups without anyone noticing.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'A maximum lifetime for pooled connections, so DNS changes take effect.',
+    'A DNS cache on every node in large clusters.',
+    'Two authoritative providers for critical domains.',
+    'A lower ndots, or external names with a trailing dot, on pods that call out a lot.',
+  ]}
+  avoid={[
+    'DNS failover when the switch has to happen in seconds.',
+    'Hour-long TTLs on records that are part of the failover plan.',
+    'Trusting the TTL as a guaranteed deadline for a record change.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is negative caching in DNS?', a: 'Caching the "this name does not exist" answer, for a time derived from the zone\'s SOA record. A name looked up before it existed stays nonexistent for that client until the cache expires.' },
+    { q: 'Why can changing a record with a 60 s TTL take much longer than a minute to move traffic?', a: 'Because runtimes and resolvers can hold the answer longer, and above all, open connections never look up DNS again. Only new connections see the new address.' },
+    { q: 'DNS failover, or a global load balancer with anycast?', a: 'DNS to steer traffic between regions when minutes of convergence are acceptable. A global load balancer with anycast when the switch has to happen in seconds: the address never changes, and the load balancer picks a healthy region for each request.' },
+    { q: 'Pods in a cluster see sporadic latencies of just over 5 s. What do you suspect?', a: 'UDP DNS queries dropped by conntrack when A and AAAA go out together: glibc only retries after its default 5 s timeout. A DNS cache on every node avoids the rewrite that causes the drop, and a lower ndots cuts the number of lookups.' },
+  ]}
+/>
+
+<Related slugs={['foundations/networking', 'reliability/multi-region', 'architecture/service-discovery', 'infrastructure/tcp-in-production']} />
+
+## Further reading
+
+- IETF, [*RFC 2308: Negative Caching of DNS Queries*](https://www.rfc-editor.org/rfc/rfc2308): how and for how long "does not exist" is cached.
+- IETF, [*RFC 8767: Serving Stale Data to Improve DNS Resiliency*](https://www.rfc-editor.org/rfc/rfc8767): answering with expired data when the authoritative server fails.
+- Kubernetes, [*DNS for Services and Pods*](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/): search domains, ndots and per-pod configuration.
+- Kubernetes, [*Using NodeLocal DNSCache*](https://kubernetes.io/docs/tasks/administer-cluster/nodelocaldns/): a DNS cache on every node and conntrack races with UDP.
+- Linux, [*resolv.conf(5)*](https://man7.org/linux/man-pages/man5/resolv.conf.5.html): the resolver's timeout, attempts and ndots.

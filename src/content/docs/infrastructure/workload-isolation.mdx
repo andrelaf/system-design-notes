@@ -1,0 +1,149 @@
+---
+title: Isolamento de cargas
+description: "Do container à VM: o que cada camada de isolamento compartilha, microVMs, kernels em espaço de usuário, isolates e WebAssembly, e o custo da partida a frio."
+level: advanced
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Rodar código de terceiros (funções de clientes, jobs de CI, código gerado por um modelo de IA) exige decidir **o que fica compartilhado** entre um cliente e o outro. Containers compartilham o kernel do nó, e uma falha nele expõe todos. **Kernels em espaço de usuário**, como o gVisor, interceptam as chamadas de sistema antes que elas cheguem ao kernel do nó. **MicroVMs**, como o Firecracker, dão a cada carga um kernel próprio com densidade próxima à de um container. **Isolates** e **WebAssembly** isolam dentro de um único processo e partem em milissegundos. Mais isolamento custa partida, memória ou compatibilidade, e a **partida a frio** (o atraso da primeira requisição sem instância pronta) costuma ser dominada pela aplicação, não pela sandbox.
+</TLDR>
+
+## O problema
+
+Uma plataforma de dados lança um recurso de "rodar o código que o assistente de IA gerou" para cada cliente. A primeira versão sobe um container por execução, no mesmo nó de outros clientes. Containers separam o que o processo vê (namespaces) e quanto ele usa (cgroups), mas todos falam com o mesmo kernel por meio de **chamadas de sistema** (os pedidos que um programa faz ao kernel, como abrir um arquivo ou um socket). Uma única falha explorável no kernel, das dezenas corrigidas todo ano, deixa o código de um cliente ler a memória e os arquivos de outro. Endurecer o container (sem root, sem capabilities, com seccomp) reduz a superfície, mas não muda o fato de o kernel ser compartilhado (ver [containers por dentro](../containers-internals/)).
+
+Trocar cada container por uma VM tradicional resolveria o isolamento, mas uma VM de nuvem leva de segundos a dezenas de segundos para subir e consome centenas de MB só de sistema. Com milhares de execuções curtas por minuto, isso não fecha a conta.
+
+## Como funciona
+
+As opções formam uma escada: cada degrau compartilha menos com o vizinho e isola mais, ao custo de partida e memória.
+
+```mermaid
+flowchart TB
+    accTitle: Espectro de isolamento
+    accDescr: Do menos ao mais isolado: Isolate ou WebAssembly (compartilha o processo), Container (compartilha o kernel), Kernel em espaço de usuário (kernel intermediário na frente do kernel do nó), MicroVM (kernel próprio, hipervisor comum), VM tradicional (kernel e dispositivos completos), Máquina dedicada (nada compartilhado).
+    IS["Isolate ou WebAssembly<br/>compartilha o processo"] -->|"mais isolado"| CT["Container<br/>compartilha o kernel"]
+    CT --> GV["Kernel em espaço de usuário<br/>kernel intermediário<br/>na frente do kernel do nó"]
+    GV --> MV["MicroVM<br/>kernel próprio, hipervisor comum"]
+    MV --> VM["VM tradicional<br/>kernel e dispositivos completos"]
+    VM --> DH(["Máquina dedicada<br/>nada compartilhado"])
+```
+
+Cada degrau move a fronteira entre clientes para mais longe do código não confiável. O que importa é a **superfície** que um atacante precisa atravessar: num container, são as centenas de chamadas de sistema do kernel Linux; numa microVM, é uma interface de hardware virtual pequena, mantida por um monitor de VMs mínimo.
+
+| Mecanismo | O que fica compartilhado | Partida | Custo extra por instância | Bom para |
+|---|---|---|---|---|
+| **Isolate ou WebAssembly** | O processo do runtime | Milissegundos ou menos | Poucos MB | Funções curtas na borda, extensões de produto |
+| **Container** | O kernel do nó | Dezenas de ms | Quase nenhum | Código próprio e confiável |
+| **Kernel em espaço de usuário** (gVisor) | O kernel do nó, atrás de um kernel intermediário | Dezenas a centenas de ms | Pequeno, mais lentidão em E/S | Código não confiável que precisa da API Linux |
+| **MicroVM** (Firecracker, Kata) | O hipervisor e o hardware | ~125 ms (Firecracker) a centenas de ms (Kata) | Poucos MB do monitor, mais o kernel convidado: dezenas de MB | Funções e containers de vários clientes |
+| **VM tradicional** | O hipervisor e o hardware | Segundos a dezenas de segundos | Centenas de MB | Cargas longas, sistemas operacionais diversos |
+
+## MicroVMs
+
+Uma microVM usa a virtualização por hardware como uma VM comum. O **hipervisor** (no Linux, o KVM, dentro do kernel do host) separa as VMs, e um **monitor de VMs** (um processo comum no host) emula os dispositivos que o convidado, a VM, enxerga. Na microVM, esse monitor emula só o mínimo: disco, rede, console e quase nada mais.
+
+A AWS criou o Firecracker para o Lambda e o Fargate. Ele leva a VM até o primeiro processo do convidado em menos de 125 ms, ocupa menos de 5 MiB além da memória da VM e cria até 150 microVMs por segundo num host. O código do cliente controla a VM inteira, então o kernel convidado não protege nada. Para escapar, o atacante precisa quebrar o monitor de VMs ou o KVM e depois o *jailer*, uma segunda caixa de seccomp, cgroups e namespaces em volta do processo do Firecracker.
+
+O Kata Containers aplica a mesma ideia ao Kubernetes: cada pod roda dentro de uma VM leve, e para o cluster continua parecendo um container. O preço é a compatibilidade com o que depende do host, como dispositivos e alguns tipos de volume, e dezenas de MB de memória por pod.
+
+No Kubernetes, a escolha é por carga: uma **RuntimeClass** diz qual runtime cada pod usa (gVisor, Kata ou o padrão). Os campos dela levam esses pods a nós separados e somam o custo da sandbox à memória que o agendador reserva, enquanto os serviços internos continuam em containers comuns (ver [recursos no Kubernetes](../kubernetes-resources/)).
+
+## Kernels em espaço de usuário
+
+O gVisor coloca um kernel de aplicação, escrito em Go, entre o programa e o kernel do nó. As chamadas de sistema do programa são interceptadas e atendidas por esse kernel intermediário, que faz só um conjunto pequeno de chamadas ao kernel real. Ele entra como um runtime de containers alternativo (`runsc` no lugar do `runc`), então a imagem não muda.
+
+O custo aparece em cargas com muitas chamadas de sistema, como E/S de arquivos e de rede, que ficam mais lentas. A compatibilidade também não é total: programas que usam recursos raros do Linux podem falhar. Para funções curtas que mais calculam do que leem e gravam, a troca costuma valer.
+
+## Isolates e WebAssembly
+
+Um **isolate** do V8 é um contexto de execução isolado dentro do motor JavaScript: um único processo roda milhares deles, cada um com sua memória. O Cloudflare Workers usa isolates para executar funções em cada ponto da [borda](../../architecture/cdn-edge/), com partida em milissegundos. O **WebAssembly** faz o mesmo para código compilado de várias linguagens: o módulo só acessa a memória que recebeu e só chama as funções que o hospedeiro expõe.
+
+A fronteira aqui é o próprio runtime, não o kernel. A densidade é imbatível, mas o código precisa caber no modelo (linguagens suportadas, sem chamadas de sistema arbitrárias), e uma falha no runtime atinge todos os clientes do processo. Por isso, quem usa isolates para código de terceiros costuma somar camadas, como separar clientes em processos e aplicar filtros de chamadas de sistema por fora.
+
+## Partida a frio
+
+```mermaid
+flowchart LR
+    accTitle: Partida a frio de uma função
+    accDescr: Elementos: Requisição, Instância quente?, sim: executa, não: cria a sandbox e baixa o código, inicia o runtime e a aplicação, executa.
+    RQ(["Requisição"]) --> Q{"Instância<br/>quente?"}
+    Q -->|"sim"| EX(["Executa"])
+    Q -->|"não"| SB["Cria a sandbox<br/>e baixa o código"]
+    SB --> RT["Inicia o runtime<br/>e a aplicação"]
+    RT --> EX
+```
+
+Quando não há instância pronta, a primeira requisição paga cada passo: criar a sandbox (o ambiente isolado onde o código roda: isolate, container ou microVM), baixar o código, iniciar o runtime e inicializar a aplicação. O isolamento escolhido define o primeiro passo, mas o último costuma dominar: uma aplicação Java que carrega um framework grande leva segundos para ficar pronta, mesmo numa microVM que subiu em 125 ms.
+
+As saídas atacam passos diferentes:
+
+- **Pools quentes**: manter instâncias já criadas esperando requisições. Elimina a partida a frio enquanto o pool der conta da demanda, ao custo de pagar por instâncias ociosas.
+- **Snapshots**: inicializar a aplicação uma vez, salvar a memória da microVM e restaurá-la nas próximas partidas. Troca segundos de inicialização por milissegundos de restauração.
+- **Pacotes menores**: menos código para baixar e carregar, e inicialização sob demanda do que não é usado na primeira requisição.
+
+Para a plataforma do exemplo, a resposta é uma microVM por execução, com rede fechada e um snapshot do interpretador já carregado. A 150 microVMs por segundo por host, um único nó cria até 9 mil por minuto, o bastante para as milhares de execuções curtas.
+
+<Pitfall title="Sandbox com a rede aberta">
+O código do cliente roda numa microVM, mas com acesso livre à rede. Ele chama o endpoint de metadados da nuvem, obtém as credenciais do nó e acessa os dados de outros clientes sem quebrar isolamento nenhum. Bloqueie o endpoint de metadados (na AWS, exija IMDSv2 com limite de saltos 1), negue saída por padrão e libere só os destinos necessários.
+</Pitfall>
+
+<Pitfall title="Snapshot que clona segredos e aleatoriedade">
+Uma microVM restaurada do mesmo snapshot começa com a mesma memória: o mesmo estado do gerador de números aleatórios, os mesmos IDs pré-gerados e as mesmas chaves carregadas. Duas instâncias geram tokens iguais. Gere segredos e sementes aleatórias depois da restauração, nunca antes do snapshot.
+</Pitfall>
+
+<Pitfall title="Partida a frio medida só na sandbox">
+O time troca containers por microVMs e mede 125 ms de partida, mas a primeira requisição continua levando 4 segundos. O tempo estava na inicialização da aplicação, não na sandbox. Meça a cadeia inteira, da requisição à resposta, antes de escolher onde otimizar.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'MicroVMs dão isolamento de VM com partida e densidade próximas às de um container.',
+    'Kernels em espaço de usuário reduzem a superfície de ataque sem mudar a imagem.',
+    'Isolates e WebAssembly rodam milhares de clientes por processo, com partida em milissegundos.',
+  ]}
+  cons={[
+    'Cada camada extra custa partida, memória, desempenho de E/S ou compatibilidade.',
+    'Isolates e WebAssembly restringem linguagens e APIs, e uma falha no runtime atinge todos.',
+    'Snapshots e pools quentes reduzem a partida a frio, mas trazem riscos e custo próprios.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'MicroVMs para código de clientes que precisa de um Linux completo.',
+    'Kernel em espaço de usuário para cargas não confiáveis com pouca E/S, sem mudar a imagem.',
+    'Isolates ou WebAssembly para funções curtas e extensões, com muitos clientes.',
+    'RuntimeClass e nós separados para misturar cargas confiáveis e não confiáveis no mesmo cluster.',
+  ]}
+  avoid={[
+    'Containers comuns como única fronteira entre clientes que executam código arbitrário.',
+    'VMs tradicionais para milhares de execuções curtas por minuto.',
+    'Isolar a computação e deixar a rede e as credenciais da nuvem abertas.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma microVM?', a: 'Uma VM com virtualização por hardware e um monitor de VMs mínimo, que emula só o essencial. Dá a cada carga um kernel próprio, com partida em cerca de 125 ms e poucos MB de sobrecarga do monitor, além da memória da própria VM.' },
+    { q: 'Por que um container não basta para isolar código de clientes?', a: 'Porque todos os containers do nó compartilham o mesmo kernel. Uma falha explorável nele permite que o código de um cliente alcance os outros.' },
+    { q: 'MicroVM ou isolate?', a: 'MicroVM quando o código precisa de um Linux completo e de qualquer linguagem. Isolate ou WebAssembly quando as funções são curtas, cabem no modelo do runtime e a densidade e a partida em milissegundos importam mais.' },
+    { q: 'A plataforma troca containers por microVMs, mas a primeira requisição continua lenta. Por quê?', a: 'Porque a partida a frio inclui iniciar o runtime e a aplicação, que costumam dominar. Snapshots da aplicação inicializada, pools quentes ou pacotes menores atacam esse tempo.' },
+  ]}
+/>
+
+<Related slugs={['infrastructure/containers-internals', 'security/multi-tenancy', 'architecture/cdn-edge', 'infrastructure/kubernetes-resources']} />
+
+## Para aprofundar
+
+- Alexandru Agache e outros, [*Firecracker: Lightweight Virtualization for Serverless Applications*](https://www.usenix.org/conference/nsdi20/presentation/agache) (NSDI 2020): o desenho do Firecracker e por que a AWS o criou.
+- Firecracker, [*site oficial*](https://firecracker-microvm.github.io/): partida, densidade e o modelo de segurança.
+- gVisor, [*What is gVisor?*](https://gvisor.dev/docs/): o kernel de aplicação e como ele intercepta as chamadas de sistema.
+- Cloudflare, [*How Workers works*](https://developers.cloudflare.com/workers/reference/how-workers-works/): isolates do V8 como unidade de execução.
+- Kubernetes, [*Runtime Class*](https://kubernetes.io/docs/concepts/containers/runtime-class/): escolher o runtime por pod.

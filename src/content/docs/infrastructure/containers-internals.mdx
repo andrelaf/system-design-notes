@@ -83,7 +83,7 @@ Uma JVM anterior ao Java 10 (ou ao 8u191), por exemplo, lê a memória e as CPUs
 </Pitfall>
 
 <Pitfall title="Container tratado como fronteira de segurança forte">
-O time roda código de clientes em containers lado a lado, como root e com todas as capabilities. Como o kernel é compartilhado, uma falha no kernel ou uma configuração frouxa permite escapar para o nó e alcançar os outros containers. Rode como usuário sem privilégio, remova capabilities, ative o perfil seccomp `RuntimeDefault` (no Kubernetes ele não vem ligado por padrão) e, para código não confiável, use isolamento mais forte, como microVMs ou sandboxes de kernel.
+O time roda código de clientes em containers lado a lado, como root e com todas as capabilities. Como o kernel é compartilhado, uma falha no kernel ou uma configuração frouxa permite escapar para o nó e alcançar os outros containers. Rode como usuário sem privilégio, remova capabilities, ative o perfil seccomp `RuntimeDefault` (no Kubernetes ele não vem ligado por padrão) e, para código não confiável, use isolamento mais forte, como microVMs ou sandboxes de kernel (ver [isolamento de cargas](../workload-isolation/)).
 </Pitfall>
 
 <Tradeoffs

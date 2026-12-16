@@ -232,5 +232,8 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Request e limit', def: 'No Kubernetes, o request é a reserva que o agendador usa para posicionar o pod; o limit é o teto aplicado pelo kernel, que estrangula CPU e mata o processo que passa da memória.', see: 'infrastructure/kubernetes-resources' },
     { term: 'Classe de QoS', def: 'Classificação de um pod no Kubernetes (Guaranteed, Burstable ou BestEffort) pela relação entre requests e limits; indica quem tende a ser despejado primeiro quando falta memória no nó.', see: 'infrastructure/kubernetes-resources' },
     { term: 'TIME_WAIT', def: 'Estado em que fica, por cerca de 60 s no Linux, o lado que fechou uma conexão TCP primeiro; acumulado no cliente, esgota as portas locais.', see: 'infrastructure/tcp-in-production' },
+    { term: 'MicroVM', def: 'Máquina virtual com um monitor de VMs mínimo, que dá a cada carga um kernel próprio com partida em cerca de 125 ms e poucos MB de sobrecarga do monitor.', see: 'infrastructure/workload-isolation' },
+    { term: 'Partida a frio', def: 'Atraso da primeira requisição quando não há instância pronta: criar a sandbox, baixar o código e iniciar o runtime e a aplicação.', see: 'infrastructure/workload-isolation' },
+    { term: 'Cache negativo (DNS)', def: 'Cache da resposta "esse nome não existe", guardado por um tempo derivado do registro SOA da zona; um nome procurado antes de ser criado continua inexistente até o cache vencer.', see: 'infrastructure/dns-in-production' },
   ]}
 />
