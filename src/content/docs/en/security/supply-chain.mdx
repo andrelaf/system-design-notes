@@ -1,0 +1,141 @@
+---
+title: Supply chain security
+description: "How to protect the path from code to deploy: dependencies, the build pipeline, SBOMs, provenance with SLSA and signatures verified before anything runs."
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The code that reaches production is not just what the team wrote: it includes hundreds of **dependencies**, the pipeline's tools and actions, and the base image. An attacker who gets into any link publishes something malicious that looks legitimate. The defense has three parts: **control what comes in** (pinned dependencies, your own registry), **know what went out** (the **SBOM**, the inventory of each artifact) and **prove where it came from** (provenance, a record of which code and which build produced the artifact, signed and verified before deploy). The **SLSA** framework organizes these guarantees into levels.
+</TLDR>
+
+## The problem
+
+A fintech gets an alert: a compression library, used indirectly by dozens of services, had a version published with a backdoor. The security team asks three questions and cannot answer any of them quickly. Which services use that version? Was the image that is running built by the official pipeline, or did someone push one by hand? And has the pipeline itself, which runs third-party actions with production credentials, been tampered with?
+
+Real incidents followed this script. In the SolarWinds attack, in 2020, the attackers injected code during the build, without touching the repository, and the updates shipped signed by the company itself. In xz, in 2024, a contributor spent about two years earning the project's trust until they became a maintainer. They hid the payload in binary test files inside the repository. The trigger that activated it lived in a build script that existed only in the release tarballs, which nobody compared against the repository.
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: Links in the supply chain
+    accDescr: Inputs: source code and dependencies go into the build pipeline. The build produces the artifact with an SBOM, provenance and a signature. The artifact goes to the registry, and admission checks the signature and provenance: if valid, it releases it to production; if invalid, it rejects it.
+    subgraph EN["Inputs"]
+        CF["Reviewed<br/>source code"]
+        DP["Dependencies<br/>pinned by hash"]
+    end
+    subgraph BD["Build"]
+        PL["Isolated pipeline<br/>short-lived credentials"]
+        AR["Artifact + SBOM<br/>+ provenance + signature"]
+    end
+    subgraph EG["Delivery"]
+        RG[("Registry")]
+        AD{"Admission<br/>verifies"}
+        PR(["Production"])
+        RJ(["Rejected"])
+    end
+    CF --> PL
+    DP --> PL
+    PL --> AR
+    AR --> RG
+    RG --> AD
+    AD -->|"valid"| PR
+    AD -.->|"invalid"| RJ
+```
+
+The last step is **admission**: the cluster stage that approves or rejects each workload before it runs. That is where the evidence produced by the build gets checked.
+
+Each link can be attacked differently, and each has its own defense:
+
+| Link | Typical attack | Defense |
+|---|---|---|
+| **Dependencies** | Malicious version, look-alike name (*typosquatting*), internal package hijacked on a public registry | Versions pinned by hash, a private registry mirroring the public one, reviewed updates |
+| **Source code** | Malicious commit, stolen maintainer account | Mandatory review, branch protection, MFA |
+| **Pipeline** | Altered third-party action, leaked long-lived credential | Actions pinned by commit hash, short-lived per-run credentials, isolated builds |
+| **Artifact** | Image pushed outside the pipeline, artifact swapped in the registry | Signature and provenance verified at admission |
+
+## Control what comes in
+
+The lockfile records the exact version and hash of every dependency, including indirect ones, so tomorrow's build uses the same bytes as today's. Without it, a dependency declared as a range (such as `^1.4`) resolves to the newest version on every build, and a malicious release slips in without anyone asking for it.
+
+A **private registry** that mirrors the public one gives you a single point of control: you can block a package across every service at once. On its own it does not stop a **dependency confusion attack**, and a mirror that merges internal and public packages is still vulnerable. In that attack, someone publishes a package on the public registry with the same name as an internal one and a higher version. The package manager picks the highest available version and downloads the public one. The defense is to reserve your organization's name or scope on the public registry and configure internal names to resolve only from the private registry.
+
+## Know what went out: the SBOM
+
+An **SBOM** (*software bill of materials*) is the inventory of everything that makes up an artifact: each library, with its version and origin, in standard formats such as SPDX and CycloneDX. Generated at build time and stored alongside the artifact, it turns "who uses version X?" into a minutes-long query instead of days of searching through repositories.
+
+An SBOM is only worth something if someone queries it: the real use is matching the inventory of everything running against vulnerability alerts, every day, and prioritizing by what is in production.
+
+## Prove where it came from: provenance and signatures
+
+**Provenance** is a record, generated by the pipeline itself, of which code, which commit and which build process produced the artifact. A **signature** guarantees that the record and the artifact were not changed afterwards. **SLSA** (*Supply-chain Levels for Software Artifacts*) organizes these guarantees into build levels:
+
+- **Level 1**: provenance exists, which helps investigations, but it can be forged.
+- **Level 2**: provenance is generated and signed by a hosted build platform, and forging it takes a deliberate attack.
+- **Level 3**: the platform is hardened, and one build run cannot interfere with another or steal the signing key.
+
+**Sigstore** removes the need to manage long-lived keys. The pipeline creates a throwaway key pair and presents to Fulcio, Sigstore's certificate authority, the identity token the CI issues for that run. Fulcio returns a certificate valid for about 10 minutes. Every signature is recorded in Rekor, a public, append-only **transparency log**. That entry proves the signature was made while the certificate was valid, so it stays verifiable after the certificate expires, and anyone can audit what was signed under a given identity. The guarantee only exists if someone verifies it: the cluster's admission control rejects images without a valid signature or with provenance from another repository.
+
+<Pitfall title="Signing without verifying">
+The pipeline signs every image, but the cluster accepts any image. An attacker with access to the registry pushes their own unsigned image, and it runs normally. A signature only protects you when admission requires it: configure the policy to reject images without a valid signature from the expected identity.
+</Pitfall>
+
+<Pitfall title="A CI action pinned by tag">
+The pipeline uses a third-party action by its `v4` tag. That is what happened in 2025 with the tj-actions/changed-files action: attackers broke into the repository and pointed its tags at a commit that printed the pipeline's secrets to the log, which is public in open repositories. Every project that uses the tag runs the new code on its next build. Pin actions by full commit hash and update them like any other dependency.
+</Pitfall>
+
+<Pitfall title="A pipeline with permanent production credentials">
+The build stores a broad cloud key, valid for years, and also runs for pull requests from forks. A malicious pull request changes the build script and sends the key out. Use short-lived credentials issued per run with minimal scope (see [secrets](../secrets-encryption/)), and never expose secrets to code that has not been reviewed yet.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Pinned dependencies and a private registry make every build use the same bytes and block malicious packages in one place.',
+    'An SBOM answers in minutes which services a new vulnerability affects.',
+    'Verified provenance and signatures stop artifacts from outside the pipeline from reaching production.',
+  ]}
+  cons={[
+    'Pinning requires an ongoing update process, or security fixes never get in.',
+    'A private registry, signing and admission policies are more infrastructure to run.',
+    'None of these controls detects a trusted maintainer acting in bad faith for years; they only limit the reach.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'A lockfile with hashes and reviewed automatic updates in every repository.',
+    'An SBOM generated at build time and matched daily against vulnerability alerts.',
+    'Signing, plus verification at admission, for everything that runs in production.',
+    'SLSA level 3 for artifacts others consume, such as libraries and base images.',
+  ]}
+  avoid={[
+    'Unpinned dependencies, resolved on every build.',
+    'CI actions and base images referenced by mutable tags.',
+    'Long-lived secrets available to builds of unreviewed code.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is an SBOM?', a: 'The inventory of everything that makes up an artifact, each library with its version and origin, in a standard format. It lets you find in minutes which services use a vulnerable version.' },
+    { q: 'Why is signing artifacts not enough?', a: 'Because a signature only protects you when someone verifies it. If the cluster accepts unsigned images, an attacker with registry access pushes their own and it runs.' },
+    { q: 'Pin dependencies by version or by hash?', a: 'By hash, in the lockfile: the version says what you asked for, the hash guarantees the bytes are the same. A compromised registry, or one that allows overwriting a version, changes the bytes without changing the number.' },
+    { q: 'An internal package called "payments-core" starts coming from a public registry at version 99.0. What happened?', a: 'A dependency confusion attack: someone published the same name on the public registry with a higher version, and the package manager preferred it. Reserve the name or move to an organization scope, and make internal names resolve only from the private registry.' },
+  ]}
+/>
+
+<Related slugs={['security/secrets-encryption', 'security/threat-modeling', 'infrastructure/containers-internals', 'security/zero-trust']} />
+
+## Further reading
+
+- OpenSSF, [*SLSA: Security levels*](https://slsa.dev/spec/v1.0/levels): the build levels and the threats each one covers.
+- Sigstore, [*Overview*](https://docs.sigstore.dev/about/overview/): signing without long-lived keys and the transparency log.
+- CISA, [*Software Bill of Materials*](https://www.cisa.gov/sbom): what an SBOM is and how to use it.
+- CycloneDX, [*Specification overview*](https://cyclonedx.org/specification/overview/) and [*SPDX*](https://spdx.dev/): the two most widely used SBOM formats.
+- NIST, [*CVE-2024-3094*](https://nvd.nist.gov/vuln/detail/CVE-2024-3094): the record of the xz backdoor.

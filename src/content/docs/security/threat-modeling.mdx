@@ -1,0 +1,145 @@
+---
+title: Modelagem de ameaças
+description: "Como achar falhas de segurança no desenho, antes do código: diagrama de fluxo de dados, fronteiras de confiança, STRIDE e priorização."
+level: intermediate
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Modelagem de ameaças** é revisar um desenho perguntando o que pode dar errado do ponto de vista de um atacante, antes de escrever o código. O roteiro cabe em quatro perguntas: no que estamos trabalhando, o que pode dar errado, o que vamos fazer a respeito e se fizemos um trabalho bom o suficiente. Um **diagrama de fluxo de dados** com as **fronteiras de confiança** mostra onde olhar, e o **STRIDE** dá uma lista de categorias para não esquecer nenhuma. O resultado não é um documento: são itens no backlog, cada um com uma defesa e um teste.
+</TLDR>
+
+## O problema
+
+Uma plataforma de pagamentos lança webhooks: o cliente cadastra uma URL, e a plataforma envia um POST a cada pagamento aprovado. Três semanas depois, um pesquisador cadastra uma URL que leva ao serviço de metadados da nuvem (`169.254.169.254`), o endereço onde cada máquina consulta as próprias credenciais. A plataforma faz a chamada de dentro da sua rede e mostra a resposta, com as credenciais, na tela de "últimas entregas". Outro cliente reclama que recebeu um "pagamento aprovado" falso, enviado por alguém que descobriu a URL do seu endpoint.
+
+Nenhum dos dois problemas era difícil de evitar. Eles só não foram pensados: a revisão do desenho olhou se o webhook funcionava, não como ele poderia ser abusado.
+
+## Como funciona
+
+As quatro perguntas guiam uma sessão curta, de uma a duas horas, com quem desenhou e quem vai construir:
+
+1. **No que estamos trabalhando?** Desenhe o fluxo de dados: atores, processos, armazenamentos e as setas entre eles.
+2. **O que pode dar errado?** Em cada seta que cruza uma fronteira de confiança, percorra as categorias do STRIDE.
+3. **O que vamos fazer a respeito?** Para cada ameaça: mitigar, aceitar com justificativa, transferir ou eliminar o recurso.
+4. **Fizemos um trabalho bom o suficiente?** As mitigações viraram itens com testes, e o modelo é revisto quando o desenho muda.
+
+```mermaid
+flowchart TB
+    accTitle: Fluxo de dados do webhook com fronteiras de confiança
+    accDescr: Fronteira Internet: Cliente cadastra a URL na API. Fronteira Plataforma: API grava no Banco de webhooks e publica na Fila; o Worker de entrega lê a fila. Fronteira Rede do cliente: o Worker envia o POST ao Endpoint do cliente, grava a resposta no banco, e a API mostra as últimas entregas ao Cliente. Uma seta tracejada mostra a URL maliciosa levando o Worker aos Metadados da nuvem e serviços internos. As setas que cruzam fronteiras são onde as ameaças aparecem.
+    subgraph IN["Internet"]
+        CL(["Cliente"])
+    end
+    subgraph PF["Plataforma"]
+        API["API de webhooks"]
+        DB[("Banco de<br/>webhooks")]
+        FI[["Fila de<br/>entregas"]]
+        WK["Worker de entrega"]
+        MD["Metadados da nuvem<br/>e serviços internos"]
+    end
+    subgraph RC["Rede do cliente"]
+        EP(["Endpoint<br/>do cliente"])
+    end
+    CL -->|"cadastra URL"| API
+    API --> DB
+    API --> FI
+    FI --> WK
+    WK -->|"POST assinado"| EP
+    WK -.->|"URL maliciosa"| MD
+    WK -->|"grava resposta"| DB
+    API -->|"últimas entregas"| CL
+```
+
+Cada caixa é uma zona, e a fronteira é a borda entre elas. A seta tracejada é o problema: o destino do POST é escolhido pelo cliente, então pode cair dentro da própria plataforma.
+
+Uma **fronteira de confiança** separa partes com níveis de confiança diferentes: a internet e a plataforma, a plataforma e a rede do cliente, um inquilino (cliente que divide a mesma plataforma, ver [multi-tenancy](../multi-tenancy/)) e outro. É onde dados de uma parte passam a influenciar a outra, e onde quase todas as ameaças aparecem. No webhook, há duas: o cliente controla a URL que a plataforma vai acessar, e o endpoint do cliente recebe dados que precisa provar que vieram da plataforma.
+
+## STRIDE
+
+O **STRIDE** é uma lista de seis categorias de ameaça, cada uma o oposto de uma propriedade de segurança. Ele não acha ameaças sozinho, mas evita que a sessão se fixe nas mais óbvias.
+
+| Categoria | Propriedade violada | No webhook |
+|---|---|---|
+| **Falsificação** (*Spoofing*) | Autenticação | Alguém envia um "pagamento aprovado" falso ao endpoint do cliente |
+| **Adulteração** (*Tampering*) | Integridade | O valor do pagamento é alterado no caminho |
+| **Repúdio** (*Repudiation*) | Não repúdio | Alguém troca a URL de entrega e depois nega ter trocado, e não há registro de quem alterou |
+| **Vazamento de informação** (*Information disclosure*) | Confidencialidade | A URL aponta para o endpoint de metadados e a resposta aparece na tela |
+| **Negação de serviço** (*Denial of service*) | Disponibilidade | Um endpoint que demora 60 s por resposta prende todos os workers |
+| **Elevação de privilégio** (*Elevation of privilege*) | Autorização | O worker, que roda na rede interna, alcança serviços que o cliente não deveria ver |
+
+O ataque do pesquisador, em que o atacante faz o servidor chamar um destino que ele mesmo não alcançaria, se chama **SSRF** (*server-side request forgery*, requisição forjada pelo servidor). As mitigações saem direto da tabela:
+
+- **Falsificação e adulteração**: assine cada envio com um segredo por cliente (HMAC, ver [APIs síncronas](../../communication/sync-apis/)) e inclua um carimbo de tempo, para o endpoint recusar mensagens falsas ou reenviadas.
+- **Vazamento e elevação de privilégio**: resolva o nome da URL, recuse endereços internos e de metadados e conecte ao IP que você validou, porque, se o cliente HTTP resolver o nome de novo, o DNS do atacante pode responder outro IP. Não siga redirecionamentos sem validar cada destino, e rode os workers numa rede de saída isolada, que não alcança a rede interna.
+- **Repúdio**: registre quem alterou cada configuração de webhook e cada tentativa de entrega, com horário e código de resposta.
+- **Negação de serviço**: limite o tempo de espera e as entregas simultâneas por cliente, e separe os clientes em compartimentos (ver [bulkhead](../../reliability/bulkhead/)).
+- **Em todos os casos**: nunca mostre ao cliente o corpo da resposta do endpoint.
+
+## Priorizar e manter
+
+Nem toda ameaça merece a mesma atenção. Uma régua simples cruza **probabilidade** (quão fácil é explorar e quem tem acesso) e **impacto** (o que se perde). O vazamento de credenciais da nuvem, explorável por qualquer cliente, vem primeiro; o repúdio, que gera um chamado de suporte, pode esperar.
+
+O modelo envelhece junto com o desenho. Em vez de um documento grande feito uma vez, funciona melhor uma revisão curta a cada mudança que cruza uma fronteira: uma nova integração, um novo tipo de dado, uma nova entrada controlada pelo usuário. Para ameaças à privacidade, o LINDDUN faz o papel do STRIDE, com categorias como identificação e vinculação de dados pessoais (ver [privacidade](../privacy-compliance/)).
+
+<Pitfall title="Modelo que vira documento">
+O time produz um documento de 40 páginas com 120 ameaças, e ninguém o abre de novo. As mitigações não entraram no backlog, e o desenho mudou dois meses depois. Cada ameaça que o time decidiu mitigar vira um item com dono e teste, e o modelo é revisto quando o desenho muda.
+</Pitfall>
+
+<Pitfall title="Confiar na rede interna">
+O modelo só olha a fronteira com a internet e trata tudo o que está dentro como confiável. Um worker que faz requisições a URLs escolhidas pelo cliente fica dentro da rede e alcança bancos e painéis internos. Toda entrada controlada pelo usuário que faz a plataforma agir é uma fronteira, mesmo dentro da rede. É o mesmo raciocínio do [zero trust](../zero-trust/).
+</Pitfall>
+
+<Pitfall title="Sessão só com especialistas de segurança">
+A equipe de segurança modela sozinha, a partir de uma descrição de alto nível, e acha ameaças genéricas. Quem conhece os detalhes, como a tela que mostra a resposta do endpoint, não estava na sala. Faça a sessão com quem desenhou e quem vai construir, e use a segurança como facilitadora.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Encontra falhas no desenho, quando corrigir custa uma conversa e não uma reescrita.',
+    'Categorias como o STRIDE tornam a revisão sistemática, sem depender de inspiração.',
+    'Mitigações viram itens de backlog com testes, que sobrevivem à troca de pessoas.',
+  ]}
+  cons={[
+    'Exige tempo de quem desenha e constrói, a cada mudança relevante.',
+    'A qualidade depende de quem está na sala; um modelo superficial dá falsa segurança.',
+    'Não substitui testes de intrusão nem revisão de código, que acham falhas de implementação.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Recursos novos que aceitam entrada do usuário e fazem a plataforma agir, como URLs, arquivos e consultas.',
+    'Integrações que cruzam uma fronteira de confiança, entre empresas, inquilinos ou redes.',
+    'Mudanças em autenticação, autorização ou no tratamento de dados sensíveis.',
+  ]}
+  avoid={[
+    'Sessões longas para mudanças que não cruzam nenhuma fronteira de confiança.',
+    'Um modelo único da empresa inteira, grande demais para ser mantido.',
+    'Tratar o documento como entrega, sem itens e testes que o acompanhem.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma fronteira de confiança?', a: 'A divisa entre partes com níveis de confiança diferentes, como a internet e a plataforma ou um inquilino e outro. É onde dados de uma parte passam a influenciar a outra, e onde quase todas as ameaças aparecem.' },
+    { q: 'Por que usar uma lista como o STRIDE em vez de só perguntar o que pode dar errado?', a: 'Porque, sem uma lista, a sessão se fixa nas ameaças mais óbvias. As seis categorias forçam a olhar autenticação, integridade, registro, confidencialidade, disponibilidade e autorização em cada fronteira.' },
+    { q: 'Modelagem de ameaças ou teste de intrusão?', a: 'Os dois, em momentos diferentes. A modelagem acha falhas no desenho antes do código, quando corrigir é barato; o teste de intrusão acha falhas de implementação no sistema pronto.' },
+    { q: 'Um recurso permite que o cliente informe uma URL que a plataforma acessa. Que ameaça vem primeiro?', a: 'SSRF (requisição forjada pelo servidor): a URL aponta para endereços internos ou de metadados da nuvem. Valide o IP resolvido e conecte a ele, sem seguir redirecionamentos, rode quem faz a requisição numa rede de saída isolada e nunca devolva a resposta ao cliente.' },
+  ]}
+/>
+
+<Related slugs={['security/zero-trust', 'security/authn-authz', 'security/supply-chain', 'security/multi-tenancy']} />
+
+## Para aprofundar
+
+- [*Threat Modeling Manifesto*](https://www.threatmodelingmanifesto.org/): as quatro perguntas, valores e princípios da prática.
+- Microsoft, [*Threat Modeling Tool threats*](https://learn.microsoft.com/en-us/azure/security/develop/threat-modeling-tool-threats): as categorias do STRIDE e exemplos de mitigação.
+- OWASP, [*Threat Modeling Process*](https://owasp.org/www-community/Threat_Modeling_Process): diagramas de fluxo de dados, fronteiras de confiança e priorização.
+- Bruce Schneier, [*Attack Trees*](https://www.schneier.com/academic/archives/1999/12/attack_trees.html): decompor o objetivo de um atacante em caminhos possíveis.
+- [*LINDDUN*](https://linddun.org/): categorias de ameaça à privacidade.

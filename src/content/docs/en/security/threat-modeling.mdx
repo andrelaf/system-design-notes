@@ -1,0 +1,145 @@
+---
+title: Threat modeling
+description: "How to find security flaws in the design, before the code: data flow diagrams, trust boundaries, STRIDE and prioritization."
+level: intermediate
+sidebar:
+  order: 8
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Threat modeling** means reviewing a design by asking what could go wrong from an attacker's point of view, before writing the code. The script fits in four questions: what are we working on, what can go wrong, what are we going to do about it, and did we do a good enough job. A **data flow diagram** with its **trust boundaries** shows where to look, and **STRIDE** gives a list of categories so none is forgotten. The output is not a document: it is backlog items, each with a defense and a test.
+</TLDR>
+
+## The problem
+
+A payments platform launches webhooks: the customer registers a URL, and the platform sends a POST for every approved payment. Three weeks later, a researcher registers a URL that leads to the cloud metadata service (`169.254.169.254`), the address where each machine looks up its own credentials. The platform makes the call from inside its network and shows the response, credentials included, on the "recent deliveries" screen. Another customer complains about receiving a fake "payment approved", sent by someone who found out their endpoint's URL.
+
+Neither problem was hard to avoid. They simply were not considered: the design review checked whether webhooks worked, not how they could be abused.
+
+## How it works
+
+The four questions guide a short session, one to two hours, with the people who designed the feature and the people who will build it:
+
+1. **What are we working on?** Draw the data flow: actors, processes, stores and the arrows between them.
+2. **What can go wrong?** On each arrow that crosses a trust boundary, walk through the STRIDE categories.
+3. **What are we going to do about it?** For each threat: mitigate, accept with a justification, transfer, or remove the feature.
+4. **Did we do a good enough job?** Mitigations became items with tests, and the model is revisited when the design changes.
+
+```mermaid
+flowchart TB
+    accTitle: Webhook data flow with trust boundaries
+    accDescr: Internet boundary: the Customer registers the URL through the API. Platform boundary: the API writes to the Webhook database and publishes to the Queue; the Delivery worker reads the queue. Customer network boundary: the Worker sends the POST to the Customer endpoint, stores the response in the database, and the API shows recent deliveries to the Customer. A dashed arrow shows the malicious URL leading the Worker to Cloud metadata and internal services. Arrows that cross boundaries are where threats show up.
+    subgraph IN["Internet"]
+        CL(["Customer"])
+    end
+    subgraph PF["Platform"]
+        API["Webhook API"]
+        DB[("Webhook<br/>database")]
+        FI[["Delivery<br/>queue"]]
+        WK["Delivery worker"]
+        MD["Cloud metadata<br/>and internal services"]
+    end
+    subgraph RC["Customer network"]
+        EP(["Customer<br/>endpoint"])
+    end
+    CL -->|"registers URL"| API
+    API --> DB
+    API --> FI
+    FI --> WK
+    WK -->|"signed POST"| EP
+    WK -.->|"malicious URL"| MD
+    WK -->|"stores response"| DB
+    API -->|"recent deliveries"| CL
+```
+
+Each box is a zone, and the boundary is the edge between them. The dashed arrow is the problem: the customer chooses where the POST goes, so it can land inside the platform itself.
+
+A **trust boundary** separates parts with different levels of trust: the internet and the platform, the platform and the customer's network, one tenant (a customer sharing the same platform, see [multi-tenancy](../multi-tenancy/)) and another. It is where data from one side starts to influence the other, and where almost every threat shows up. The webhook has two: the customer controls the URL the platform will call, and the customer's endpoint receives data it must be able to prove came from the platform.
+
+## STRIDE
+
+**STRIDE** is a list of six threat categories, each the opposite of a security property. It does not find threats by itself, but it keeps the session from fixating on the obvious ones.
+
+| Category | Property violated | In the webhook |
+|---|---|---|
+| **Spoofing** | Authentication | Someone sends a fake "payment approved" to the customer's endpoint |
+| **Tampering** | Integrity | The payment amount is changed in transit |
+| **Repudiation** | Non-repudiation | Someone changes the delivery URL and later denies it, and there is no record of who changed it |
+| **Information disclosure** | Confidentiality | The URL points at the metadata endpoint and the response shows up on screen |
+| **Denial of service** | Availability | An endpoint that takes 60 s per response ties up every worker |
+| **Elevation of privilege** | Authorization | The worker, running on the internal network, reaches services the customer should never see |
+
+The researcher's attack, where the attacker makes the server call a destination they could not reach themselves, is called **SSRF** (*server-side request forgery*). The mitigations come straight from the table:
+
+- **Spoofing and tampering**: sign each delivery with a per-customer secret (HMAC, see [synchronous APIs](../../communication/sync-apis/)) and include a timestamp, so the endpoint can reject forged and replayed messages.
+- **Disclosure and elevation of privilege**: resolve the URL's hostname, refuse internal and metadata addresses, and connect to the IP you validated, because if the HTTP client resolves the name again, the attacker's DNS can answer with a different IP. Do not follow redirects without validating each target, and run workers on an isolated egress network that cannot reach the internal one.
+- **Repudiation**: record who changed each webhook setting and every delivery attempt, with time and response code.
+- **Denial of service**: cap the wait time and concurrent deliveries per customer, and split customers into compartments (see [bulkhead](../../reliability/bulkhead/)).
+- **Across the board**: never show the customer the body of the endpoint's response.
+
+## Prioritize and maintain
+
+Not every threat deserves the same attention. A simple yardstick weighs **likelihood** (how easy it is to exploit and who has access) against **impact** (what is lost). Leaking cloud credentials, exploitable by any customer, comes first; repudiation, which leads to a support ticket, can wait.
+
+The model goes stale as the design changes. Instead of one large document written once, a short review works better on every change that crosses a boundary: a new integration, a new kind of data, a new user-controlled input. For privacy threats, LINDDUN plays the role STRIDE plays for security, with categories such as identifying and linking personal data (see [privacy](../privacy-compliance/)).
+
+<Pitfall title="A model that becomes a document">
+The team produces a 40-page document with 120 threats, and nobody opens it again. The mitigations never reached the backlog, and the design changed two months later. Every threat chosen for mitigation becomes an item with an owner and a test, and the model is revisited when the design changes.
+</Pitfall>
+
+<Pitfall title="Trusting the internal network">
+The model only looks at the boundary with the internet and treats everything inside as trusted. A worker that calls customer-chosen URLs sits inside the network and reaches internal databases and dashboards. Every user-controlled input that makes the platform act is a boundary, even inside the network. It is the same reasoning behind [zero trust](../zero-trust/).
+</Pitfall>
+
+<Pitfall title="A session with only security specialists">
+The security team models alone, from a high-level description, and finds generic threats. The people who knew the details, such as the screen that shows the endpoint's response, were not in the room. Run the session with the people who designed and will build the feature, with security as the facilitator.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'It finds flaws in the design, when fixing them costs a conversation and not a rewrite.',
+    'Categories such as STRIDE make the review systematic, without relying on inspiration.',
+    'Mitigations become backlog items with tests that survive team turnover.',
+  ]}
+  cons={[
+    'It takes time from the people who design and build, on every relevant change.',
+    'Quality depends on who is in the room; a shallow model gives a false sense of security.',
+    'It does not replace penetration testing or code review, which find implementation flaws.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'New features that accept user input and make the platform act, such as URLs, files and queries.',
+    'Integrations that cross a trust boundary, between companies, tenants or networks.',
+    'Changes to authentication, authorization or the handling of sensitive data.',
+  ]}
+  avoid={[
+    'Long sessions for changes that cross no trust boundary.',
+    'A single company-wide model, too big to maintain.',
+    'Treating the document as the deliverable, with no items and tests behind it.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a trust boundary?', a: 'The line between parts with different levels of trust, such as the internet and the platform, or one tenant and another. It is where data from one side starts to influence the other, and where almost every threat shows up.' },
+    { q: 'Why use a list such as STRIDE instead of just asking what could go wrong?', a: 'Because without a list, the session fixates on the most obvious threats. The six categories force you to look at authentication, integrity, records, confidentiality, availability and authorization at every boundary.' },
+    { q: 'Threat modeling or penetration testing?', a: 'Both, at different times. Threat modeling finds design flaws before the code, when fixing is cheap; penetration testing finds implementation flaws in the finished system.' },
+    { q: 'A feature lets customers provide a URL that the platform calls. Which threat comes first?', a: 'Server-side request forgery (SSRF): the URL points at internal or cloud metadata addresses. Validate the resolved IP and connect to it without following redirects, run the caller on an isolated egress network and never return the response to the customer.' },
+  ]}
+/>
+
+<Related slugs={['security/zero-trust', 'security/authn-authz', 'security/supply-chain', 'security/multi-tenancy']} />
+
+## Further reading
+
+- [*Threat Modeling Manifesto*](https://www.threatmodelingmanifesto.org/): the four questions, plus the practice's values and principles.
+- Microsoft, [*Threat Modeling Tool threats*](https://learn.microsoft.com/en-us/azure/security/develop/threat-modeling-tool-threats): the STRIDE categories and example mitigations.
+- OWASP, [*Threat Modeling Process*](https://owasp.org/www-community/Threat_Modeling_Process): data flow diagrams, trust boundaries and prioritization.
+- Bruce Schneier, [*Attack Trees*](https://www.schneier.com/academic/archives/1999/12/attack_trees.html): breaking an attacker's goal down into possible paths.
+- [*LINDDUN*](https://linddun.org/): threat categories for privacy.

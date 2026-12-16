@@ -1,0 +1,141 @@
+---
+title: Segurança da cadeia de suprimentos
+description: "Como proteger o caminho do código ao deploy: dependências, pipeline de build, SBOM, proveniência com SLSA e assinatura verificada antes de rodar."
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+O código que vai para produção não é só o que o time escreveu: inclui centenas de **dependências**, as ferramentas e ações do pipeline e a imagem base. Um atacante que entra em qualquer elo publica algo malicioso que parece legítimo. A defesa tem três partes: **controlar o que entra** (dependências fixadas, registros próprios), **saber o que saiu** (o **SBOM**, o inventário de cada artefato) e **provar de onde veio** (a proveniência, registro de qual código e qual build geraram o artefato, assinada e verificada antes do deploy). O modelo **SLSA** organiza essas garantias em níveis.
+</TLDR>
+
+## O problema
+
+Uma fintech recebe um alerta: uma biblioteca de compressão, usada indiretamente por dezenas de serviços, teve uma versão publicada com uma porta dos fundos. O time de segurança faz três perguntas e não consegue responder nenhuma rapidamente. Quais serviços usam essa versão? A imagem que está rodando foi gerada pelo pipeline oficial ou alguém publicou uma à mão? E o pipeline em si, que roda ações de terceiros com credenciais de produção, foi alterado?
+
+Casos reais seguiram esse roteiro. No ataque à SolarWinds, em 2020, os atacantes injetaram código durante o build, sem tocar no repositório, e as atualizações saíram assinadas pela própria empresa. No xz, em 2024, um colaborador passou cerca de dois anos ganhando a confiança do projeto até virar mantenedor. Ele escondeu a carga maliciosa em arquivos binários de teste do repositório. O gatilho que a ativava ficou num script de build que só existia nos pacotes de release, e ninguém comparava esses pacotes com o repositório.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Elos da cadeia de suprimentos
+    accDescr: Entradas: código-fonte e dependências entram no pipeline de build. O build gera o artefato com SBOM, proveniência e assinatura. O artefato vai para o registro, e a admissão verifica a assinatura e a proveniência: se válidas, libera para produção; se inválidas, recusa.
+    subgraph EN["Entradas"]
+        CF["Código-fonte<br/>revisado"]
+        DP["Dependências<br/>fixadas por hash"]
+    end
+    subgraph BD["Build"]
+        PL["Pipeline isolado<br/>credenciais curtas"]
+        AR["Artefato + SBOM<br/>+ proveniência + assinatura"]
+    end
+    subgraph EG["Entrega"]
+        RG[("Registro")]
+        AD{"Admissão<br/>verifica"}
+        PR(["Produção"])
+        RJ(["Recusada"])
+    end
+    CF --> PL
+    DP --> PL
+    PL --> AR
+    AR --> RG
+    RG --> AD
+    AD -->|"válido"| PR
+    AD -.->|"inválido"| RJ
+```
+
+O último passo é a **admissão**: a etapa do cluster que aprova ou recusa cada carga de trabalho antes de ela rodar. É ali que as provas geradas no build são conferidas.
+
+Cada elo pode ser atacado de um jeito diferente, e cada um tem sua defesa:
+
+| Elo | Ataque típico | Defesa |
+|---|---|---|
+| **Dependências** | Versão maliciosa, nome parecido (*typosquatting*), pacote interno sequestrado num registro público | Versões fixadas por hash, registro próprio que espelha o público, atualização revisada |
+| **Código-fonte** | Commit malicioso, conta de mantenedor roubada | Revisão obrigatória, proteção de branch, MFA |
+| **Pipeline** | Ação de terceiros alterada, credencial de longa duração vazada | Ações fixadas por hash do commit, credenciais curtas por execução, build isolado |
+| **Artefato** | Imagem publicada fora do pipeline, artefato trocado no registro | Assinatura e proveniência verificadas na admissão |
+
+## Controlar o que entra
+
+O arquivo de travamento (*lockfile*) registra a versão exata e o hash de cada dependência, inclusive das indiretas, então o build de amanhã usa os mesmos bytes do de hoje. Sem ele, uma dependência declarada por faixa (como `^1.4`) resolve para a versão mais nova a cada build, e uma versão maliciosa entra sem ninguém pedir.
+
+Um **registro próprio**, que espelha o público, dá um ponto único de controle: dá para bloquear um pacote em todos os serviços de uma vez. Sozinho, ele não impede o **ataque de confusão de dependências**, e um espelho que mistura pacotes internos e públicos continua vulnerável. Nesse ataque, alguém publica no registro público um pacote com o mesmo nome de um interno e uma versão maior. O gerenciador escolhe a maior versão disponível e baixa a do público. A defesa é reservar o nome ou o escopo da organização no registro público e configurar os nomes internos para virem só do registro próprio.
+
+## Saber o que saiu: SBOM
+
+O **SBOM** (*software bill of materials*) é o inventário de tudo o que compõe um artefato: cada biblioteca, com versão e origem, em formatos padronizados como SPDX e CycloneDX. Gerado no build e guardado junto do artefato, ele transforma "quem usa a versão X?" numa consulta de minutos, em vez de dias de busca em repositórios.
+
+O SBOM só tem valor se alguém o consultar: o uso real é cruzar o inventário de tudo o que está rodando com os alertas de vulnerabilidade, todos os dias, e priorizar pelo que está em produção.
+
+## Provar de onde veio: proveniência e assinatura
+
+A **proveniência** é um registro, gerado pelo próprio pipeline, que diz qual código, qual commit e qual processo de build produziram o artefato. A **assinatura** garante que esse registro e o artefato não foram alterados depois. O **SLSA** (*Supply-chain Levels for Software Artifacts*) organiza essas garantias em níveis de build:
+
+- **Nível 1**: existe proveniência, o que ajuda a investigar, mas pode ser forjada.
+- **Nível 2**: a proveniência é gerada e assinada por uma plataforma de build hospedada, e forjá-la exige um ataque deliberado.
+- **Nível 3**: a plataforma é endurecida, e uma execução de build não consegue interferir em outra nem roubar a chave que assina.
+
+O **Sigstore** elimina a gestão de chaves de longa duração. O pipeline cria um par de chaves descartável e apresenta ao Fulcio, a autoridade certificadora do Sigstore, o token de identidade que o CI emite para aquela execução. O Fulcio devolve um certificado válido por cerca de 10 minutos. Cada assinatura é gravada no Rekor, um **log de transparência** público em que só se acrescentam registros. Esse registro prova que a assinatura foi feita enquanto o certificado valia, então ela continua verificável depois que ele expira, e qualquer pessoa pode auditar o que foi assinado em nome de uma identidade. A garantia só existe se alguém verificar: o controle de admissão do cluster recusa a imagem sem assinatura válida ou com proveniência de outro repositório.
+
+<Pitfall title="Assinar sem verificar">
+O pipeline assina todas as imagens, mas o cluster aceita qualquer uma. Um atacante com acesso ao registro publica uma imagem própria, sem assinatura, e ela roda normalmente. A assinatura só protege quando a admissão a exige: configure a política para recusar imagens sem assinatura válida da identidade esperada.
+</Pitfall>
+
+<Pitfall title="Ação de CI fixada por tag">
+O pipeline usa uma ação de terceiros pela tag `v4`. Foi o que aconteceu em 2025 com a ação tj-actions/changed-files: os atacantes invadiram o repositório e apontaram as tags para um commit que imprimia os segredos do pipeline no log, que é público em repositórios abertos. Todos os projetos que usam a tag executam o código novo no próximo build. Fixe ações pelo hash completo do commit e atualize-as como qualquer dependência.
+</Pitfall>
+
+<Pitfall title="Pipeline com credenciais de produção permanentes">
+O build guarda uma chave de nuvem com acesso amplo, válida por anos, e roda também para pull requests de forks. Um pull request malicioso altera o script de build e envia a chave para fora. Use credenciais de curta duração emitidas por execução, com escopo mínimo (ver [segredos](../secrets-encryption/)), e nunca exponha segredos a código ainda não revisado.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Dependências fixadas e registro próprio fazem cada build usar os mesmos bytes e bloqueiam pacotes maliciosos num ponto só.',
+    'O SBOM responde em minutos quais serviços são afetados por uma vulnerabilidade nova.',
+    'Proveniência e assinatura verificadas impedem que artefatos de fora do pipeline cheguem à produção.',
+  ]}
+  cons={[
+    'Fixar versões exige um processo contínuo de atualização, senão as correções de segurança não entram.',
+    'Registro próprio, assinatura e políticas de admissão são mais infraestrutura para operar.',
+    'Nenhum desses controles detecta um mantenedor confiável que age de má-fé por anos; eles só reduzem o alcance.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Lockfile com hashes e atualizações automáticas revisadas em todo repositório.',
+    'SBOM gerado no build e cruzado diariamente com alertas de vulnerabilidade.',
+    'Assinatura e verificação na admissão para tudo o que roda em produção.',
+    'SLSA nível 3 para artefatos que outros consomem, como bibliotecas e imagens base.',
+  ]}
+  avoid={[
+    'Dependências sem versão fixa, resolvidas a cada build.',
+    'Ações de CI e imagens base referenciadas por tags mutáveis.',
+    'Segredos de longa duração disponíveis para builds de código não revisado.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um SBOM?', a: 'O inventário de tudo o que compõe um artefato, cada biblioteca com versão e origem, em formato padronizado. Ele permite descobrir em minutos quais serviços usam uma versão vulnerável.' },
+    { q: 'Por que assinar artefatos não basta?', a: 'Porque a assinatura só protege quando alguém a verifica. Se o cluster aceita imagens sem assinatura, um atacante com acesso ao registro publica a sua e ela roda.' },
+    { q: 'Fixar dependências por versão ou por hash?', a: 'Por hash, no lockfile: a versão diz o que se pediu, o hash garante que os bytes são os mesmos. Um registro comprometido, ou que permite sobrescrever uma versão, muda os bytes sem mudar o número.' },
+    { q: 'Um pacote interno chamado "pagamentos-core" passa a vir de um registro público com versão 99.0. O que aconteceu?', a: 'Um ataque de confusão de dependências: alguém publicou o mesmo nome no registro público com versão maior, e o gerenciador preferiu o público. Reserve o nome ou passe a usar um escopo da organização, e faça os nomes internos virem só do registro próprio.' },
+  ]}
+/>
+
+<Related slugs={['security/secrets-encryption', 'security/threat-modeling', 'infrastructure/containers-internals', 'security/zero-trust']} />
+
+## Para aprofundar
+
+- OpenSSF, [*SLSA: Security levels*](https://slsa.dev/spec/v1.0/levels): os níveis de build e as ameaças que cada um cobre.
+- Sigstore, [*Overview*](https://docs.sigstore.dev/about/overview/): assinatura sem chaves de longa duração e o log de transparência.
+- CISA, [*Software Bill of Materials*](https://www.cisa.gov/sbom): o que é um SBOM e como usá-lo.
+- CycloneDX, [*Specification overview*](https://cyclonedx.org/specification/overview/) e [*SPDX*](https://spdx.dev/): os dois formatos de SBOM mais usados.
+- NIST, [*CVE-2024-3094*](https://nvd.nist.gov/vuln/detail/CVE-2024-3094): o registro da porta dos fundos no xz.
