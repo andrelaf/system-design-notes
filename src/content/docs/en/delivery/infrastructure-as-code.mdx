@@ -1,0 +1,125 @@
+---
+title: Infrastructure as code
+description: "Describing infrastructure in versioned files: plan and apply, the state file, drift, modules per environment and destructive changes."
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Infrastructure as code** (IaC) describes networks, databases, queues and permissions in versioned files that are reviewed and applied by a pipeline, instead of clicks in a console. The tool compares the **desired state** (the code) with what exists and shows a **plan** before changing anything. Terraform and OpenTofu keep a **state file** that links each resource in the code to the real resource, and that file needs locking, encryption and splitting by area. Changes made outside the tool create **drift**, which has to be detected, and a renamed resource in the code can turn into a destroyed database.
+</TLDR>
+
+## The problem
+
+An e-commerce company built its cloud through the console over four years. Staging differs from production in details nobody remembers, so some bugs only show up in production. A firewall rule is open to the internet, and nobody knows who opened it or why. When the main region has a long outage, rebuilding everything in another region takes weeks, because the only record of what exists is the cloud itself.
+
+With infrastructure in code, every change has an author, a review and a history. Staging and production come from the same code with different parameters, and rebuilding a region's infrastructure becomes applying the code somewhere else; the data still comes from backups or replicas.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: The life of an infrastructure change
+    accDescr: The code in the repository produces a plan in the pull request, compared against the state and the cloud. The plan is reviewed, and only once approved does the pipeline apply the change to the cloud and update the state, protected by a lock.
+    GC["Code in the<br/>repository"] --> PL["Plan in the<br/>pull request"]
+    ST[("State<br/>with lock")]
+    NV(["Cloud"])
+    PL --> RV{"Review"}
+    PL -.->|"reads"| ST
+    PL -.->|"queries"| NV
+    RV -->|"approved"| AP["Pipeline applies"]
+    AP --> NV
+    AP --> ST
+```
+
+1. The team changes the code, for example, increasing a database's size.
+2. In the pull request, the tool produces the **plan**: it reads the state, queries the cloud and lists what it will create, change and destroy.
+3. The review looks at the plan, not only the code: one changed line can mean recreating a resource, because some attributes, such as a database's real name, cannot change in place.
+4. Once approved, the pipeline applies the saved plan, the same one that was reviewed, and updates the state. If another change altered the state in the meantime, the tool rejects the stale plan and you have to plan again.
+
+The **declarative** style (Terraform, OpenTofu, CloudFormation) describes the result, and the tool works out the steps, unlike a script that lists commands. Pulumi follows the same model, with state and a plan preview, but the description is written in a general-purpose language (TypeScript, Python, Go), with loops and functions. Crossplane brings the idea into Kubernetes: each cloud resource becomes an object that a controller reconciles continuously (see [reconciliation loop](../../infrastructure/reconciliation-loop/)).
+
+## The state file
+
+In Terraform and OpenTofu, the state is a file that links each resource in the code to the real one, such as "the `orders` database in the code is instance `db-7f3a` in the cloud" (in CloudFormation and Pulumi Cloud, the service keeps the state for you). Without it, the tool does not know what it already created. Three concerns follow:
+
+- **Locking**: two applies on the same state at the same time corrupt the file. Keep the state in remote storage that supports locking.
+- **Secrets**: the state often holds passwords and keys generated when resources were created. Encrypt it and restrict who can read it as if it were a secrets vault (see [secrets](../../security/secrets-encryption/)). Better still: let the cloud or the vault generate and store the password, and have the code only reference the secret.
+- **Splitting**: a single state for the whole company makes every plan slow and lets any mistake reach everything. Split by area and pace of change, such as network, data and applications, and by environment. Each part reads the others' outputs, such as the network ID, instead of duplicating resources.
+
+## Drift
+
+**Drift** is the difference between the code and the real cloud, created by changes made outside the tool, such as a console click, a script or another automation: someone opens a port in the console during an incident and forgets to close it. The next plan tries to undo the change, to the surprise of whoever made it. Worse, nobody runs a plan for months and the gap keeps growing.
+
+There are two ways to handle it. A **scheduled plan**, every day, compares the cloud with the state and raises an alert when they differ, without changing anything. In Terraform and OpenTofu, `-refresh-only` mode shows only the drift, without mixing in code changes not yet applied. It does not see resources created outside the tool, such as a new firewall rule made in the console; for those, use the cloud's own compliance rules.
+
+**Continuous reconciliation**, from the GitOps model (an agent compares the repository with what exists and fixes the difference), undoes manual changes to the fields it manages on its own. For cloud resources, that takes a controller such as Crossplane; Terraform alone only acts when someone runs a plan. It is stricter, but it needs an emergency path that goes through the code, or the team ends up fighting the tool in the middle of an incident (see [reconciliation loop](../../infrastructure/reconciliation-loop/)).
+
+## Modules and environments
+
+A **module** groups resources that belong together, such as "a service with a queue, a database and permissions", and takes parameters. Each environment uses the same module with different values (machine size, number of replicas), so staging and production differ only in what was declared. Pin each module's version and promote a new version from one environment to the next, just as you do with application code (see [CI/CD](../ci-cd/)).
+
+Copying the production folder to create a new environment looks faster, but the copies drift apart with every fix made to only one of them.
+
+<Pitfall title="Renaming a resource and destroying the database">
+Someone changes the database resource's internal name in the code (the address the tool uses, not the database's name in the cloud) to follow a new convention. The tool sees the old resource gone and a new one added, and the plan says "destroy and create". The review only looks at the code, approves, and the production database is recreated empty. Declare the rename with a `moved` block (old and new address) so the tool only updates the state, and block plans that destroy data resources in the pipeline. Use both deletion protections too: the cloud's, which refuses deletion through the API, and the tool's (`prevent_destroy`), which makes the plan fail but disappears if someone deletes the resource block.
+</Pitfall>
+
+<Pitfall title="Applying from a laptop">
+Each engineer runs apply from their own machine, with broad credentials and different tool versions. One change reaches production without review, and another undoes a colleague's change, because the local code was behind the main branch. Apply only through the pipeline, with the reviewed plan and credentials that exist only there.
+</Pitfall>
+
+<Pitfall title="State in an open bucket">
+The state file sits in an unencrypted bucket that the whole company can read. It contains the production database password, generated at creation time. Treat the state as a secret: encryption, minimal access and a record of who read it.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Every infrastructure change has an author, a review and a history, just like application code.',
+    'Environments come from the same code, and rebuilding a region\'s infrastructure means applying the code elsewhere.',
+    'The plan shows a change\'s effect before it happens.',
+  ]}
+  cons={[
+    'The state file is one more critical component, with secrets, locking and splitting to manage.',
+    'An innocent line of code can destroy a resource, so reviews have to read the plan.',
+    'Urgent changes get slower, and manual shortcuts create drift.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Any infrastructure that has to exist in more than one environment or be rebuilt after a disaster.',
+    'Permissions, networks and firewall rules, where the history of who changed what matters.',
+    'Platforms that create resources on demand for teams, using standard modules.',
+  ]}
+  avoid={[
+    'Console changes to resources managed by code, outside a recorded emergency.',
+    'A single state for the whole company.',
+    'Approving infrastructure pull requests without reading the plan.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is drift in infrastructure as code?', a: 'The difference between what the code describes and what exists in the cloud, created by changes made outside the tool. It is detected with scheduled plans or undone with continuous reconciliation.' },
+    { q: 'Why does the state file need locking and encryption?', a: 'Locking because two simultaneous applies corrupt the state; encryption because it often stores passwords and keys generated when resources were created.' },
+    { q: 'Plan and apply in the pipeline, or continuous reconciliation (GitOps)?', a: 'Plan and apply when every change needs its effect reviewed and manual changes are rare. Continuous reconciliation when drift must always be undone, with an emergency path that goes through the code.' },
+    { q: 'A pull request only changes a resource\'s internal name in the code, but the plan shows "destroy and create" on the production database. What do you do?', a: 'Do not apply. Declare the rename with a moved block so the tool only updates the state, check that the plan no longer destroys anything and keep deletion protection on the database.' },
+  ]}
+/>
+
+<Related slugs={['delivery/ci-cd', 'infrastructure/reconciliation-loop', 'security/secrets-encryption', 'delivery/platform-engineering']} />
+
+## Further reading
+
+- HashiCorp, [*Terraform state*](https://developer.hashicorp.com/terraform/language/state) and [*Remote state*](https://developer.hashicorp.com/terraform/language/state/remote): what state is for, remote storage and locking.
+- HashiCorp, [*Manage resource drift*](https://developer.hashicorp.com/terraform/tutorials/state/resource-drift): detecting changes made outside the tool.
+- HashiCorp, [*Refactoring modules*](https://developer.hashicorp.com/terraform/language/modules/develop/refactoring): renaming and moving resources without recreating them.
+- HashiCorp, [*The lifecycle meta-argument*](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle): `prevent_destroy` and other protections.
+- OpenGitOps, [*Principles*](https://opengitops.dev/): versioned desired state, reconciled continuously.
+- Crossplane, [*Documentation*](https://docs.crossplane.io/): cloud resources as Kubernetes objects.

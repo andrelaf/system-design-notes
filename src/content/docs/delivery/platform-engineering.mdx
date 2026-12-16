@@ -1,0 +1,123 @@
+---
+title: Engenharia de plataforma
+description: "Plataforma interna como produto: caminhos pavimentados, autoatendimento, catálogo de serviços, o nível certo de abstração e como medir se ela ajuda."
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Quando cada time monta o próprio pipeline, deploy, observabilidade e segredos, a mesma infraestrutura é reinventada trinta vezes, e o time de infraestrutura vira uma fila de chamados. A **engenharia de plataforma** constrói uma **plataforma interna** de autoatendimento: **caminhos pavimentados** (*golden paths*) que levam um serviço da criação à produção com as boas práticas embutidas. Ela é tratada como **produto**, com os desenvolvedores como clientes: começa pela menor plataforma viável, mede adoção e tempo até o primeiro deploy, e deixa saídas para quem precisa fugir do padrão.
+</TLDR>
+
+## O problema
+
+Uma fintech tem 30 times de produto. Cada um escreveu seu pipeline, seus manifestos de Kubernetes e seus painéis, cada um de um jeito. Criar um serviço novo leva três semanas: abrir chamados para o banco, a fila, o DNS e as permissões, e esperar o time de infraestrutura atender. Quando a segurança exige assinar as imagens, a mudança precisa ser feita trinta vezes.
+
+O custo não é só tempo. Cada time carrega na cabeça detalhes de rede, Kubernetes e nuvem que não têm a ver com o seu produto, e essa **carga cognitiva** sai do tempo que iria para o negócio (ver [Team Topologies](../../domains-teams/team-topologies/)).
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Camadas de uma plataforma interna
+    accDescr: Times de produto usam a interface da plataforma (portal, CLI e API), que também mostra o catálogo de serviços. Ela oferece caminhos pavimentados, que registram cada serviço no catálogo e combinam as capacidades: CI/CD, execução, observabilidade, segredos e dados. As capacidades rodam sobre a nuvem.
+    TP(["Times de produto"]) --> IF["Portal, CLI e API<br/>autoatendimento"]
+    IF --> GP["Caminhos pavimentados<br/>modelos versionados"]
+    subgraph CP["Capacidades"]
+        CI["CI/CD"]
+        EX["Execução"]
+        OB["Observabilidade"]
+        SD["Segredos e dados"]
+    end
+    IF --> CT[("Catálogo de serviços")]
+    GP -.->|"registra"| CT
+    GP --> CI
+    GP --> EX
+    GP --> OB
+    GP --> SD
+    CP --> NV(["Nuvem"])
+```
+
+Na fintech, o time de pagamentos escolhe "serviço HTTP com banco relacional" no portal. Em menos de uma hora, ele tem repositório, pipeline, banco em homologação, painel e alertas, sem nenhum chamado. Criar um serviço deixa de levar três semanas.
+
+Na base, a plataforma junta **capacidades** que todo serviço precisa: pipeline, execução (onde o serviço roda, como Kubernetes ou funções), observabilidade, segredos, bancos e filas, muitas delas criadas com [infraestrutura como código](../infrastructure-as-code/). Por cima, os **caminhos pavimentados** combinam essas capacidades no jeito recomendado: "serviço HTTP com banco relacional" já vem com pipeline, deploy gradual, painéis, alertas, segredos e dono registrado. O time de produto usa tudo por **autoatendimento** (um portal, uma linha de comando ou uma API), sem abrir chamado.
+
+O **catálogo de serviços** é a peça que amarra o resto: cada serviço tem dono, dependências, documentação e situação (versão do caminho, alertas configurados, vulnerabilidades abertas). Ele responde "quem cuida disso?" durante um incidente e mostra quais serviços ficaram para trás. Ele só é confiável se for preenchido sozinho: dono e dependências vêm de um arquivo no repositório de cada serviço, e a situação vem do pipeline e da execução, não de um formulário.
+
+## Plataforma como produto
+
+Uma plataforma imposta sem ouvir os usuários vira um obstáculo que os times contornam. Tratá-la como produto muda as perguntas:
+
+- **Quem são os clientes e o que os atrasa?** Entrevistas e dados de onde o tempo é perdido, antes de construir.
+- **Qual a menor plataforma viável** (*thinnest viable platform*)? Às vezes é uma página com os padrões escolhidos e um modelo de repositório. Cresce conforme a demanda, não conforme o desejo de quem constrói.
+- **Como saber se ajuda?** Tempo até o primeiro deploy de um serviço novo, adoção voluntária dos caminhos, métricas de entrega dos times (ver [métricas DORA](../dora-metrics/)) e pesquisas de satisfação.
+
+Os caminhos pavimentados são o padrão recomendado, não uma obrigação: o time pode sair deles quando tiver um motivo, assumindo o custo de manter o que construiu. Obrigatórias são as **barreiras** (*guardrails*): exigências como imagem assinada ou dado criptografado, verificadas por política em qualquer caminho. O caminho é só o jeito mais barato de cumpri-las. Se muitos times saem, é um sinal para a plataforma, não para os times.
+
+## O nível de abstração
+
+Abstração demais esconde o que o time precisa controlar: um formulário com "nome do serviço" e nada mais funciona até o primeiro serviço precisar de um ajuste de memória ou de uma fila com outra configuração. Abstração de menos só renomeia o Kubernetes, e o time continua carregando a mesma complexidade.
+
+O ponto certo expõe as decisões que pertencem ao produto, como tamanho, escala, dependências e alertas de negócio, e esconde as que pertencem à plataforma, como rede, imagens base e políticas de segurança. Toda abstração precisa de uma **saída**: um jeito documentado de ir um nível abaixo sem abandonar a plataforma inteira, como acrescentar um manifesto Kubernetes próprio e continuar usando o pipeline e a observabilidade da plataforma.
+
+<Pitfall title="Modelo copiado uma vez">
+O caminho pavimentado gera um repositório novo a partir de um modelo, e o time passa a ser dono de tudo o que foi copiado. Um ano depois, a plataforma corrige o pipeline e adiciona a assinatura de imagens, mas os 80 serviços já criados ficaram com a versão antiga. Prefira peças versionadas e compartilhadas (módulos, pipelines reutilizáveis, bibliotecas) que os serviços referenciam e atualizam, em vez de cópias. O catálogo mostra quem está em versão antiga, e um robô abre pull requests de atualização.
+</Pitfall>
+
+<Pitfall title="Plataforma construída sem usuários">
+O time de plataforma passa um ano construindo um portal completo a partir do que acha que os times precisam. No lançamento, os times continuam com seus scripts, porque o portal não cobre o caso deles. Comece com um ou dois times reais, resolva um problema que eles têm hoje e cresça a partir do uso.
+</Pitfall>
+
+<Pitfall title="Plataforma obrigatória que esconde lacunas">
+A diretoria torna a plataforma obrigatória para aumentar a adoção. Os times que precisavam de algo que ela não oferece passam a abrir exceções e a esperar o time de plataforma, que vira o novo gargalo. Adoção obrigatória esconde o sinal mais útil: o que falta. Torne obrigatórias só as barreiras, deixe o caminho ser voluntário e trate cada saída do caminho como um pedido de produto.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Times de produto criam e operam serviços sem esperar chamados e sem carregar detalhes de infraestrutura.',
+    'Boas práticas de segurança, observabilidade e entrega chegam a todos os serviços por padrão.',
+    'Uma mudança transversal, como assinar imagens, é feita uma vez na plataforma.',
+  ]}
+  cons={[
+    'É um produto interno com time, roteiro e custo próprios, que precisa se justificar.',
+    'A abstração errada atrapalha mais do que ajuda e empurra os times para atalhos.',
+    'A plataforma vira uma dependência crítica: se ela para, a entrega de todos para.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Muitos times repetindo o mesmo trabalho de infraestrutura e esperando chamados.',
+    'Exigências transversais, como segurança e conformidade, que precisam chegar a todos os serviços.',
+    'Times de produto gastando tempo com detalhes de nuvem que não diferenciam o negócio.',
+  ]}
+  avoid={[
+    'Organizações com poucos times, em que uma página de padrões e um modelo resolvem.',
+    'Construir o portal antes de entender o que atrasa os times.',
+    'Usar a plataforma para impor padrões sem saídas nem canal de pedidos.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um caminho pavimentado (golden path)?', a: 'O jeito recomendado e pronto de fazer algo comum, como criar um serviço HTTP com banco, que já traz pipeline, deploy, observabilidade e segurança. É o padrão, não uma obrigação.' },
+    { q: 'Por que tratar a plataforma interna como produto?', a: 'Porque, sem ouvir os usuários e medir o uso, ela resolve problemas que os times não têm e vira um obstáculo contornado. Como produto, começa pequena, mede adoção e cresce pela demanda.' },
+    { q: 'Modelo copiado na criação ou peças versionadas compartilhadas?', a: 'Peças versionadas, como módulos e pipelines reutilizáveis, quando a plataforma precisa evoluir os serviços já criados. O modelo copiado é mais simples, mas cada correção depois exige mudar todos os serviços.' },
+    { q: 'Metade dos times sai do caminho pavimentado para usar outra fila. O que isso indica?', a: 'Que o caminho não atende a uma necessidade real. Trate como pedido de produto: entenda o motivo e decida se a plataforma deve oferecer essa opção.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/team-topologies', 'delivery/infrastructure-as-code', 'delivery/ci-cd', 'delivery/dora-metrics']} />
+
+## Para aprofundar
+
+- CNCF TAG App Delivery, [*Platforms white paper*](https://tag-app-delivery.cncf.io/whitepapers/platforms/): capacidades, atributos e como medir uma plataforma.
+- DORA, [*Platform engineering*](https://dora.dev/capabilities/platform-engineering/): o que a pesquisa mostra sobre plataformas e caminhos pavimentados.
+- Evan Bottcher, [*What I Talk About When I Talk About Platforms*](https://martinfowler.com/articles/talk-about-platforms.html): plataforma como produto e autoatendimento.
+- Backstage, [*What is Backstage?*](https://backstage.io/docs/overview/what-is-backstage): catálogo de serviços e modelos num portal.
+- Team Topologies, [*Key concepts*](https://teamtopologies.com/key-concepts): o time de plataforma e a carga cognitiva.

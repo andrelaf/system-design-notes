@@ -1,0 +1,125 @@
+---
+title: Infraestrutura como código
+description: "Descrever a infraestrutura em arquivos versionados: plano e aplicação, o arquivo de estado, deriva, módulos por ambiente e mudanças destrutivas."
+level: intermediate
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+**Infraestrutura como código** (IaC) descreve redes, bancos, filas e permissões em arquivos versionados, revisados e aplicados por um pipeline, em vez de cliques num console. A ferramenta compara o **estado desejado** (o código) com o que existe e mostra um **plano** antes de mudar qualquer coisa. Terraform e OpenTofu guardam um **arquivo de estado** que liga cada recurso do código ao recurso real, e esse arquivo precisa de trava, criptografia e divisão por área. Mudanças feitas fora da ferramenta criam **deriva**, que precisa ser detectada, e um nome trocado no código pode virar a destruição de um banco.
+</TLDR>
+
+## O problema
+
+Um e-commerce montou sua nuvem pelo console ao longo de quatro anos. O ambiente de homologação difere da produção em detalhes que ninguém lembra, então alguns bugs só aparecem em produção. Uma regra de firewall está aberta para a internet, e ninguém sabe quem a abriu nem por quê. Quando a região principal tem uma pane longa, recriar tudo em outra região leva semanas, porque o único registro do que existe é a própria nuvem.
+
+Com a infraestrutura em código, cada mudança tem autor, revisão e histórico. Homologação e produção saem do mesmo código com parâmetros diferentes, e recriar a infraestrutura de uma região passa a ser aplicar o código em outro lugar; os dados continuam vindo de backup ou de réplica.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Ciclo de uma mudança de infraestrutura
+    accDescr: O código no repositório gera um plano no pull request, comparando com o estado e com a nuvem. O plano é revisado, e só depois de aprovado o pipeline aplica a mudança na nuvem e atualiza o estado, protegido por uma trava.
+    GC["Código no<br/>repositório"] --> PL["Plano no<br/>pull request"]
+    ST[("Estado<br/>com trava")]
+    NV(["Nuvem"])
+    PL --> RV{"Revisão"}
+    PL -.->|"lê"| ST
+    PL -.->|"consulta"| NV
+    RV -->|"aprovado"| AP["Pipeline aplica"]
+    AP --> NV
+    AP --> ST
+```
+
+1. O time altera o código, por exemplo, aumentando o tamanho de um banco.
+2. No pull request, a ferramenta gera o **plano**: lê o estado, consulta a nuvem e lista o que vai criar, alterar e destruir.
+3. A revisão olha o plano, não só o código: uma linha alterada pode significar recriar um recurso, porque alguns atributos, como o nome real de um banco, não mudam no lugar.
+4. Aprovado, o pipeline aplica o plano salvo, o mesmo que foi revisado, e atualiza o estado. Se outra mudança alterou o estado nesse meio-tempo, a ferramenta recusa o plano velho e é preciso planejar de novo.
+
+O estilo **declarativo** (Terraform, OpenTofu, CloudFormation) descreve o resultado, e a ferramenta descobre os passos, ao contrário de um script que lista comandos. O Pulumi segue o mesmo modelo, com estado e prévia do plano, mas a descrição é escrita numa linguagem comum (TypeScript, Python, Go), com laços e funções. O Crossplane leva a ideia para dentro do Kubernetes: cada recurso de nuvem vira um objeto que um controlador reconcilia sem parar (ver [laço de reconciliação](../../infrastructure/reconciliation-loop/)).
+
+## O arquivo de estado
+
+No Terraform e no OpenTofu, o estado é um arquivo que liga cada recurso do código ao recurso real, como "o banco `pedidos` do código é a instância `db-7f3a` na nuvem" (no CloudFormation e no Pulumi Cloud, o serviço guarda o estado por você). Sem ele, a ferramenta não sabe o que já criou. Três cuidados vêm daí:
+
+- **Trava**: duas aplicações ao mesmo tempo sobre o mesmo estado corrompem o arquivo. Guarde o estado num armazenamento remoto que tenha trava.
+- **Segredos**: o estado costuma conter senhas e chaves geradas na criação dos recursos. Criptografe-o e restrinja quem pode lê-lo como se fosse um cofre de segredos (ver [segredos](../../security/secrets-encryption/)). Melhor ainda: deixe a nuvem ou o cofre gerar e guardar a senha, e o código só referenciar o segredo.
+- **Divisão**: um estado único para toda a empresa deixa cada plano lento e faz qualquer erro alcançar tudo. Divida por área e ritmo de mudança, como rede, dados e aplicações, e por ambiente. Cada parte lê as saídas das outras, como o ID da rede, em vez de duplicar recursos.
+
+## Deriva
+
+**Deriva** é a diferença entre o código e a nuvem real, criada por mudanças feitas fora da ferramenta, como um clique no console, um script ou outra automação: alguém abre uma porta no console durante um incidente e esquece de fechar. O próximo plano tenta desfazer a mudança, para surpresa de quem a fez. Pior ainda é quando ninguém roda o plano por meses e a diferença só cresce.
+
+Há dois jeitos de tratar. Um **plano agendado**, todo dia, compara a nuvem com o estado e abre um alerta quando há diferença, sem mudar nada. No Terraform e no OpenTofu, o modo `-refresh-only` mostra só a deriva, sem misturar mudanças de código ainda não aplicadas. Ele não vê recursos criados fora da ferramenta, como uma regra de firewall nova feita no console; para esses, use as regras de conformidade da própria nuvem.
+
+Já a **reconciliação contínua**, do modelo GitOps (um agente compara o repositório com o que existe e corrige a diferença), desfaz sozinha as mudanças manuais nos campos que gerencia. Para recursos de nuvem, isso pede um controlador como o Crossplane; o Terraform sozinho só age quando alguém roda o plano. É mais rígida, mas exige um caminho de emergência que passe pelo código, senão o time briga com a ferramenta no meio de um incidente (ver [laço de reconciliação](../../infrastructure/reconciliation-loop/)).
+
+## Módulos e ambientes
+
+Um **módulo** agrupa recursos que andam juntos, como "um serviço com fila, banco e permissões", e recebe parâmetros. Cada ambiente usa o mesmo módulo com valores diferentes (tamanho da máquina, número de réplicas), então homologação e produção diferem só no que foi declarado. Fixe a versão de cada módulo e promova a versão nova de um ambiente para o outro, como se faz com o código da aplicação (ver [CI/CD](../ci-cd/)).
+
+Copiar a pasta de produção para criar um ambiente novo parece mais rápido, mas as cópias divergem a cada correção feita em uma só.
+
+<Pitfall title="Renomear um recurso e destruir o banco">
+Alguém troca o nome interno do recurso do banco no código (o endereço que a ferramenta usa, não o nome do banco na nuvem) para seguir um padrão novo. A ferramenta entende que o recurso antigo saiu e um novo entrou, e o plano mostra "destruir e criar". A revisão olha só o código, aprova, e o banco de produção é recriado vazio. Declare a renomeação com um bloco `moved` (endereço antigo e novo) para a ferramenta só atualizar o estado e bloqueie no pipeline planos que destroem recursos de dados. Use também as duas proteções contra exclusão: a da nuvem, que recusa a exclusão pela API, e a da ferramenta (`prevent_destroy`), que faz o plano falhar, mas some se alguém apagar o bloco do recurso.
+</Pitfall>
+
+<Pitfall title="Aplicar do notebook">
+Cada engenheiro roda a aplicação da própria máquina, com credenciais amplas e versões diferentes da ferramenta. Uma mudança entra em produção sem revisão, e outra desfaz a mudança de um colega, porque o código local estava desatualizado em relação à branch principal. Aplique só pelo pipeline, com o plano revisado e credenciais que existem só ali.
+</Pitfall>
+
+<Pitfall title="Estado num bucket aberto">
+O arquivo de estado fica num bucket sem criptografia, legível por toda a empresa. Ele contém a senha do banco de produção, gerada na criação. Trate o estado como um segredo: criptografia, acesso mínimo e registro de quem o leu.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Cada mudança de infraestrutura tem autor, revisão e histórico, como o código da aplicação.',
+    'Ambientes saem do mesmo código, e recriar a infraestrutura de uma região vira aplicar o código em outro lugar.',
+    'O plano mostra o efeito de uma mudança antes que ela aconteça.',
+  ]}
+  cons={[
+    'O arquivo de estado é mais um componente crítico, com segredos, trava e divisão para cuidar.',
+    'Uma linha inocente no código pode destruir um recurso, e a revisão precisa olhar o plano.',
+    'Mudanças urgentes ficam mais lentas, e atalhos manuais criam deriva.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Toda infraestrutura que precisa existir em mais de um ambiente ou ser recriada após um desastre.',
+    'Permissões, redes e regras de firewall, onde o histórico de quem mudou o quê importa.',
+    'Plataformas que criam recursos sob demanda para os times, com módulos padronizados.',
+  ]}
+  avoid={[
+    'Mudanças pelo console em recursos gerenciados por código, fora de uma emergência registrada.',
+    'Um único estado para toda a empresa.',
+    'Aprovar pull requests de infraestrutura sem ler o plano.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é deriva em infraestrutura como código?', a: 'A diferença entre o que o código descreve e o que existe na nuvem, criada por mudanças feitas fora da ferramenta. Detecta-se com planos agendados ou se desfaz com reconciliação contínua.' },
+    { q: 'Por que o arquivo de estado precisa de trava e criptografia?', a: 'Trava porque duas aplicações simultâneas corrompem o estado; criptografia porque ele costuma guardar senhas e chaves geradas na criação dos recursos.' },
+    { q: 'Plano e aplicação no pipeline ou reconciliação contínua (GitOps)?', a: 'Plano e aplicação quando cada mudança precisa de revisão do efeito e mudanças manuais são raras. Reconciliação contínua quando a deriva precisa ser desfeita sempre, com um caminho de emergência que passe pelo código.' },
+    { q: 'Um pull request só troca o nome interno de um recurso no código, mas o plano mostra "destruir e criar" no banco de produção. O que fazer?', a: 'Não aplicar. Declarar a renomeação com um bloco moved para a ferramenta só atualizar o estado, conferir que o plano não destrói mais nada e manter a proteção contra exclusão no banco.' },
+  ]}
+/>
+
+<Related slugs={['delivery/ci-cd', 'infrastructure/reconciliation-loop', 'security/secrets-encryption', 'delivery/platform-engineering']} />
+
+## Para aprofundar
+
+- HashiCorp, [*Terraform state*](https://developer.hashicorp.com/terraform/language/state) e [*Remote state*](https://developer.hashicorp.com/terraform/language/state/remote): para que serve o estado, armazenamento remoto e trava.
+- HashiCorp, [*Manage resource drift*](https://developer.hashicorp.com/terraform/tutorials/state/resource-drift): detectar mudanças feitas fora da ferramenta.
+- HashiCorp, [*Refactoring modules*](https://developer.hashicorp.com/terraform/language/modules/develop/refactoring): renomear e mover recursos sem recriá-los.
+- HashiCorp, [*The lifecycle meta-argument*](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle): `prevent_destroy` e outras proteções.
+- OpenGitOps, [*Principles*](https://opengitops.dev/): estado desejado versionado e reconciliado continuamente.
+- Crossplane, [*Documentation*](https://docs.crossplane.io/): recursos de nuvem como objetos do Kubernetes.

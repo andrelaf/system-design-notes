@@ -1,0 +1,123 @@
+---
+title: Platform engineering
+description: "The internal platform as a product: golden paths, self-service, a service catalog, the right level of abstraction and how to measure whether it helps."
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+When every team builds its own pipeline, deployment setup, observability and secrets handling, the same infrastructure gets reinvented thirty times, and the infrastructure team turns into a ticket queue. **Platform engineering** builds a self-service **internal platform**: **golden paths** that take a service from creation to production with good practices built in. It is run as a **product**, with developers as its customers: it starts from the thinnest viable platform, measures adoption and time to first deploy, and leaves escape hatches for teams that need to step off the standard path.
+</TLDR>
+
+## The problem
+
+A fintech has 30 product teams. Each one wrote its own pipeline, Kubernetes manifests and dashboards, each in its own way. Creating a new service takes three weeks: filing tickets for the database, the queue, DNS and permissions, then waiting for the infrastructure team. When security requires signed images, the change has to be made thirty times.
+
+The cost is not just time. Every team carries details of networking, Kubernetes and the cloud that have nothing to do with its product, and that **cognitive load** comes out of the time that would go to the business (see [Team Topologies](../../domains-teams/team-topologies/)).
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: Layers of an internal platform
+    accDescr: Product teams use the platform's interface (portal, CLI and API), which also shows the service catalog. It offers golden paths, which register each service in the catalog and combine the capabilities: CI/CD, runtime, observability, secrets and data. The capabilities run on the cloud.
+    TP(["Product teams"]) --> IF["Portal, CLI and API<br/>self-service"]
+    IF --> GP["Golden paths<br/>versioned templates"]
+    subgraph CP["Capabilities"]
+        CI["CI/CD"]
+        EX["Runtime"]
+        OB["Observability"]
+        SD["Secrets and data"]
+    end
+    IF --> CT[("Service catalog")]
+    GP -.->|"registers"| CT
+    GP --> CI
+    GP --> EX
+    GP --> OB
+    GP --> SD
+    CP --> NV(["Cloud"])
+```
+
+At the fintech, the payments team picks "HTTP service with a relational database" in the portal. In under an hour, it has a repository, a pipeline, a staging database, a dashboard and alerts, without a single ticket. Creating a service no longer takes three weeks.
+
+At the bottom, the platform brings together **capabilities** every service needs: pipelines, runtime (where the service runs, such as Kubernetes or functions), observability, secrets, databases and queues, many of them created with [infrastructure as code](../infrastructure-as-code/). On top, **golden paths** combine those capabilities in the recommended way: "HTTP service with a relational database" comes with a pipeline, progressive delivery, dashboards, alerts, secrets and a registered owner. Product teams use it all through **self-service** (a portal, a command line or an API), without filing tickets.
+
+The **service catalog** is what ties the rest together: each service has an owner, dependencies, documentation and status (golden path version, configured alerts, open vulnerabilities). It answers "who owns this?" during an incident and shows which services have fallen behind. It is only trustworthy if it fills itself in: owner and dependencies come from a file in each service's repository, and status comes from the pipeline and the runtime, not from a form.
+
+## The platform as a product
+
+A platform imposed without listening to its users becomes an obstacle teams work around. Treating it as a product changes the questions:
+
+- **Who are the customers, and what slows them down?** Interviews and data on where time is lost, before building anything.
+- **What is the thinnest viable platform?** Sometimes it is a page with the chosen standards and a repository template. It grows with demand, not with what the platform team would like to build.
+- **How do we know it helps?** Time to first deploy for a new service, voluntary adoption of the golden paths, the teams' delivery metrics (see [DORA metrics](../dora-metrics/)) and satisfaction surveys.
+
+Golden paths are the recommended default, not a mandate: a team can leave them when it has a reason, taking on the cost of maintaining what it built. What is mandatory are the **guardrails**: requirements such as signed images or encrypted data, checked by policy on any path. The golden path is just the cheapest way to meet them. If many teams leave, that is a signal for the platform, not for the teams.
+
+## The level of abstraction
+
+Too much abstraction hides what teams need to control: a form with only "service name" works until the first service needs a memory tweak or a queue with a different configuration. Too little abstraction just renames Kubernetes, and teams keep carrying the same complexity.
+
+The right level exposes the decisions that belong to the product, such as size, scaling, dependencies and business alerts, and hides those that belong to the platform, such as networking, base images and security policies. Every abstraction needs an **escape hatch**: a documented way to go one level down without abandoning the whole platform, such as adding a Kubernetes manifest of your own while still using the platform's pipeline and observability.
+
+<Pitfall title="A template copied once">
+The golden path generates a new repository from a template, and the team then owns everything that was copied. A year later, the platform fixes the pipeline and adds image signing, but the 80 services already created are stuck on the old version. Prefer shared, versioned pieces (modules, reusable pipelines, libraries) that services reference and upgrade, instead of copies. The catalog shows who is on an old version, and a bot opens upgrade pull requests.
+</Pitfall>
+
+<Pitfall title="A platform built without users">
+The platform team spends a year building a full portal based on what it thinks teams need. At launch, teams keep their own scripts, because the portal does not cover their case. Start with one or two real teams, solve a problem they have today and grow from actual use.
+</Pitfall>
+
+<Pitfall title="A mandatory platform that hides gaps">
+Leadership makes the platform mandatory to drive adoption. Teams that needed something it does not offer start filing exceptions and waiting on the platform team, which becomes the new bottleneck. Mandatory adoption hides the most useful signal: what is missing. Make only the guardrails mandatory, keep the path voluntary and treat every departure from the path as a product request.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Product teams create and run services without waiting on tickets or carrying infrastructure details.',
+    'Good security, observability and delivery practices reach every service by default.',
+    'A cross-cutting change, such as signing images, is made once in the platform.',
+  ]}
+  cons={[
+    'It is an internal product with its own team, roadmap and cost, which has to justify itself.',
+    'The wrong abstraction hurts more than it helps and pushes teams toward shortcuts.',
+    'The platform becomes a critical dependency: if it stops, everyone\'s delivery stops.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Many teams repeating the same infrastructure work and waiting on tickets.',
+    'Cross-cutting requirements, such as security and compliance, that must reach every service.',
+    'Product teams spending time on cloud details that do not set the business apart.',
+  ]}
+  avoid={[
+    'Organizations with few teams, where a standards page and a template are enough.',
+    'Building the portal before understanding what slows teams down.',
+    'Using the platform to enforce standards with no escape hatches or request channel.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a golden path?', a: 'The recommended, ready-made way to do something common, such as creating an HTTP service with a database, that already includes the pipeline, deploys, observability and security. It is the default, not a mandate.' },
+    { q: 'Why run the internal platform as a product?', a: 'Because without listening to users and measuring use, it solves problems teams do not have and becomes an obstacle they work around. As a product, it starts small, measures adoption and grows with demand.' },
+    { q: 'A template copied at creation, or shared versioned pieces?', a: 'Versioned pieces, such as modules and reusable pipelines, when the platform needs to evolve services that already exist. A copied template is simpler, but every later fix means changing every service.' },
+    { q: 'Half of the teams leave the golden path to use a different queue. What does that tell you?', a: 'That the path does not meet a real need. Treat it as a product request: understand why and decide whether the platform should offer that option.' },
+  ]}
+/>
+
+<Related slugs={['domains-teams/team-topologies', 'delivery/infrastructure-as-code', 'delivery/ci-cd', 'delivery/dora-metrics']} />
+
+## Further reading
+
+- CNCF TAG App Delivery, [*Platforms white paper*](https://tag-app-delivery.cncf.io/whitepapers/platforms/): capabilities, attributes and how to measure a platform.
+- DORA, [*Platform engineering*](https://dora.dev/capabilities/platform-engineering/): what the research shows about platforms and golden paths.
+- Evan Bottcher, [*What I Talk About When I Talk About Platforms*](https://martinfowler.com/articles/talk-about-platforms.html): the platform as a product and self-service.
+- Backstage, [*What is Backstage?*](https://backstage.io/docs/overview/what-is-backstage): a service catalog and templates in a portal.
+- Team Topologies, [*Key concepts*](https://teamtopologies.com/key-concepts): the platform team and cognitive load.
