@@ -1,0 +1,117 @@
+---
+title: Feature flags and automated rollback
+description: "How a feature flag system works, stable per-user percentages, kill switches that work when needed and automated rollback driven by health signals."
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **feature flag** separates deploy (the code reaches production) from release (users start seeing it). In practice, that takes a system: rules stored in a central service, evaluated **locally** by the SDK in each service, with a **safe default** for when the flag service does not answer. Percentages must be **stable per user**, computed by hash, so nobody flips between versions. **Kill switches** only help if they were tested before the incident. And **automated rollback** closes the loop: health metrics get worse, and the flag turns itself off.
+</TLDR>
+
+## The problem
+
+A digital bank launches a new credit limit calculation, turned on by a flag for 10% of customers. Three things go wrong in the same week. Every request queries the flag service over the network, and when it slows down, the whole credit API slows down with it. A customer sees the new limit in the morning and the old one in the afternoon, because the 10% is drawn at random on every request. And when the new calculation starts rejecting good customers, the team takes 40 minutes to notice and turn the flag off.
+
+Flag types and the debt they create are covered in [deployment strategies](../deployment-strategies/). The focus here is the design of the system that makes them safe.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Architecture of a feature flag system
+    accDescr: The flag dashboard writes rules to the flag service. The service streams the rules to the SDK inside each service, which evaluates them locally with the request context. The SDK sends metrics per group to a monitor, which can turn the flag off on its own when health gets worse.
+    PN(["Dashboard"]) --> SF["Flag service<br/>rules"]
+    SF -->|"streaming"| SDK["SDK in the service<br/>local evaluation"]
+    SDK -.->|"metrics per group"| MT["Metrics<br/>monitor"]
+    MT -.->|"turns off if worse"| SF
+```
+
+1. Someone creates or changes a rule in the dashboard: "new calculation on for 10% of customers in one region".
+2. The flag service stores the rule and **streams** it to the SDK embedded in each service: a connection stays open and each change arrives within seconds, without the SDK having to ask.
+3. On each request, the SDK evaluates the rule **locally**, with the request context (customer, region, plan), with no network call. Evaluation takes microseconds.
+4. If the flag service goes down, the SDK keeps the last rule it received. If it never got one, say a pod that starts while the flag service is down, it uses the **default value** defined in code, which must always be the safe path, usually the old behavior.
+
+Browsers and mobile apps work differently: the SDK does not receive the rules, which would expose customer targeting, but the values the server already evaluated for that user.
+
+**OpenFeature**, an open CNCF standard, defines a common evaluation API. Each vendor plugs in as a *provider*, so switching vendors does not touch the calls spread across the code.
+
+## Stable percentages
+
+Drawing at random on every request makes the same customer flip between versions. The right way is to compute a **hash** of the customer identifier together with the flag name and map the result to a number from 0 to 99: the customer always lands in the same bucket. At 10%, the flag is on for whoever lands in buckets 0 to 9. Going to 20% turns on buckets 0 to 19: everyone already in stays in, and another 10% joins. Including the flag name in the hash keeps the same customers from always being first in every experiment.
+
+The hashing unit matters. For a credit limit, the unit is the customer; for a new payment-approval screen on a business account with several users, the unit is the company account, so colleagues do not see different screens.
+
+## Kill switches
+
+A **kill switch** is an operational flag that turns off an expensive or unstable feature during an incident: personalized recommendations, similarity search, real-time shipping quotes. It only works if it was designed beforehand:
+
+- **A ready degraded path**: turning off recommendations shows best sellers, not a broken page.
+- **Tested**: the team flips the kill switch in production periodically, at a quiet time, and confirms the degraded path works.
+- **In the runbook**: whoever is on call knows it exists and when to use it (see [runbooks](../../operations/runbooks/)).
+
+## Automated rollback
+
+Waiting for someone to notice the problem costs minutes. **Automated rollback** ties the flag to **guardrail metrics**: error rate, latency and a business metric, such as the credit approval rate. During the gradual rollout, a monitor compares the group with the flag on against the group without it. If the difference crosses an agreed threshold, with a minimum request volume so it does not react to noise, the flag turns itself off and the team is notified. That assumes turning it off is safe: if the new path writes data in a format the old one cannot read, flipping back breaks the old path.
+
+Comparing both groups at the same time is what makes the signal trustworthy: an error spike that hits both is a problem somewhere else, not the flag. It is the same logic as [canary](../deployment-strategies/) analysis, applied per feature instead of per version.
+
+<Pitfall title="Remote evaluation on every request">
+Every request asks the flag service over the network. When it slows down, every service that depends on it slows down too, and the flag service becomes a single point of failure. Evaluate locally with rules received by streaming, and define a safe default for when there is no rule.
+</Pitfall>
+
+<Pitfall title="A reused flag">
+An old flag nobody removed is reused to turn on a new feature. A server still running the old code reads the flag with its previous meaning and runs a path that had been dead for years. That is what happened at Knight Capital in 2012: one of eight servers missed the new version and started running code that had been disabled for about 9 years. The loss was more than US$460 million in 45 minutes. Never reuse flag names; remove old ones from the code and from the system.
+</Pitfall>
+
+<Pitfall title="A kill switch that was never flipped">
+During an incident, the on-call engineer flips the recommendations kill switch for the first time, and the product page starts throwing errors, because the degraded path had a bug. Test every kill switch in production periodically, at a quiet time, as a drill.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'It separates deploy from release: code ships turned off and is released gradually.',
+    'Kill switches and automated rollback turn a problem off in seconds, without a deploy.',
+    'Stable percentages let you compare groups and measure a change\'s real effect.',
+  ]}
+  cons={[
+    'The flag system becomes a dependency that needs local evaluation and a safe default.',
+    'Every active flag multiplies the combinations of behavior to test.',
+    'Forgotten flags become debt and, when reused, cause serious incidents.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Gradual release of changes with business risk, such as prices, limits and recommendations.',
+    'Kill switches for expensive features or features that depend on third parties.',
+    'Automated rollback when there is a clear guardrail metric that can be compared between groups.',
+  ]}
+  avoid={[
+    'Flags for values that never change at runtime, such as fixed limits, which belong in regular configuration.',
+    'Evaluating flags with a network call on every request\'s path.',
+    'Flags with no owner and no removal date.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a kill switch?', a: 'An operational flag that turns off an expensive or unstable feature during an incident, without a deploy. It only works if the degraded path exists and was tested beforehand.' },
+    { q: 'Why should a flag\'s percentage be computed from a hash of the user?', a: 'So the same user always lands in the same group. Drawing at random on every request makes them flip between versions, and you cannot measure the change\'s effect.' },
+    { q: 'Local or remote flag evaluation?', a: 'Local, with rules received by streaming and a safe default: it takes microseconds and survives the flag service going down. Remote puts a network call and a single point of failure on every request.' },
+    { q: 'Errors rise during a flag rollout, but they rise just as much in the group without the flag. What do you conclude?', a: 'That the problem is probably not the flag, since it affects both groups. That is why automated rollback compares the groups at the same time instead of looking only at the flagged group.' },
+  ]}
+/>
+
+<Related slugs={['delivery/deployment-strategies', 'delivery/ci-cd', 'reliability/health-checks', 'operations/runbooks']} />
+
+## Further reading
+
+- Pete Hodgson, [*Feature Toggles (aka Feature Flags)*](https://martinfowler.com/articles/feature-toggles.html): flag categories, where to decide and how to manage them.
+- OpenFeature, [*Introduction*](https://openfeature.dev/docs/reference/intro): the open API standard for flag evaluation.
+- Google SRE Workbook, [*Canarying Releases*](https://sre.google/workbook/canarying-releases/): comparing groups at the same time to decide whether a change is safe.

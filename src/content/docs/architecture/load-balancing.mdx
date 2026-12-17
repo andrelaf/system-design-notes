@@ -100,7 +100,7 @@ Com HTTP/2 e gRPC, um L4 balanceia **conexões longas** que carregam milhares de
 />
 
 <Pitfall title="Health check que verifica dependências">
-Se o health check falha quando o banco está lento, todas as instâncias saem de rotação ao mesmo tempo e o serviço cai por completo, mesmo podendo servir respostas degradadas. Separe **liveness** (o processo está vivo) de **readiness** (pode receber tráfego), e evite que uma dependência compartilhada derrube todos os checks.
+Se o health check falha quando o banco está lento, todas as instâncias saem de rotação ao mesmo tempo e o serviço cai por completo, mesmo podendo servir respostas degradadas. Separe **liveness** (o processo está vivo) de **readiness** (pode receber tráfego), e evite que uma dependência compartilhada derrube todos os checks (ver [health checks](../../reliability/health-checks/)).
 </Pitfall>
 
 ## Perguntas para treinar

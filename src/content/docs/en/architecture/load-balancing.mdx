@@ -100,7 +100,7 @@ With HTTP/2 and gRPC, an L4 balancer distributes **long-lived connections** carr
 />
 
 <Pitfall title="A health check that checks dependencies">
-If the health check fails when the database is slow, every instance leaves rotation at once and the service goes fully down, even though it could serve degraded responses. Separate **liveness** (the process is alive) from **readiness** (it can take traffic), and keep a shared dependency from failing every check.
+If the health check fails when the database is slow, every instance leaves rotation at once and the service goes fully down, even though it could serve degraded responses. Separate **liveness** (the process is alive) from **readiness** (it can take traffic), and keep a shared dependency from failing every check (see [health checks](../../reliability/health-checks/)).
 </Pitfall>
 
 ## Practice questions

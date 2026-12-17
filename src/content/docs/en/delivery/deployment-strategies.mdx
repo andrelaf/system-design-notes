@@ -70,7 +70,7 @@ They let you deploy inactive code and turn it on by percentage, region, customer
 - **Ops flags (kill switches)**: switches that turn off an expensive or unstable feature during an incident, with no deploy.
 - **Experiments**: A/B tests.
 
-Forgotten flags become debt: dead code paths and combinations nobody tested. Give each one an owner and an expiry date.
+Forgotten flags become debt: dead code paths and combinations nobody tested. Give each one an owner and an expiry date. The design of the flag system, with local evaluation, stable percentages and automated rollback, is in [feature flags](../feature-flags/).
 
 ## Database migrations and schema versioning
 

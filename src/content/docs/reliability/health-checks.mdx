@@ -1,0 +1,128 @@
+---
+title: Health checks
+description: "Liveness, readiness e startup, checagens rasas e profundas, desligamento gracioso e sondas sintéticas: como um sistema decide se uma instância está bem."
+level: intermediate
+sidebar:
+  order: 9
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **health check** responde a uma pergunta que alguém vai usar para agir, e cada pergunta leva a uma ação diferente. **Liveness** pergunta "o processo ainda progride?" e reinicia o container quando não. **Readiness** pergunta "pode receber tráfego agora?" e tira a instância do balanceador sem matá-la. **Startup** dá tempo para uma aplicação lenta subir antes das outras checagens valerem. Checagens **rasas** olham só o próprio processo, enquanto as **profundas** olham dependências e, mal usadas, derrubam todas as instâncias juntas.
+</TLDR>
+
+## O problema
+
+O serviço de catálogo de um e-commerce expõe um único endpoint `/health`, usado pelo Kubernetes para reiniciar containers, pelo balanceador para distribuir tráfego e pelo monitoramento para disparar alertas. O endpoint consulta o banco. Numa sexta à noite, o banco fica lento por dois minutos durante um backup. Todos os `/health` passam do tempo limite, e o Kubernetes reinicia os containers de todos os pods ao mesmo tempo.
+
+Cada container novo leva 90 segundos para aquecer o cache, e todos aquecem juntos, martelando o banco, que volta a ficar lento. A checagem falha de novo, e o Kubernetes espaça cada novo reinício por um intervalo cada vez maior. Uma lentidão de dois minutos no banco virou dez minutos de site fora do ar.
+
+O erro não foi ter health check, foi usar uma pergunta só para três decisões diferentes.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Três sondas, três ações
+    accDescr: A sonda de startup roda primeiro; enquanto não passa, as outras esperam, e se passar do prazo o container é reiniciado. Depois, a sonda de liveness reinicia o container se o processo não estiver progredindo, e a sonda de readiness tira a instância do balanceador sem reiniciar.
+    ST{"Startup<br/>já subiu?"} -->|"sim"| LV{"Liveness<br/>progredindo?"}
+    ST -->|"sim"| RD{"Readiness<br/>pode receber?"}
+    ST -->|"passou do prazo"| RS(["Reinicia o container"])
+    LV -->|"não"| RS
+    RD -->|"não"| FR(["Sai do balanceador<br/>continua rodando"])
+```
+
+| Sonda | Pergunta | Ação quando falha | O que checar |
+|---|---|---|---|
+| **Startup** | A aplicação terminou de subir? | Espera; se passar do prazo, reinicia | Inicialização concluída |
+| **Liveness** | O processo ainda consegue progredir? | Reinicia o container | Só o próprio processo: laço principal, threads, deadlock |
+| **Readiness** | Pode receber tráfego agora? | Tira do balanceador, sem reiniciar | Cache aquecido, conexões abertas |
+
+A regra mais importante: **liveness nunca olha dependências**. Reiniciar o container não conserta um banco lento; só soma uma partida a frio (subir do zero, com cache vazio) ao problema. Se o banco cai, todas as instâncias falham a liveness juntas e o Kubernetes reinicia todas quase ao mesmo tempo, sem resolver nada.
+
+## Rasa ou profunda
+
+Uma checagem **rasa** responde "o processo está de pé e consegue atender": não toca rede nem disco. Uma checagem **profunda** testa as dependências (banco, cache, outro serviço) e dá mais informação, mas tem dois riscos. Quando a dependência é compartilhada, todas as instâncias falham ao mesmo tempo e saem do balanceador juntas (ver [balanceamento de carga](../../architecture/load-balancing/)). E, se cada sonda faz uma consulta real, centenas de instâncias checando a cada poucos segundos viram carga de verdade no banco.
+
+O meio-termo funciona assim: a readiness reflete o estado local, como "ainda não aqueci", e as dependências são acompanhadas por métricas e alertas, não pela sonda. Se uma dependência cai, a instância continua no balanceador e responde degradada, com [fallback](../resilience-patterns/), em vez de sumir.
+
+Cuidado ao usar sobrecarga como critério de readiness: cada instância que sai joga a carga dela nas outras, que também podem sair, em cascata. Prefira rejeitar o excesso com [backpressure](../backpressure/) e manter a instância no balanceador.
+
+Alguns balanceadores, como o ALB e o NLB da AWS, se protegem contra o pior caso: quando **todas** as instâncias falham a checagem, voltam a mandar tráfego para todas (*fail open*), já que tirar todas não ajuda ninguém. O Service do Kubernetes não faz isso: se todos os pods falham a readiness, ele fica sem endpoints e as requisições falham. Trate o *fail open* como rede de segurança, não como desenho.
+
+## Desligamento gracioso
+
+No Kubernetes, quando um pod vai ser encerrado, duas coisas acontecem em paralelo: ele sai da lista de endpoints do Service e o container recebe o sinal de término (SIGTERM). A saída leva alguns segundos para chegar a todos os balanceadores, e nesse intervalo ainda chegam requisições novas.
+
+Por isso se usa um gancho **preStop**, que roda antes do sinal. Uma espera curta, de 5 a 10 s, dá tempo para o tráfego novo parar. Depois do sinal, a aplicação para de aceitar conexões, termina as requisições em curso e encerra. Tudo, preStop incluído, precisa caber no prazo de término (`terminationGracePeriodSeconds`, 30 s por padrão); passado o prazo, o Kubernetes mata o processo à força.
+
+Fora do Kubernetes, o equivalente é falhar a readiness de propósito e esperar o balanceador tirar a instância. Em filas, é parar de pegar mensagens novas e terminar as que já foram pegas (ver [workers em segundo plano](../../app-architecture/background-workers/)).
+
+## Workers sem HTTP
+
+Um consumidor de fila não tem endpoint natural para checar. A liveness dele é **progresso**: o processo grava um carimbo de tempo a cada mensagem processada (ou a cada volta do laço, se a fila está vazia). A sonda, um comando que o Kubernetes roda dentro do container, falha se o carimbo ficar mais velho que um limite, digamos 60 s. O limite precisa ser maior que o tempo da mensagem mais lenta, ou o worker é reiniciado no meio de um trabalho legítimo. Isso pega o caso mais comum: o worker que continua vivo, mas parou de consumir.
+
+## Sondas sintéticas
+
+As sondas internas dizem se cada instância está bem; elas não dizem se o usuário consegue comprar. Uma **sonda sintética** executa, de fora e periodicamente, uma jornada real (abrir a página, buscar um produto, simular um checkout com um cartão de teste), a partir de várias regiões. Ela pega o que as sondas internas não veem: DNS, certificado vencido, CDN, um serviço do caminho que ninguém monitora. É o sinal mais próximo do que o usuário sente, e um bom indicador para os [objetivos de nível de serviço (SLOs)](../../operations/slo-error-budgets/).
+
+<Pitfall title="Liveness que consulta o banco">
+A liveness falha quando o banco fica lento, e o Kubernetes reinicia os containers de todos os pods de uma vez. Os containers novos aquecem o cache em paralelo e sobrecarregam o banco que já estava lento. Liveness olha só o próprio processo; dependências ficam em métricas e alertas.
+</Pitfall>
+
+<Pitfall title="Deploy que derruba requisições">
+O container recebe o sinal de término e encerra na hora, enquanto os balanceadores ainda mandam tráfego para ele por alguns segundos. Cada deploy gera uma rajada de erros 502. Use um preStop com espera curta para o balanceador tirar a instância e só então encerre, terminando as requisições em curso.
+</Pitfall>
+
+<Pitfall title="Startup lento confundido com travamento">
+Uma aplicação Java leva 60 segundos para subir, mas a liveness começa a checar aos 10 s e reinicia o container antes de ele terminar. O pod entra num ciclo de reinícios e nunca fica pronto. Use uma sonda de startup com prazo folgado, que segura as outras até a aplicação subir.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Instâncias travadas são reiniciadas sem ninguém acordar de madrugada.',
+    'Readiness e desligamento gracioso tiram do tráfego quem não pode atender e permitem deploys sem erros.',
+    'Sondas sintéticas medem o que o usuário vive, inclusive fora dos seus servidores.',
+  ]}
+  cons={[
+    'Uma checagem mal desenhada derruba todas as instâncias de uma vez.',
+    'Checagens profundas frequentes viram carga real nas dependências.',
+    'Sondas sintéticas exigem dados e contas de teste mantidos em produção.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Liveness rasa em todo serviço, para reiniciar processos travados.',
+    'Readiness e preStop em tudo que fica atrás de um balanceador ou recebe deploys frequentes.',
+    'Startup em aplicações que levam mais de alguns segundos para subir.',
+    'Sondas sintéticas nas jornadas que geram receita.',
+  ]}
+  avoid={[
+    'Dependências compartilhadas na liveness.',
+    'Um único endpoint de saúde para reinício, tráfego e monitoramento.',
+    'Checagens profundas em alta frequência, que consultam o banco a cada poucos segundos por instância.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é uma sonda de startup e por que ela existe?', a: 'Uma sonda que roda só durante a inicialização e segura liveness e readiness até passar. Ela evita que uma aplicação lenta para subir seja reiniciada como se estivesse travada.' },
+    { q: 'Por que a liveness não deve checar o banco?', a: 'Porque reiniciar o container não conserta o banco. Com o banco lento, todas as instâncias falham juntas, são reiniciadas e ainda somam partidas a frio ao problema.' },
+    { q: 'Checagem rasa ou profunda?', a: 'Rasa para decidir reinício e tráfego, porque não falha junto em todas as instâncias. Profunda, com cuidado e baixa frequência, para diagnóstico e alertas.' },
+    { q: 'Cada deploy gera alguns segundos de erros 502. O que suspeitar?', a: 'De falta de desligamento gracioso: o container encerra enquanto os balanceadores ainda mandam tráfego. Use um preStop com espera curta para o balanceador tirar a instância e só então encerre, terminando as requisições em curso.' },
+  ]}
+/>
+
+<Related slugs={['architecture/load-balancing', 'reliability/resilience-patterns', 'infrastructure/kubernetes-resources', 'operations/slo-error-budgets']} />
+
+## Para aprofundar
+
+- Kubernetes, [*Liveness, Readiness, and Startup Probes*](https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/): o que cada sonda faz e quando usar.
+- Kubernetes, [*Configure Liveness, Readiness and Startup Probes*](https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/): prazos, limites e tipos de sonda.
+- Kubernetes, [*Container Lifecycle Hooks*](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/): o gancho `preStop` e o prazo de término.
+- AWS Builders' Library, [*Implementing health checks*](https://aws.amazon.com/builders-library/implementing-health-checks/): checagens rasas e profundas, e o *fail open*.
+- AWS, [*Health checks for target groups*](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html): limites de saúde e o comportamento quando todos falham.

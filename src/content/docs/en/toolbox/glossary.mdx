@@ -244,5 +244,8 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Golden path', def: 'The recommended, ready-made way to do something common on an internal platform, with good practices built in; the default, not a mandate.', see: 'delivery/platform-engineering' },
     { term: 'Fracture plane', def: 'A natural line for splitting the system and the teams, where a typical change stays on one side; the business context is the most common.', see: 'domains-teams/team-topologies-in-practice' },
     { term: 'Pivotal event', def: 'An event that marks a change of phase in the business, often with another area taking over; a boundary candidate between contexts, to be confirmed by the language.', see: 'domains-teams/event-storming-in-practice' },
+    { term: 'Readiness', def: 'A probe that says whether the instance can take traffic right now; on failure, the instance leaves the load balancer without being restarted.', see: 'reliability/health-checks' },
+    { term: 'Synthetic probe', def: 'A check that periodically runs a real user journey from the outside, to measure what the customer experiences.', see: 'reliability/health-checks' },
+    { term: 'Kill switch', def: 'An operational flag that turns off an expensive or unstable feature during an incident, without a deploy, falling back to a tested degraded path.', see: 'delivery/feature-flags' },
   ]}
 />

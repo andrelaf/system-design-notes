@@ -1,0 +1,117 @@
+---
+title: Feature flags e rollback automático
+description: "Como funciona um sistema de feature flags, porcentagens estáveis por usuário, kill switches que funcionam na hora certa e rollback automático por sinais de saúde."
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma **feature flag** separa o deploy (o código chega em produção) do release (o usuário passa a ver). Na prática, isso exige um sistema: regras guardadas num serviço central, avaliadas **localmente** pelo SDK em cada serviço, com um **valor padrão seguro** para quando o serviço de flags não responde. Porcentagens precisam ser **estáveis por usuário**, calculadas por hash, para ninguém alternar entre versões. **Kill switches** só servem se forem testados antes do incidente. E o **rollback automático** fecha o ciclo: métricas de saúde pioram, e a flag desliga sozinha.
+</TLDR>
+
+## O problema
+
+Um banco digital lança um novo cálculo de limite de crédito, ligado por uma flag para 10% dos clientes. Três coisas dão errado na mesma semana. Cada requisição consulta o serviço de flags pela rede, e quando ele fica lento, a API de crédito inteira fica lenta junto. Um cliente vê o limite novo pela manhã e o antigo à tarde, porque os 10% são sorteados a cada requisição. E, quando o cálculo novo começa a recusar clientes bons, o time leva 40 minutos para perceber e desligar a flag.
+
+Os tipos de flag e a dívida que elas criam estão em [estratégias de deploy](../deployment-strategies/). Aqui o foco é o desenho do sistema que as torna seguras.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Arquitetura de um sistema de feature flags
+    accDescr: O painel de flags grava as regras no serviço de flags. O serviço envia as regras por streaming ao SDK dentro de cada serviço, que avalia localmente com o contexto da requisição. O SDK envia métricas por grupo a um monitor, que pode desligar a flag sozinho quando a saúde piora.
+    PN(["Painel"]) --> SF["Serviço de flags<br/>regras"]
+    SF -->|"streaming"| SDK["SDK no serviço<br/>avaliação local"]
+    SDK -.->|"métricas por grupo"| MT["Monitor de<br/>métricas"]
+    MT -.->|"desliga se piorar"| SF
+```
+
+1. Alguém cria ou muda a regra no painel: "cálculo novo ligado para 10% dos clientes do Sudeste".
+2. O serviço de flags guarda a regra e a envia por **streaming** ao SDK embutido em cada serviço: uma conexão fica aberta e cada mudança chega em segundos, sem o SDK precisar perguntar.
+3. A cada requisição, o SDK avalia a regra **localmente**, com o contexto da requisição (cliente, região, plano), sem chamada de rede. A avaliação custa microssegundos.
+4. Se o serviço de flags cai, o SDK continua com a última regra recebida. Se nunca recebeu nenhuma, por exemplo um pod que sobe enquanto o serviço de flags está fora, usa o **valor padrão** definido no código, que deve ser sempre o caminho seguro, em geral o comportamento antigo.
+
+No navegador e no celular é diferente: o SDK não recebe as regras, que exporiam a segmentação de clientes, e sim os valores já avaliados pelo servidor para aquele usuário.
+
+O **OpenFeature**, padrão aberto da CNCF, define uma API comum de avaliação. Cada fornecedor entra como um *provider* plugável, e trocar de fornecedor não mexe nas chamadas espalhadas pelo código.
+
+## Porcentagens estáveis
+
+Sortear a cada requisição faz o mesmo cliente alternar entre versões. A forma correta é calcular um **hash** do identificador do cliente junto com o nome da flag e mapear o resultado para um número de 0 a 99: o cliente cai sempre no mesmo balde. Com 10%, a flag liga para quem cai nos baldes 0 a 9. Subir para 20% liga os baldes 0 a 19: quem já estava continua, e entram outros 10%. Incluir o nome da flag no hash evita que os mesmos clientes sejam sempre os primeiros de todos os experimentos.
+
+A unidade do hash importa. Para um limite de crédito, a unidade é o cliente; para uma nova tela de aprovação de pagamentos numa conta empresarial com vários usuários, a unidade é a conta da empresa, para que colegas não vejam telas diferentes.
+
+## Kill switches
+
+Um **kill switch** é uma flag operacional que desliga uma funcionalidade cara ou instável durante um incidente: as recomendações personalizadas, a busca por similaridade, o cálculo de frete em tempo real. Ele só funciona se for desenhado antes:
+
+- **Caminho degradado pronto**: desligar as recomendações mostra os mais vendidos, não uma página quebrada.
+- **Testado**: o time aciona o kill switch em produção periodicamente, em horário calmo, e confirma que o caminho degradado funciona.
+- **No runbook**: quem está de plantão sabe que ele existe e quando usar (ver [runbooks](../../operations/runbooks/)).
+
+## Rollback automático
+
+Esperar alguém notar o problema custa minutos. O **rollback automático** liga a flag a **métricas de guarda**: taxa de erro, latência e uma métrica de negócio, como a taxa de aprovação de crédito. Durante a liberação gradual, um monitor compara o grupo com a flag ligada contra o grupo sem ela. Se a diferença passa de um limite combinado, com um volume mínimo de requisições para não reagir a ruído, a flag desliga sozinha e o time é avisado. Isso pressupõe que desligar é seguro: se o caminho novo grava dados num formato que o antigo não lê, voltar a flag quebra o caminho antigo.
+
+Comparar os dois grupos ao mesmo tempo é o que torna o sinal confiável: um pico de erros que afeta ambos é um problema de outro lugar, não da flag. É a mesma lógica da análise de um [canary](../deployment-strategies/), aplicada por funcionalidade em vez de por versão.
+
+<Pitfall title="Avaliação remota a cada requisição">
+Cada requisição pergunta ao serviço de flags pela rede. Quando ele fica lento, todos os serviços que dependem dele ficam lentos juntos, e o serviço de flags vira um ponto único de falha. Avalie localmente com regras recebidas por streaming e defina um valor padrão seguro para quando não houver regra.
+</Pitfall>
+
+<Pitfall title="Flag reaproveitada">
+Uma flag antiga, que ninguém removeu, é reaproveitada para ligar uma funcionalidade nova. Um servidor que ficou com o código antigo interpreta a flag pelo significado anterior e executa um caminho morto há anos. Foi o que aconteceu na Knight Capital em 2012: um dos oito servidores ficou sem a versão nova e passou a executar um código desativado havia cerca de 9 anos. A perda foi de mais de US$ 460 milhões em 45 minutos. Nunca reaproveite nomes de flag; remova as antigas do código e do sistema.
+</Pitfall>
+
+<Pitfall title="Kill switch que nunca foi ligado">
+Durante um incidente, o plantão aciona o kill switch das recomendações pela primeira vez, e a página de produto passa a dar erro, porque o caminho degradado tinha um bug. Teste cada kill switch em produção periodicamente, em horário calmo, como um exercício.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Separa deploy de release: o código entra desligado e é liberado aos poucos.',
+    'Kill switches e rollback automático desligam um problema em segundos, sem deploy.',
+    'Porcentagens estáveis permitem comparar grupos e medir o efeito real de uma mudança.',
+  ]}
+  cons={[
+    'O sistema de flags vira uma dependência que precisa de avaliação local e padrão seguro.',
+    'Cada flag ativa multiplica as combinações de comportamento a testar.',
+    'Flags esquecidas viram dívida e, reaproveitadas, causam incidentes graves.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Liberação gradual de mudanças com risco de negócio, como preços, limites e recomendações.',
+    'Kill switches para funcionalidades caras ou que dependem de terceiros.',
+    'Rollback automático quando existe uma métrica de guarda clara e comparável entre grupos.',
+  ]}
+  avoid={[
+    'Flags para valores que nunca mudam em tempo real, como limites fixos, que pertencem à configuração comum.',
+    'Avaliar flags por chamada de rede no caminho de cada requisição.',
+    'Flags sem dono e sem data para sair do código.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um kill switch?', a: 'Uma flag operacional que desliga uma funcionalidade cara ou instável durante um incidente, sem deploy. Só funciona se o caminho degradado existir e for testado antes.' },
+    { q: 'Por que a porcentagem de uma flag deve ser calculada por hash do usuário?', a: 'Para que o mesmo usuário caia sempre no mesmo grupo. Sorteando a cada requisição, ele alterna entre versões, e não dá para medir o efeito da mudança.' },
+    { q: 'Avaliação local ou remota das flags?', a: 'Local, com regras recebidas por streaming e um valor padrão seguro: custa microssegundos e sobrevive à queda do serviço de flags. A remota coloca uma chamada de rede e um ponto único de falha em cada requisição.' },
+    { q: 'Os erros sobem durante a liberação de uma flag, mas sobem igual no grupo sem a flag. O que concluir?', a: 'Que o problema provavelmente não é a flag, porque afeta os dois grupos. É por isso que o rollback automático compara os grupos ao mesmo tempo, em vez de olhar só o grupo com a flag.' },
+  ]}
+/>
+
+<Related slugs={['delivery/deployment-strategies', 'delivery/ci-cd', 'reliability/health-checks', 'operations/runbooks']} />
+
+## Para aprofundar
+
+- Pete Hodgson, [*Feature Toggles (aka Feature Flags)*](https://martinfowler.com/articles/feature-toggles.html): categorias de flags, onde decidir e como gerenciá-las.
+- OpenFeature, [*Introduction*](https://openfeature.dev/docs/reference/intro): o padrão aberto de API para avaliação de flags.
+- Google SRE Workbook, [*Canarying Releases*](https://sre.google/workbook/canarying-releases/): comparar grupos ao mesmo tempo para decidir se uma mudança é segura.

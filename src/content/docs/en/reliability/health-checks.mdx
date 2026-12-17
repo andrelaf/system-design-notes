@@ -1,0 +1,128 @@
+---
+title: Health checks
+description: "Liveness, readiness and startup, shallow and deep checks, graceful shutdown and synthetic probes: how a system decides whether an instance is healthy."
+level: intermediate
+sidebar:
+  order: 9
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **health check** answers a question that someone will act on, and each question leads to a different action. **Liveness** asks "is the process still making progress?" and restarts the container when it is not. **Readiness** asks "can it take traffic right now?" and pulls the instance out of the load balancer without killing it. **Startup** gives a slow application time to boot before the other checks count. **Shallow** checks look only at the process itself, while **deep** checks look at dependencies and, misused, take every instance down together.
+</TLDR>
+
+## The problem
+
+An e-commerce catalog service exposes a single `/health` endpoint, used by Kubernetes to restart containers, by the load balancer to route traffic and by monitoring to fire alerts. The endpoint queries the database. On a Friday night, the database slows down for two minutes during a backup. Every `/health` call times out, and Kubernetes restarts the containers of every pod at once.
+
+Each new container takes 90 seconds to warm its cache, and they all warm up together, hammering the database, which slows down again. The check fails again, and Kubernetes waits longer before each new restart. A two-minute database slowdown turned into ten minutes of downtime.
+
+Having a health check was not the mistake; using one question for three different decisions was.
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: Three probes, three actions
+    accDescr: The startup probe runs first; until it passes, the others wait, and if the deadline passes the container is restarted. After that, the liveness probe restarts the container if the process is not making progress, and the readiness probe pulls the instance out of the load balancer without restarting it.
+    ST{"Startup<br/>booted yet?"} -->|"yes"| LV{"Liveness<br/>making progress?"}
+    ST -->|"yes"| RD{"Readiness<br/>can take traffic?"}
+    ST -->|"deadline passed"| RS(["Restart the container"])
+    LV -->|"no"| RS
+    RD -->|"no"| FR(["Out of the load balancer<br/>keeps running"])
+```
+
+| Probe | Question | Action on failure | What to check |
+|---|---|---|---|
+| **Startup** | Has the application finished booting? | Waits; past the deadline, restarts | Initialization done |
+| **Liveness** | Can the process still make progress? | Restarts the container | Only the process itself: main loop, threads, deadlock |
+| **Readiness** | Can it take traffic right now? | Pulls it from the load balancer, no restart | Cache warmed, connections open |
+
+The most important rule: **liveness never looks at dependencies**. Restarting the container does not fix a slow database; it only adds a cold start (booting from scratch with an empty cache) to the problem. If the database goes down, every instance fails liveness together and Kubernetes restarts all of them at nearly the same time, fixing nothing.
+
+## Shallow or deep
+
+A **shallow** check answers "the process is up and can serve": it touches neither the network nor the disk. A **deep** check tests dependencies (database, cache, another service) and gives more information, but carries two risks. When the dependency is shared, every instance fails at once and leaves the load balancer together (see [load balancing](../../architecture/load-balancing/)). And if each probe runs a real query, hundreds of instances checking every few seconds become real load on the database.
+
+The middle ground works like this: readiness reflects local state, such as "I have not warmed up yet", and dependencies are tracked through metrics and alerts, not the probe. If a dependency goes down, the instance stays in the load balancer and answers in a degraded way, with a [fallback](../resilience-patterns/), instead of disappearing.
+
+Be careful with overload as a readiness criterion: each instance that leaves pushes its load onto the others, which may leave in turn, in a cascade. Prefer shedding the excess with [backpressure](../backpressure/) and keeping the instance in the load balancer.
+
+Some load balancers, such as AWS ALB and NLB, protect against the worst case: when **every** instance fails its check, they go back to sending traffic to all of them (*fail open*), since pulling all of them helps nobody. A Kubernetes Service does not do this: if every pod fails readiness, it has no endpoints and requests fail. Treat failing open as a safety net, not a design.
+
+## Graceful shutdown
+
+In Kubernetes, when a pod is about to terminate, two things happen in parallel: it is removed from the Service's endpoints and the container receives the termination signal (SIGTERM). The removal takes a few seconds to reach every load balancer, and new requests keep arriving in the meantime.
+
+That is why teams use a **preStop** hook, which runs before the signal. A short sleep of 5 to 10 s gives new traffic time to stop. After the signal, the application stops accepting connections, finishes the requests in flight and exits. Everything, preStop included, has to fit in the grace period (`terminationGracePeriodSeconds`, 30 s by default); after that, Kubernetes kills the process.
+
+Outside Kubernetes, the equivalent is to fail readiness on purpose and wait for the load balancer to pull the instance. For queues, it means to stop taking new messages and finish the ones already taken (see [background workers](../../app-architecture/background-workers/)).
+
+## Workers without HTTP
+
+A queue consumer has no natural endpoint to check. Its liveness is **progress**: the process writes a timestamp for every message processed (or on every loop iteration, if the queue is empty). The probe, a command Kubernetes runs inside the container, fails if the timestamp is older than a limit, say 60 s. The limit must exceed the slowest message's processing time, or the worker gets restarted mid-job. That catches the most common case: a worker that is still alive but has stopped consuming.
+
+## Synthetic probes
+
+Internal probes tell you whether each instance is fine; they do not tell you whether the customer can buy something. A **synthetic probe** runs a real journey from the outside, periodically (open the page, search for a product, simulate a checkout with a test card), from several regions. It catches what internal probes cannot see: DNS, an expired certificate, the CDN, a service on the path nobody monitors. It is the signal closest to what the user feels, and a good indicator for [service level objectives (SLOs)](../../operations/slo-error-budgets/).
+
+<Pitfall title="A liveness probe that queries the database">
+Liveness fails when the database slows down, and Kubernetes restarts the containers of every pod at once. The new containers warm their caches in parallel and overload the database that was already slow. Liveness looks only at the process itself; dependencies belong in metrics and alerts.
+</Pitfall>
+
+<Pitfall title="A deploy that drops requests">
+The container receives the termination signal and exits immediately, while the load balancers still send it traffic for a few seconds. Every deploy produces a burst of 502 errors. Use a preStop hook with a short sleep so the load balancer pulls the instance, then exit after finishing the requests in flight.
+</Pitfall>
+
+<Pitfall title="A slow startup mistaken for a hang">
+A Java application takes 60 seconds to boot, but liveness starts checking at 10 s and restarts the container before it finishes. The pod enters a restart loop and never becomes ready. Use a startup probe with a generous deadline, which holds the other probes until the application is up.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Stuck instances get restarted without anyone being paged at night.',
+    'Readiness and graceful shutdown take instances that cannot serve out of traffic and enable error-free deploys.',
+    'Synthetic probes measure what the user experiences, including outside your servers.',
+  ]}
+  cons={[
+    'A poorly designed check takes every instance down at once.',
+    'Frequent deep checks become real load on dependencies.',
+    'Synthetic probes need test data and accounts maintained in production.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'A shallow liveness probe on every service, to restart stuck processes.',
+    'Readiness and preStop on everything behind a load balancer or deployed often.',
+    'Startup probes for applications that take more than a few seconds to boot.',
+    'Synthetic probes on the journeys that generate revenue.',
+  ]}
+  avoid={[
+    'Shared dependencies in the liveness probe.',
+    'A single health endpoint for restarts, traffic and monitoring.',
+    'High-frequency deep checks that query the database every few seconds per instance.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a startup probe and why does it exist?', a: 'A probe that runs only during boot and holds liveness and readiness until it passes. It keeps a slow-booting application from being restarted as if it were stuck.' },
+    { q: 'Why should liveness not check the database?', a: 'Because restarting the container does not fix the database. With the database slow, every instance fails together, gets restarted and adds cold starts to the problem.' },
+    { q: 'Shallow or deep check?', a: 'Shallow to decide restarts and traffic, because it does not fail on every instance at once. Deep, carefully and at low frequency, for diagnosis and alerts.' },
+    { q: 'Every deploy produces a few seconds of 502 errors. What do you suspect?', a: 'Missing graceful shutdown: the container exits while the load balancers still send it traffic. Use a preStop hook with a short sleep so the load balancer pulls the instance, then exit after finishing the requests in flight.' },
+  ]}
+/>
+
+<Related slugs={['architecture/load-balancing', 'reliability/resilience-patterns', 'infrastructure/kubernetes-resources', 'operations/slo-error-budgets']} />
+
+## Further reading
+
+- Kubernetes, [*Liveness, Readiness, and Startup Probes*](https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/): what each probe does and when to use it.
+- Kubernetes, [*Configure Liveness, Readiness and Startup Probes*](https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/): timings, thresholds and probe types.
+- Kubernetes, [*Container Lifecycle Hooks*](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/): the `preStop` hook and the grace period.
+- AWS Builders' Library, [*Implementing health checks*](https://aws.amazon.com/builders-library/implementing-health-checks/): shallow and deep checks, and failing open.
+- AWS, [*Health checks for target groups*](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html): health thresholds and the behavior when every target fails.
