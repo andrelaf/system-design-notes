@@ -1,0 +1,139 @@
+---
+title: Network segmentation and edge protection
+description: "Public and private subnets, an isolated data tier, security groups, private endpoints, egress control and the edge with CDN, WAF and DDoS protection."
+level: intermediate
+sidebar:
+  order: 9
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+The network limits the damage when something is breached. Only the **edge** (CDN, WAF and DDoS protection) faces the internet, and the load balancer, in the public subnet, accepts traffic only from it; applications live in **private subnets**, and databases in a **data tier** with no route out at all. **Security groups** allow traffic by role ("the API talks to the database on port 5432"), not by IP range. **Private endpoints** carry traffic to cloud services without crossing the internet. And **egress control** decides where each service may talk to, which makes data exfiltration harder and limits the reach of SSRF (when an attacker makes the server call a URL of their choosing). Segmentation complements [zero trust](../zero-trust/); it does not replace it.
+</TLDR>
+
+## The problem
+
+An online store runs everything on a single flat network. The database has a public IP "to make access easier for the data team", protected only by a password, and every machine can reach any address on the internet. An attacker exploits a flaw in the image upload service, gets to run commands on it and, from there, reaches the database, dumps the customer table and sends it to an external server. No network control stood in the way.
+
+With segmentation, the same attack would hit three barriers: the upload service would have no network permission to the database, the database would not be reachable from outside, and egress to an unknown server would be blocked and logged.
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: Layers of a segmented network
+    accDescr: Users arrive through the edge, with CDN, WAF and DDoS protection, at the load balancer in the public subnet. The load balancer talks to the application in the private subnet. The application talks to the database in the data subnet, which has no route to the internet. The application's egress goes through an egress proxy with an allowlist of destinations and reaches the internet through the NAT gateway in the public subnet, and access to cloud services uses private endpoints.
+    US(["Users"]) --> BD["Edge<br/>CDN, WAF, anti-DDoS"]
+    subgraph PB["Public subnet"]
+        LB["Load balancer"]
+        NT["NAT gateway"]
+    end
+    subgraph PV["Private subnet"]
+        AP["Application"]
+        PX["Egress proxy<br/>allowed destinations"]
+    end
+    subgraph DD["Data subnet"]
+        DB[("Database")]
+    end
+    BD --> LB
+    LB --> AP
+    AP --> DB
+    AP --> PX
+    PX --> NT
+    NT -->|"allowed destinations only"| IN(["Internet"])
+    AP -.->|"private endpoint"| OS[("Cloud<br/>storage")]
+```
+
+| Layer | What lives there | Ingress | Egress |
+|---|---|---|---|
+| **Edge** | CDN, WAF, DDoS protection | Internet | Only to the load balancer |
+| **Public subnet** | Load balancer, NAT gateway | From the edge | To the application; the NAT carries allowed egress to the internet |
+| **Private subnet** | Applications, workers | From the load balancer | To data and allowed destinations |
+| **Data subnet** | Databases, caches, queues | From authorized applications | No route to the internet |
+
+What separates the subnets is the route table. The public one has a route to the internet gateway, and its resources can have public IPs. The private one accepts no inbound connections from outside and reaches out only through a NAT gateway (which translates internal addresses to a public IP) in the public subnet. The data subnet has no route out at all.
+
+## Security groups by role
+
+A **security group** is a firewall attached to each instance that tracks connection state: if inbound traffic was allowed, the reply goes back on its own. A good rule references another group, not an IP range: "the database group accepts port 5432 only from the orders API group". New API instances join the group and inherit access, and the upload service, which is not in the group, cannot reach the database. In Kubernetes, network policies (*NetworkPolicy*) play the role of security groups, allowing traffic between pods by label. With no policy, every pod accepts everything, and policies only take effect if the cluster's network plugin enforces them.
+
+**Network ACLs** apply per subnet and keep no state: replies need their own rule, usually allowing the high return ports. That is why they work as a coarser second layer, for example, "the data subnet accepts nothing from the public subnet".
+
+## Egress control
+
+Allowing all egress is the default in almost every cloud, and it is what lets an intruder download tools, mine cryptocurrency and send data out. **Egress control** flips the rule: by default nothing leaves, and each service has an allowlist of destinations, such as the payment gateway and the shipping API, enforced by an egress proxy or firewall that logs every denied attempt. The proxy filters by domain name, which IP rules cannot do when a partner's IP changes. And the network only lets the application out through the proxy, or the intruder simply goes around it.
+
+For the cloud's own services, such as object storage and queues, **private endpoints** carry the traffic inside the provider's network. The application needs no internet egress to write a file, and the bucket or queue policy can require access to come only through that endpoint, so a stolen credential does not work from outside your network. Egress control also limits the damage of [SSRF](../threat-modeling/): the forged request cannot reach external servers outside the list. It does not protect internal targets, such as the cloud metadata endpoint; those call for validating the destination and requiring the authenticated version of the metadata service (IMDSv2, on AWS).
+
+## The edge
+
+In front of everything, the edge absorbs what should never reach the applications. The **CDN** serves static content and spreads traffic across many points of presence (see [CDN and edge](../../architecture/cdn-edge/)). **DDoS protection** absorbs volumetric attacks (which try to exhaust bandwidth) before they reach your network. The **WAF** (web application firewall, which inspects each HTTP request) filters known attacks and bots, and enforces coarse rate limits (see [rate limiting](../rate-limiting/)).
+
+The load balancer accepts only the CDN's IPs (the provider publishes the list) and requires a secret header that only your distribution sends. CDN IPs are shared with other customers, and without the header an attacker could bypass the WAF with a distribution of their own.
+
+## Human access and visibility
+
+Administrative access does not need a bastion (a machine with SSH open to the internet that serves as the entry point). The cloud's managed sessions, such as AWS Session Manager, open a terminal authenticated by the person's identity, with no exposed port, and record every session.
+
+**Flow logs** record accepted and rejected connections on each interface, and a repeated rejection of the upload service trying to reach the database is exactly the signal you want in an alert. They capture addresses, ports and bytes, not content, and arrive a few minutes late. For the alert to name the upload service, IPs have to be mapped to services.
+
+<Pitfall title="A database with a public IP">
+The database gets a public IP to make access easier for a BI tool, protected only by a password. Bots try passwords against it all the time, and a flaw in the database engine exposes all the data. Databases live in the data subnet with no route to the internet; tools reach them through a private endpoint or an authenticated session.
+</Pitfall>
+
+<Pitfall title="Egress open to any destination">
+Every instance can reach any address on the internet. An intruder in the notifications service downloads their tools and sends the customer base to an external server, and nothing is logged. Deny egress by default, allow destinations per service and alert on denied attempts.
+</Pitfall>
+
+<Pitfall title="A security group that opens the whole network">
+To fix a connection error in a hurry, someone allows "all traffic from the internal network" on the database group. The rule stays, and any compromised service can now reach the database. Allow by source group and port, and review broad rules the way you would review code.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'A breach in one service does not automatically reach the data and the other services.',
+    'Egress control blocks data exfiltration and limits the reach of SSRF.',
+    'The edge absorbs DDoS and known attacks before they reach the applications.',
+  ]}
+  cons={[
+    'More rules to maintain, and a wrong rule breaks a legitimate integration.',
+    'Egress allowlists have to keep up with every new integration.',
+    'Network segmentation does not authenticate callers; zero trust is still needed.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Separate subnets for the edge, applications and data in every production environment.',
+    'Security groups by role, referencing other groups.',
+    'Egress control on services that process user input or sensitive data.',
+    'Private endpoints for the cloud services the applications use.',
+  ]}
+  avoid={[
+    'Databases, caches and queues with public IPs.',
+    'Rules that open whole ranges of the internal network.',
+    'Relying on segmentation as the only defense, without authentication between services.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is egress control?', a: 'Denying outbound connections from each service by default and allowing only the destinations it needs, through a proxy or firewall that logs denied attempts.' },
+    { q: 'Why reference security groups instead of IP ranges?', a: 'Because the rule then says who may talk to whom by role. New instances inherit access by joining the group, and services outside the group stay out, even on the same network.' },
+    { q: 'Security group or network ACL?', a: 'Security groups as the main control: per instance, stateful and by role. Subnet ACLs as a coarse, stateless second layer for broad blocks between tiers.' },
+    { q: 'An intruder runs commands on the upload service. What should segmentation prevent?', a: 'Reaching the database, because the upload service is not in the authorized group, and sending data out, because egress to unknown destinations is denied and logged.' },
+  ]}
+/>
+
+<Related slugs={['security/zero-trust', 'architecture/cdn-edge', 'security/rate-limiting', 'security/threat-modeling']} />
+
+## Further reading
+
+- AWS, [*Subnets for your VPC*](https://docs.aws.amazon.com/vpc/latest/userguide/configure-subnets.html): public, private and isolated subnets.
+- AWS, [*Infrastructure security in Amazon VPC*](https://docs.aws.amazon.com/vpc/latest/userguide/infrastructure-security.html): stateful security groups and stateless ACLs.
+- AWS, [*What is AWS PrivateLink?*](https://docs.aws.amazon.com/vpc/latest/privatelink/what-is-privatelink.html): private endpoints for cloud services.
+- AWS, [*VPC Flow Logs*](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html): logging accepted and rejected connections.
+- Google Cloud, [*VPC firewall rules*](https://cloud.google.com/vpc/docs/firewalls): the same model on another provider, with rules by service identity.

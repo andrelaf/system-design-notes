@@ -247,5 +247,8 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Readiness', def: 'Sonda que diz se a instância pode receber tráfego agora; quando falha, a instância sai do balanceador sem ser reiniciada.', see: 'reliability/health-checks' },
     { term: 'Sonda sintética', def: 'Verificação que executa periodicamente, de fora, uma jornada real de usuário, para medir o que o cliente vive.', see: 'reliability/health-checks' },
     { term: 'Kill switch', def: 'Flag operacional que desliga uma funcionalidade cara ou instável durante um incidente, sem deploy, levando a um caminho degradado testado.', see: 'delivery/feature-flags' },
+    { term: 'PITR', def: 'Recuperação a um ponto no tempo: reconstruir o banco como estava num instante exato, a partir de um backup base e do log de transações arquivado.', see: 'data/backup-pitr' },
+    { term: 'Réplica atrasada', def: 'Réplica que aplica o log com um atraso fixo, permitindo desfazer um erro recente antes que ele chegue a ela.', see: 'data/backup-pitr' },
+    { term: 'Controle de saída', def: 'Negar por padrão as conexões que saem de cada serviço e liberar só os destinos necessários, registrando as tentativas negadas.', see: 'security/network-segmentation' },
   ]}
 />

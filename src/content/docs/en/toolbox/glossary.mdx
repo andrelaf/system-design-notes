@@ -247,5 +247,8 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Readiness', def: 'A probe that says whether the instance can take traffic right now; on failure, the instance leaves the load balancer without being restarted.', see: 'reliability/health-checks' },
     { term: 'Synthetic probe', def: 'A check that periodically runs a real user journey from the outside, to measure what the customer experiences.', see: 'reliability/health-checks' },
     { term: 'Kill switch', def: 'An operational flag that turns off an expensive or unstable feature during an incident, without a deploy, falling back to a tested degraded path.', see: 'delivery/feature-flags' },
+    { term: 'PITR', def: 'Point-in-time recovery: rebuilding the database as it was at an exact moment, from a base backup and the archived transaction log.', see: 'data/backup-pitr' },
+    { term: 'Delayed replica', def: 'A replica that applies the log with a fixed delay, so a recent mistake can be undone before it reaches it.', see: 'data/backup-pitr' },
+    { term: 'Egress control', def: 'Denying outbound connections from each service by default and allowing only the destinations it needs, logging denied attempts.', see: 'security/network-segmentation' },
   ]}
 />

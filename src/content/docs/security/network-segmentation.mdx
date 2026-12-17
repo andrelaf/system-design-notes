@@ -1,0 +1,139 @@
+---
+title: Segmentação de rede e proteção de borda
+description: "Sub-redes públicas e privadas, camada de dados isolada, grupos de segurança, endpoints privados, controle de saída e a borda com CDN, WAF e proteção contra DDoS."
+level: intermediate
+sidebar:
+  order: 9
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+A rede limita o estrago quando algo é invadido. Só a **borda** (CDN, WAF e proteção contra DDoS) fica exposta à internet, e o balanceador, na sub-rede pública, aceita tráfego só dela; aplicações vivem em **sub-redes privadas**, e bancos numa **camada de dados** sem rota nenhuma para fora. **Grupos de segurança** liberam o tráfego por papel ("a API fala com o banco na porta 5432"), não por faixa de IP. **Endpoints privados** levam o tráfego para serviços da nuvem sem passar pela internet. E o **controle de saída** decide para onde cada serviço pode falar, o que dificulta o vazamento de dados e limita o alcance de um SSRF (quando o atacante faz o servidor chamar uma URL escolhida por ele). A segmentação complementa o [zero trust](../zero-trust/), não o substitui.
+</TLDR>
+
+## O problema
+
+Uma loja online roda tudo numa única rede plana. O banco tem IP público para "facilitar o acesso do time de dados", protegido só por senha, e todas as máquinas podem acessar qualquer endereço da internet. Um atacante explora uma falha no serviço de upload de imagens, consegue executar comandos nele e, de lá, alcança o banco, descarrega a tabela de clientes e a envia para um servidor externo. Nenhum controle de rede ficou no caminho.
+
+Com segmentação, o mesmo ataque esbarraria em três barreiras: o serviço de upload não teria permissão de rede para o banco, o banco não seria alcançável de fora, e a saída para um servidor desconhecido seria bloqueada e registrada.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Camadas de uma rede segmentada
+    accDescr: Usuários chegam pela borda, com CDN, WAF e proteção contra DDoS, até o balanceador na sub-rede pública. O balanceador fala com a aplicação na sub-rede privada. A aplicação fala com o banco na sub-rede de dados, sem rota para a internet. A saída da aplicação passa por um proxy de saída com lista de destinos permitidos e chega à internet pelo gateway NAT da sub-rede pública, e o acesso a serviços da nuvem usa endpoints privados.
+    US(["Usuários"]) --> BD["Borda<br/>CDN, WAF, anti-DDoS"]
+    subgraph PB["Sub-rede pública"]
+        LB["Balanceador"]
+        NT["Gateway NAT"]
+    end
+    subgraph PV["Sub-rede privada"]
+        AP["Aplicação"]
+        PX["Proxy de saída<br/>destinos permitidos"]
+    end
+    subgraph DD["Sub-rede de dados"]
+        DB[("Banco")]
+    end
+    BD --> LB
+    LB --> AP
+    AP --> DB
+    AP --> PX
+    PX --> NT
+    NT -->|"só destinos permitidos"| IN(["Internet"])
+    AP -.->|"endpoint privado"| OS[("Armazenamento<br/>da nuvem")]
+```
+
+| Camada | O que fica nela | Entrada | Saída |
+|---|---|---|---|
+| **Borda** | CDN, WAF, proteção contra DDoS | Internet | Só para o balanceador |
+| **Sub-rede pública** | Balanceador, gateway NAT | Da borda | Para a aplicação; o NAT leva a saída permitida à internet |
+| **Sub-rede privada** | Aplicações, workers | Do balanceador | Para dados e destinos permitidos |
+| **Sub-rede de dados** | Bancos, caches, filas | Das aplicações autorizadas | Nenhuma rota para a internet |
+
+O que separa as sub-redes é a tabela de rotas. A pública tem rota para o gateway de internet, e seus recursos podem ter IP público. A privada não recebe conexões de fora e só sai por um gateway NAT (que traduz os endereços internos para um IP público) na sub-rede pública. A de dados não tem rota nenhuma para fora.
+
+## Grupos de segurança por papel
+
+Um **grupo de segurança** é um firewall ligado a cada instância, que guarda o estado das conexões: se a entrada foi permitida, a resposta volta sozinha. A regra boa referencia outro grupo, não uma faixa de IPs: "o grupo do banco aceita a porta 5432 só do grupo da API de pedidos". Instâncias novas da API entram no grupo e herdam o acesso, e o serviço de upload, que não está no grupo, não chega ao banco. No Kubernetes, o papel dos grupos de segurança cabe às políticas de rede (*NetworkPolicy*), que liberam tráfego entre pods por rótulo. Sem nenhuma política, todo pod aceita tudo, e elas só têm efeito se o plugin de rede do cluster as aplicar.
+
+As **listas de controle de acesso de rede** (network ACLs) valem por sub-rede e não guardam estado: a resposta precisa de uma regra própria, em geral liberando as portas altas de retorno. Por isso servem como segunda camada, mais grossa, por exemplo, "a sub-rede de dados não aceita nada vindo da sub-rede pública".
+
+## Controle de saída
+
+Liberar toda a saída é o padrão em quase toda nuvem, e é o que permite a um invasor baixar ferramentas, minerar criptomoeda e enviar dados para fora. O **controle de saída** inverte a regra: por padrão nada sai, e cada serviço tem uma lista de destinos permitidos, como o gateway de pagamento e a API de frete, aplicada por um proxy ou firewall de saída que registra cada tentativa negada. O proxy filtra por nome de domínio, o que regras por IP não conseguem quando o IP do parceiro muda. E a rede só deixa a aplicação sair pelo proxy, senão o invasor simplesmente o ignora.
+
+Para os serviços da própria nuvem, como armazenamento de objetos e filas, **endpoints privados** levam o tráfego por dentro da rede do provedor. A aplicação não precisa de saída para a internet para gravar um arquivo, e a política do bucket ou da fila pode exigir que o acesso venha só daquele endpoint. Assim, uma credencial roubada não funciona fora da sua rede. O controle de saída também reduz o estrago de um [SSRF](../threat-modeling/): a requisição forjada não alcança servidores externos fora da lista. Ele não protege alvos internos, como o endpoint de metadados da nuvem; esses pedem validar o destino e exigir a versão autenticada do serviço de metadados (IMDSv2, na AWS).
+
+## A borda
+
+Na frente de tudo, a borda absorve o que não deveria chegar às aplicações. A **CDN** atende o conteúdo estático e espalha o tráfego por muitos pontos de presença (ver [CDN e borda](../../architecture/cdn-edge/)). A **proteção contra DDoS** absorve ataques volumétricos (que tentam esgotar a banda) antes que eles cheguem à sua rede. O **WAF** (firewall de aplicação web, que inspeciona cada requisição HTTP) filtra ataques conhecidos e bots, e aplica limites de taxa grosseiros (ver [rate limiting](../rate-limiting/)).
+
+O balanceador aceita só os IPs da CDN (o provedor publica a lista) e exige um cabeçalho secreto que apenas a sua distribuição envia. Os IPs da CDN são compartilhados com outros clientes, e sem o cabeçalho um atacante contornaria o WAF com a própria distribuição.
+
+## Acesso de pessoas e visibilidade
+
+O acesso administrativo não precisa de um bastion (máquina com SSH aberto para a internet que serve de porta de entrada). Sessões gerenciadas da nuvem, como o Session Manager da AWS, abrem um terminal autenticado pela identidade da pessoa, sem porta exposta, e registram cada sessão.
+
+Os **registros de fluxo** (flow logs) guardam as conexões aceitas e recusadas em cada interface, e uma recusa repetida do serviço de upload tentando falar com o banco é exatamente o sinal que se quer ver num alerta. Eles registram endereços, portas e bytes, não o conteúdo, e chegam com alguns minutos de atraso. Para o alerta citar o serviço de upload, os IPs precisam ser mapeados para serviços.
+
+<Pitfall title="Banco com IP público">
+O banco recebe um IP público para facilitar o acesso de uma ferramenta de BI, protegido só por senha. Robôs testam senhas nele o tempo todo, e uma falha no motor do banco expõe todos os dados. Banco fica na sub-rede de dados sem rota para a internet; ferramentas acessam por um endpoint privado ou uma sessão autenticada.
+</Pitfall>
+
+<Pitfall title="Saída liberada para qualquer destino">
+Toda instância pode acessar qualquer endereço da internet. Um invasor no serviço de notificações baixa suas ferramentas e envia a base de clientes para um servidor externo, e nada é registrado. Negue a saída por padrão, libere destinos por serviço e alerte sobre as tentativas negadas.
+</Pitfall>
+
+<Pitfall title="Grupo de segurança que libera a rede inteira">
+Para resolver um erro de conexão com pressa, alguém libera "todo o tráfego vindo da rede interna" no grupo do banco. A regra fica, e qualquer serviço comprometido passa a alcançar o banco. Libere por grupo de origem e porta, e revise regras amplas como revisaria código.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Uma invasão num serviço não alcança automaticamente os dados e os outros serviços.',
+    'Controle de saída bloqueia vazamento de dados e reduz o alcance de SSRF.',
+    'A borda absorve DDoS e ataques conhecidos antes que cheguem às aplicações.',
+  ]}
+  cons={[
+    'Mais regras para manter, e uma regra errada derruba uma integração legítima.',
+    'Listas de destinos de saída precisam acompanhar cada nova integração.',
+    'Segmentação por rede não autentica quem chama; continua sendo preciso zero trust.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Sub-redes separadas para borda, aplicações e dados em todo ambiente de produção.',
+    'Grupos de segurança por papel, referenciando outros grupos.',
+    'Controle de saída em serviços que processam entrada de usuários ou dados sensíveis.',
+    'Endpoints privados para os serviços da nuvem usados pelas aplicações.',
+  ]}
+  avoid={[
+    'Bancos, caches e filas com IP público.',
+    'Regras que liberam faixas inteiras da rede interna.',
+    'Confiar na segmentação como única defesa, sem autenticação entre serviços.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é controle de saída?', a: 'Negar por padrão as conexões que saem de cada serviço e liberar só os destinos necessários, por meio de um proxy ou firewall que registra as tentativas negadas.' },
+    { q: 'Por que referenciar grupos de segurança em vez de faixas de IP?', a: 'Porque a regra passa a dizer quem pode falar com quem por papel. Instâncias novas herdam o acesso ao entrar no grupo, e serviços fora do grupo ficam de fora, mesmo na mesma rede.' },
+    { q: 'Grupo de segurança ou lista de controle de rede?', a: 'Grupo de segurança como controle principal: por instância, com estado e por papel. ACL de sub-rede como segunda camada grossa, sem estado, para bloqueios amplos entre camadas.' },
+    { q: 'Um invasor executa comandos no serviço de upload. O que a segmentação deveria impedir?', a: 'Que ele alcance o banco, porque o serviço de upload não está no grupo autorizado, e que ele envie dados para fora, porque a saída para destinos desconhecidos é negada e registrada.' },
+  ]}
+/>
+
+<Related slugs={['security/zero-trust', 'architecture/cdn-edge', 'security/rate-limiting', 'security/threat-modeling']} />
+
+## Para aprofundar
+
+- AWS, [*Subnets for your VPC*](https://docs.aws.amazon.com/vpc/latest/userguide/configure-subnets.html): sub-redes públicas, privadas e isoladas.
+- AWS, [*Infrastructure security in Amazon VPC*](https://docs.aws.amazon.com/vpc/latest/userguide/infrastructure-security.html): grupos de segurança com estado e ACLs sem estado.
+- AWS, [*What is AWS PrivateLink?*](https://docs.aws.amazon.com/vpc/latest/privatelink/what-is-privatelink.html): endpoints privados para serviços da nuvem.
+- AWS, [*VPC Flow Logs*](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html): registro das conexões aceitas e recusadas.
+- Google Cloud, [*VPC firewall rules*](https://cloud.google.com/vpc/docs/firewalls): o mesmo modelo em outro provedor, com regras por identidade de serviço.

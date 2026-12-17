@@ -1,0 +1,120 @@
+---
+title: Backups and point-in-time recovery
+description: "Why a replica is not a backup, how point-in-time recovery uses a base backup and the transaction log, and what drives the real restore time."
+level: intermediate
+sidebar:
+  order: 15
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Replicas protect against losing a machine, not against a mistaken `DELETE`: the mistake is replicated within milliseconds. That is what **backups** are for, and the most useful kind is **point-in-time recovery** (PITR): a periodic **base backup** plus a **continuous archive of the transaction log**, which lets you rebuild the database as it was at 14:31:59, one second before the mistake. The **RPO** (how much data you can lose) comes from how often the log is archived. The **RTO** (how long until you are back up) comes from the database size and how much log has to be replayed, and the only way to really know it is to restore.
+</TLDR>
+
+## The problem
+
+At a fintech, a migration runs at 14:32 with an `UPDATE` missing its `WHERE` clause and zeroes the credit limit of 2 million customers. The database has two synchronous replicas and one replica in another region; all of them received the `UPDATE` within milliseconds. The daily backup ran at 3 a.m. Restoring it brings the limits back, but wipes out eleven hours of legitimate payments, sign-ups and adjustments.
+
+What the team needed was to take the database back to exactly 14:31:59 and, ideally, only for the affected table.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Point-in-time recovery
+    accDescr: The database produces the transaction log continuously, which is archived to immutable object storage along with periodic base backups. To restore, a new database starts from the most recent base backup and replays the log up to the chosen moment.
+    DB[("Production<br/>database")] -->|"daily base backup"| AR[("Immutable archive<br/>backups and log")]
+    DB -->|"continuous<br/>transaction log"| AR
+    AR -->|"base + log up to 14:31:59"| NV[("New restored<br/>database")]
+```
+
+1. The database writes every change to the **transaction log** (WAL in PostgreSQL, binlog in MySQL) before applying it. That log is copied continuously to object storage.
+2. Periodically, a **base backup** (a physical copy of the database files) marks a starting point.
+3. To restore, you create a **new database** from the most recent base backup before the mistake and replay the log up to the chosen moment. The original database stays untouched, for comparison.
+
+The **RPO** (how much data you lose) depends on how much log had not been archived yet when disaster strikes: seconds, when the log is streamed to the archive; minutes, when it is archived in chunks (in PostgreSQL, one segment at a time, with `archive_timeout` as a ceiling); and about 5 minutes on RDS, which ships the log at that interval. For human error, archiving is rarely the limit: by the time someone notices, the log up to the second before the mistake is already archived. What you lose, if you restore the whole database, are the legitimate writes made after the mistake.
+
+## What drives restore time
+
+The **RTO** has three parts, and none of them shows up until someone actually restores:
+
+- **Copying the base backup**: creating the new instance and copying the data. 2 TB at 500 MB/s is 4,000 s, over an hour of copying alone.
+- **Replaying the log**: if the base backup is 20 hours old and the database generates a lot of log, replay can take longer than the copy, because the database usually replays the log in a single process, while production wrote it with hundreds of connections in parallel. More frequent base backups shorten this part.
+- **Validating and switching**: checking the data, pointing the application to the new database, or copying only the fixed rows back to the original.
+
+When the mistake affects a single table, the most common path is to restore into a separate database and copy back only the affected data, without taking production down. That is what the fintech in the example should do: restore to 14:31:59 into a new database and copy the limit back only for rows the migration zeroed and nobody has changed since.
+
+## Types of backup
+
+| Type | How it works | Good for | Limit |
+|---|---|---|---|
+| **Physical + log** | Copy of the database files plus the transaction log | PITR, large databases | Restores the whole database, on the same engine version |
+| **Disk snapshot** | Instant copy of the volume, taken by the cloud | Quick checkpoints before risky changes | Only goes back to the moments a snapshot was taken; anything between two snapshots is lost |
+| **Logical** (dump) | Exports tables as statements or data | Version upgrades, restoring one table | Slow on large databases; no PITR |
+| **Delayed replica** | A replica that applies the log with a fixed delay, for example 1 hour | Undoing a recent mistake in minutes | Only covers the delay window |
+
+The **delayed replica** is a useful shortcut: with a one-hour delay, a mistaken `UPDATE` has not reached it yet. Pause replay, tell it to advance only to the second before the mistake (in PostgreSQL, the delay comes from `recovery_min_apply_delay`) and copy the data. The mistake has to be noticed within the delay window. It complements PITR rather than replacing it.
+
+## Protecting the backups themselves
+
+A backup an attacker can delete does not protect against ransomware. Backups live in **another cloud account**, with **immutable retention** in compliance mode (a lock nobody, not even the account administrator, can remove before it expires; in governance mode, anyone with the right permission still can) and a copy in another region (see [disaster recovery](../../reliability/spof-disaster-recovery/)). Backups are encrypted, and the key must survive the same disaster. That is why the copy is encrypted with a key that lives in the backup account, not the production one: a backup whose key was deleted along with the account is useless.
+
+<Pitfall title="A replica treated as a backup">
+The team turns off backups because "we have three replicas". A mistaken `DROP TABLE` reaches all three within milliseconds, and there is nothing to go back to. Replicas protect against machine failure; backups with PITR protect against human error, bugs and attacks.
+</Pitfall>
+
+<Pitfall title="A backup that was never restored">
+Backups have run every day for two years, and nobody has ever restored one. On the day they are needed, the team finds out the log had not been archived since a configuration change eight months earlier. Automate periodic restores into a separate environment, check the data and measure the time: that is how you learn the real RTO.
+</Pitfall>
+
+<Pitfall title="Backups deletable with the same credentials">
+Backups sit in the same account and can be deleted with the same credentials that administer the database. An attacker with those credentials deletes the backups before encrypting production. Keep them in another account, with immutable retention and separate access.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'PITR lets you go back to the second before a human error, without losing the rest of the day.',
+    'Restoring into a new database leaves production untouched and lets you copy only the affected data.',
+    'Immutable backups in another account survive attacks that wipe production.',
+  ]}
+  cons={[
+    'Archiving the log continuously costs storage and needs monitoring.',
+    'Restoring large databases takes hours, and the real time only shows up in testing.',
+    'Immutable retention prevents deleting data early, which conflicts with personal data deletion requests.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'PITR on every database that holds business data.',
+    'A delayed replica on large databases, where restoring from scratch takes hours.',
+    'A logical backup of critical tables before risky migrations.',
+    'Automated, periodic restores into a separate environment, with the time measured.',
+  ]}
+  avoid={[
+    'Relying on replicas as protection against human error.',
+    'Backups in the same account, with the same credentials as production.',
+    'Estimating the RTO without ever having restored.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is point-in-time recovery (PITR)?', a: 'Rebuilding the database as it was at an exact moment, starting from a base backup and replaying the archived transaction log up to that moment.' },
+    { q: 'Why do more frequent base backups reduce the RTO?', a: 'Because a restore starts from the base backup and replays all the log written since. The older the base backup, the more log to replay, and that step can take longer than the copy itself.' },
+    { q: 'Restore the whole database or only the affected data?', a: 'When the mistake hits a known part, restore into a separate database and copy back only the affected data: production stays up and the day\'s legitimate work is kept. The whole database is for when it was lost or corrupted as a whole.' },
+    { q: 'Backups run every day, but the promised RTO is 1 hour and the database is 4 TB. What do you check?', a: 'Whether anyone has restored a backup that size and how long it took. At 500 MB/s, copying 4 TB alone takes over 2 hours, before replaying the log; only a real restore shows the true RTO.' },
+  ]}
+/>
+
+<Related slugs={['reliability/spof-disaster-recovery', 'data/replication', 'databases/write-path', 'security/secrets-encryption']} />
+
+## Further reading
+
+- PostgreSQL, [*Continuous Archiving and Point-in-Time Recovery*](https://www.postgresql.org/docs/current/continuous-archiving.html): base backups, WAL archiving and recovery.
+- PostgreSQL, [*Replication settings*](https://www.postgresql.org/docs/current/runtime-config-replication.html): `recovery_min_apply_delay` and the delayed replica.
+- AWS, [*Restoring a DB instance to a specified time*](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIT.html): PITR on a managed service and the log shipped every 5 minutes.
+- AWS, [*AWS Backup Vault Lock*](https://docs.aws.amazon.com/aws-backup/latest/devguide/vault-lock.html): immutable backup retention.

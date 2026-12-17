@@ -1,0 +1,120 @@
+---
+title: Backups e recuperação a um ponto no tempo
+description: "Por que réplica não é backup, como a recuperação a um ponto no tempo usa backup base e log de transações, e o que define o tempo real de restauração."
+level: intermediate
+sidebar:
+  order: 15
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Réplicas protegem contra a perda de uma máquina, não contra um `DELETE` errado: o erro é replicado em milissegundos. Para isso existe o **backup**, e a forma mais útil é a **recuperação a um ponto no tempo** (PITR): um **backup base** periódico mais o **arquivo contínuo do log de transações**, que permite reconstruir o banco como ele estava às 14:31:59, um segundo antes do erro. O **RPO** (quanto dado se pode perder) vem da frequência com que o log é arquivado. O **RTO** (quanto tempo até voltar a operar) vem do tamanho do banco e de quanto log precisa ser reaplicado, e só se conhece de verdade restaurando.
+</TLDR>
+
+## O problema
+
+Numa fintech, uma migração roda às 14:32 com um `UPDATE` sem `WHERE` e zera o limite de crédito de 2 milhões de clientes. O banco tem duas réplicas síncronas e uma réplica em outra região; todas receberam o `UPDATE` em milissegundos. O backup diário foi feito às 3h da manhã. Restaurá-lo traz os limites de volta, mas apaga onze horas de pagamentos, cadastros e ajustes legítimos.
+
+O que o time precisava era voltar o banco exatamente para as 14:31:59 e, de preferência, só para a tabela afetada.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Recuperação a um ponto no tempo
+    accDescr: O banco gera o log de transações continuamente, que é arquivado num armazenamento de objetos imutável junto com backups base periódicos. Para restaurar, um banco novo parte do backup base mais recente e reaplica o log até o instante escolhido.
+    DB[("Banco em<br/>produção")] -->|"backup base diário"| AR[("Arquivo imutável<br/>backups e log")]
+    DB -->|"log de transações<br/>contínuo"| AR
+    AR -->|"base + log até 14:31:59"| NV[("Banco novo<br/>restaurado")]
+```
+
+1. O banco grava cada mudança no **log de transações** (WAL no PostgreSQL, binlog no MySQL) antes de aplicá-la. Esse log é copiado continuamente para um armazenamento de objetos.
+2. Periodicamente, um **backup base** (cópia física dos arquivos do banco) marca um ponto de partida.
+3. Para restaurar, cria-se um **banco novo** a partir do backup base mais recente antes do erro, e o log é reaplicado até o instante escolhido. O banco original fica intacto, para comparação.
+
+O **RPO** (quanto dado se perde) depende de quanto log ainda não foi arquivado quando o desastre acontece: segundos, quando o log é transmitido em fluxo para o arquivo; minutos, quando é arquivado em blocos (no PostgreSQL, um segmento por vez, com `archive_timeout` como teto); e cerca de 5 minutos no RDS, que envia o log nesse intervalo. Em erros humanos, o arquivamento quase nunca é o limite: quando alguém percebe o erro, o log até o segundo anterior a ele já foi arquivado. O que se perde, se você restaurar o banco inteiro, são as escritas legítimas feitas depois do erro.
+
+## O que define o tempo de restauração
+
+O **RTO** tem três parcelas, e nenhuma aparece até alguém restaurar de verdade:
+
+- **Copiar o backup base**: criar a instância nova e copiar os dados. 2 TB a 500 MB/s são 4.000 s, mais de uma hora só de cópia.
+- **Reaplicar o log**: se o backup base é de 20 horas atrás e o banco gera muito log, a reaplicação pode levar mais que a cópia, porque o banco reaplica o log quase sempre num único processo, enquanto a produção o escreveu com centenas de conexões em paralelo. Backups base mais frequentes encurtam essa parcela.
+- **Validar e trocar**: conferir os dados, apontar a aplicação para o banco novo, ou copiar só as linhas corrigidas de volta para o banco original.
+
+Quando o erro afeta uma tabela só, o caminho mais comum é restaurar num banco à parte e copiar de volta apenas os dados afetados, sem tirar a produção do ar. É o que a fintech do exemplo deveria fazer: restaurar às 14:31:59 num banco novo e copiar de volta o limite só das linhas que a migração zerou e que ninguém alterou depois.
+
+## Tipos de backup
+
+| Tipo | Como funciona | Bom para | Limite |
+|---|---|---|---|
+| **Físico + log** | Cópia dos arquivos do banco mais o log de transações | PITR, bancos grandes | Restaura o banco inteiro, na mesma versão do motor |
+| **Snapshot de disco** | Cópia instantânea do volume, feita pela nuvem | Pontos rápidos antes de mudanças arriscadas | Só volta aos instantes em que houve snapshot; o que aconteceu entre dois deles se perde |
+| **Lógico** (dump) | Exporta as tabelas como comandos ou dados | Migrar de versão, restaurar uma tabela | Lento em bancos grandes; não faz PITR |
+| **Réplica atrasada** | Réplica que aplica o log com um atraso fixo, por exemplo 1 hora | Desfazer um erro recente em minutos | Só cobre a janela do atraso |
+
+A **réplica atrasada** é um atalho útil: com uma hora de atraso, um `UPDATE` errado ainda não chegou nela. Pause a reaplicação, mande-a avançar só até o segundo anterior ao erro (no PostgreSQL, o atraso vem de `recovery_min_apply_delay`) e copie os dados. O erro precisa ser percebido dentro da janela do atraso. Ela complementa o PITR, não o substitui.
+
+## Proteger os próprios backups
+
+Um backup que o atacante consegue apagar não protege contra ransomware. Os backups ficam em **outra conta** da nuvem, com **retenção imutável** em modo compliance (um bloqueio que ninguém, nem o administrador da conta, consegue remover antes do prazo; no modo governance, quem tem permissão ainda remove) e cópia em outra região (ver [recuperação de desastres](../../reliability/spof-disaster-recovery/)). Os backups são criptografados, e a chave precisa sobreviver ao mesmo desastre. Por isso a cópia é cifrada com uma chave que vive na conta de backup, não na de produção: um backup cuja chave foi apagada junto com a conta não serve para nada.
+
+<Pitfall title="Réplica tratada como backup">
+O time desliga os backups porque "temos três réplicas". Um `DROP TABLE` errado chega às três em milissegundos, e não há para onde voltar. Réplicas protegem contra falha de máquina; backups com PITR protegem contra erro humano, bug e ataque.
+</Pitfall>
+
+<Pitfall title="Backup que nunca foi restaurado">
+Os backups rodam todo dia há dois anos, e ninguém restaurou nenhum. No dia em que precisam, descobrem que o log não era arquivado desde uma mudança de configuração, oito meses antes. Automatize restaurações periódicas num ambiente à parte, confira os dados e meça o tempo: é assim que se conhece o RTO real.
+</Pitfall>
+
+<Pitfall title="Backups apagáveis com a mesma credencial">
+Os backups ficam na mesma conta e podem ser apagados pelas mesmas credenciais que administram o banco. Um atacante com essas credenciais apaga os backups antes de criptografar a produção. Guarde-os em outra conta, com retenção imutável e acesso separado.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'PITR permite voltar ao segundo anterior a um erro humano, sem perder o resto do dia.',
+    'Restaurar num banco novo deixa a produção intacta e permite copiar só os dados afetados.',
+    'Backups imutáveis em outra conta sobrevivem a ataques que apagam a produção.',
+  ]}
+  cons={[
+    'Arquivar o log continuamente custa armazenamento e precisa de monitoramento.',
+    'Restaurar bancos grandes leva horas, e o tempo real só aparece testando.',
+    'Retenção imutável impede apagar dados antes do prazo, o que conflita com pedidos de exclusão de dados pessoais.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'PITR em todo banco que guarda dados de negócio.',
+    'Réplica atrasada em bancos grandes, onde restaurar do zero leva horas.',
+    'Backup lógico de tabelas críticas antes de migrações arriscadas.',
+    'Restauração automática e periódica num ambiente à parte, com o tempo medido.',
+  ]}
+  avoid={[
+    'Contar com réplicas como proteção contra erro humano.',
+    'Backups na mesma conta e com as mesmas credenciais da produção.',
+    'Estimar o RTO sem nunca ter restaurado.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é recuperação a um ponto no tempo (PITR)?', a: 'Reconstruir o banco como ele estava num instante exato, partindo de um backup base e reaplicando o log de transações arquivado até esse instante.' },
+    { q: 'Por que backups base mais frequentes reduzem o RTO?', a: 'Porque a restauração parte do backup base e reaplica todo o log gerado depois dele. Quanto mais antigo o backup base, mais log há para reaplicar, e essa etapa pode levar mais tempo que a própria cópia.' },
+    { q: 'Restaurar o banco inteiro ou só os dados afetados?', a: 'Quando o erro atinge uma parte conhecida, restaure num banco à parte e copie de volta só os dados afetados: a produção continua no ar e o trabalho legítimo do dia é preservado. O banco inteiro é para quando ele foi perdido ou corrompido como um todo.' },
+    { q: 'Os backups rodam todo dia, mas o RTO prometido é 1 hora e o banco tem 4 TB. O que verificar?', a: 'Se alguém já restaurou um backup desse tamanho e quanto tempo levou. A 500 MB/s, só copiar 4 TB leva mais de 2 horas, antes de reaplicar o log; só uma restauração real mostra o RTO verdadeiro.' },
+  ]}
+/>
+
+<Related slugs={['reliability/spof-disaster-recovery', 'data/replication', 'databases/write-path', 'security/secrets-encryption']} />
+
+## Para aprofundar
+
+- PostgreSQL, [*Continuous Archiving and Point-in-Time Recovery*](https://www.postgresql.org/docs/current/continuous-archiving.html): backup base, arquivamento do WAL e recuperação.
+- PostgreSQL, [*Replication settings*](https://www.postgresql.org/docs/current/runtime-config-replication.html): `recovery_min_apply_delay` e a réplica atrasada.
+- AWS, [*Restoring a DB instance to a specified time*](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIT.html): PITR num serviço gerenciado e o envio do log a cada 5 minutos.
+- AWS, [*AWS Backup Vault Lock*](https://docs.aws.amazon.com/aws-backup/latest/devguide/vault-lock.html): retenção imutável de backups.
