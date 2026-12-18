@@ -250,5 +250,9 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'PITR', def: 'Point-in-time recovery: rebuilding the database as it was at an exact moment, from a base backup and the archived transaction log.', see: 'data/backup-pitr' },
     { term: 'Delayed replica', def: 'A replica that applies the log with a fixed delay, so a recent mistake can be undone before it reaches it.', see: 'data/backup-pitr' },
     { term: 'Egress control', def: 'Denying outbound connections from each service by default and allowing only the destinations it needs, logging denied attempts.', see: 'security/network-segmentation' },
+    { term: 'Audience (aud)', def: 'A token claim naming who is meant to accept it; the API checks that its own identifier is there.', see: 'security/oidc-tokens' },
+    { term: 'Refresh token rotation', def: 'Each use of a refresh token returns a new one and invalidates the previous one, making reuse of a stolen token detectable.', see: 'security/oidc-tokens' },
+    { term: 'Relationship tuple', def: 'A record of the form object#relation@subject used in ReBAC to derive permissions by walking a graph.', see: 'security/fine-grained-authorization' },
+    { term: 'New enemy problem', def: 'A permission check using data from before a revocation, letting someone see content created after they lost access.', see: 'security/fine-grained-authorization' },
   ]}
 />

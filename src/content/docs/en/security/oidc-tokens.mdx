@@ -1,0 +1,151 @@
+---
+title: OIDC and tokens in practice
+description: "ID tokens, access tokens and refresh tokens, JWT validation, key rotation, browser tokens with a BFF, SSO logout and identity between services."
+level: intermediate
+sidebar:
+  order: 10
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+OpenID Connect hands out three tokens with different recipients. The **ID token** tells the application who signed in and never goes to an API. The **access token** is for the API, which validates it by checking the issuer, **audience**, expiry, algorithm and signature against the provider's public keys. The **refresh token** only ever goes back to the provider, and should be rotated on every use. In browser applications, the safest pattern is a **BFF**, which keeps the tokens on the server and gives the browser only a cookie.
+</TLDR>
+
+## The problem
+
+An online course platform has an SPA (single-page application, running entirely in the browser) and several APIs, all using the same identity provider. The SPA keeps access and refresh tokens in `localStorage`. The certificates API checks the token's signature, but not whom it was issued for. A compromised ad script reads `localStorage` and takes the refresh token, valid for 30 days. With it, the attacker mints new access tokens at will, and the certificates API even accepts tokens issued for another of the company's applications.
+
+None of this is a protocol flaw. These are three implementation decisions: where to keep the tokens, what to validate and how long a stolen token stays useful. The overview of OAuth and OIDC is in [authentication and authorization](../authn-authz/); this note covers the details where systems usually go wrong.
+
+## Three tokens, three recipients
+
+| Token | For whom | What it says | Typical lifetime |
+|---|---|---|---|
+| **ID token** | The application that ran the login | Who the user is, when and how they signed in | Minutes; used once |
+| **Access token** | The API named in the audience | What the client may do (scopes) on whose behalf | 5 to 15 minutes |
+| **Refresh token** | Only the identity provider | Nothing readable; used to request new access tokens | Hours to weeks, rotated |
+
+The ID token's audience is the application itself. Sending it to an API is a common mistake, and an API that accepts it is treating as a credential something that was never issued to it.
+
+**Scopes** (`orders:read`) say what the user allowed the client to do on their behalf, not what the user is allowed to do. The question "is this order theirs?" still belongs to the API (see [fine-grained authorization](../fine-grained-authorization/)).
+
+## Validating an access token
+
+When the access token is a JWT, the API validates it on its own, in this order (if it is opaque, it asks the provider through introspection, RFC 7662):
+
+1. **Algorithm**: accepts only the algorithms on its list, never whatever the token header asks for. That closes the door on unsigned tokens (`alg: none`) and on switching RS256 to HS256, where the attacker signs with the provider's public key as if it were a shared secret.
+2. **Key**: picks the public key by the `kid` identifier in the header, from the key set the provider publishes (JWKS), fetched from the address configured for the expected issuer and never from a URL carried in the token itself. Then it checks the signature.
+3. **Issuer** (`iss`): equal, character for character, to the expected provider.
+4. **Audience** (`aud`): contains this API's identifier. That is what keeps a token issued for another application from working here.
+5. **Validity window** (`exp`, `nbf`): with a small clock tolerance, 30 to 60 s.
+6. **Type** (`typ`): `at+jwt` when the provider issues it. This tells access tokens apart from ID tokens even when the audience matches.
+
+The API caches the JWKS and only fetches it again when an unknown `kid` shows up, with a rate limit so that tokens forged with random `kid` values do not turn into a flood of calls to the provider.
+
+## Key rotation
+
+The provider changes its signing key periodically, and the change follows an order:
+
+1. Publish the new key in the JWKS, without using it yet.
+2. Wait for the APIs' caches to refresh, usually hours.
+3. Start signing with the new key.
+4. Keep the old key published until the last token signed with it expires.
+
+Skipping step 2 makes APIs that do not refetch the JWKS on a new `kid` reject valid tokens until their cache expires. Skipping step 4 makes the APIs reject still-valid access tokens signed with the old key.
+
+## Refresh tokens: rotation and reuse
+
+With **rotation**, each use of a refresh token returns a new one and invalidates the previous one. If an already-used token shows up again, someone has a copy: the legitimate client and the attacker are racing on the same chain. The provider then revokes the whole chain, and the user has to sign in again. For public clients (those that cannot keep a secret, such as SPAs and mobile apps), current OAuth best practice (RFC 9700) requires rotation or sender-constrained tokens.
+
+A **sender-constrained** token carries the thumbprint of a client public key, and the API only accepts it together with proof that the caller holds the matching private key. With **DPoP**, the client signs a small proof on every request, covering the method, URL and time. With **mTLS**, the binding is to the client's TLS certificate, which suits server-to-server calls. Stealing the token without the key is not enough.
+
+## Tokens in the browser: BFF
+
+```mermaid
+flowchart LR
+    accTitle: Backend for Frontend with tokens on the server
+    accDescr: The browser talks to the BFF using an HttpOnly session cookie and is redirected to the identity provider only to sign in. The BFF exchanges the code for tokens, keeps them on the server, refreshes them and calls the APIs with the access token. No token reaches the browser.
+    NV(["Browser"]) -->|"HttpOnly cookie"| BF["BFF<br/>keeps the tokens"]
+    NV -.->|"redirect to sign in"| IDP["Identity<br/>provider"]
+    BF -->|"code exchange, refresh"| IDP
+    BF -->|"access token"| AP["APIs"]
+```
+
+In the **BFF** (*backend for frontend*) pattern, a small server belonging to the application drives the login (the user types the password at the provider, and the BFF exchanges the code for tokens), keeps the tokens and calls the APIs. The browser gets only a session cookie that is `HttpOnly` (unreadable by JavaScript), `Secure` (sent only over HTTPS) and `SameSite` (not sent on requests triggered by other sites). Since the cookie rides along on every request, the BFF also needs CSRF protection, such as requiring a custom header on calls. A malicious script can still act while the page is open, but it cannot take away a token to use from elsewhere for weeks. It is the pattern the OAuth working group's draft best practice recommends for browser applications handling sensitive data (same name as the [BFF](../../architecture/bff/) pattern; here its job is to hold the tokens).
+
+## SSO and logout
+
+With single sign-on (SSO), there are two sessions: the identity provider's and each application's. Signing out of one application deletes only its session; on the next visit, the provider recognizes the user and signs them in again without a password. A real logout:
+
+- **Ends the session at the provider**, redirecting the user to the provider's logout endpoint.
+- **Notifies the other applications**: with *back-channel logout*, the provider sends each application, server to server, a signed logout token identifying the user and session (`sid`); the application validates it like an ID token and deletes the local session. Serverless SPAs never receive it.
+- **Revokes the refresh token** at the provider (RFC 7009); otherwise it keeps minting access tokens after logout.
+- **Lives with the remaining access token**: an access token already issued stays valid until it expires, which is why it lasts minutes.
+
+## Between services
+
+When a service calls another on its own behalf, it uses **client credentials** or the platform's workload identity (see [zero trust](../zero-trust/)). When it calls on the user's behalf, forwarding the same access token down the whole chain spreads a broad credential and forces each service to accept an audience that is not its own. **Token exchange** (RFC 8693) lets it ask the provider for a new token, with the same user, an audience of only the next service and narrower scopes.
+
+<Pitfall title="Audience not validated">
+The API checks signature and expiry, but not the `aud` claim. Any token from the same provider gets through, including those issued for other applications, and a service with small permissions becomes the entry point to bigger ones. Always validate the audience, and give each API its own identifier.
+</Pitfall>
+
+<Pitfall title="A refresh token in localStorage">
+The SPA keeps the refresh token where any script on the page can read it. An XSS (script injected into the page) or a compromised third-party library takes the token, which mints access tokens for weeks from somewhere else. Use a BFF, or at least rotation with reuse detection and sender-constrained tokens.
+</Pitfall>
+
+<Pitfall title="Key rotation that breaks logins">
+The provider starts signing with a new key the same minute it publishes it. The APIs, with the JWKS cached for hours, reject every new token, and API calls fail en masse right after sign-in. Publish the key before using it, and let the APIs fetch the JWKS again when they see an unknown `kid`.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Local access token validation, without calling the provider on every request.',
+    'Refresh token rotation turns a theft into a detectable event.',
+    'The BFF keeps tokens out of reach of scripts in the browser.',
+  ]}
+  cons={[
+    'Many validation details, and each one forgotten opens a hole.',
+    'Self-contained access tokens stay valid until they expire, even after logout.',
+    'The BFF adds a server with sessions to an application that could otherwise be static.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Mature OIDC and JWT libraries, configured with an algorithm list, issuer and audience.',
+    'A BFF for browser applications that handle sensitive data.',
+    'Refresh token rotation with reuse detection for public clients.',
+    'Token exchange to call services on the user\'s behalf with reduced scope.',
+  ]}
+  avoid={[
+    'Sending the ID token to APIs.',
+    'Keeping refresh tokens in localStorage.',
+    'Forwarding the same broad access token down the whole chain of services.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is a token\'s audience (aud) claim?', a: 'The identifier of whoever is meant to accept the token. The API checks that its own identifier is there, which prevents using a token issued for another application.' },
+    { q: 'Why rotate the refresh token on every use?', a: 'So a stolen token has a short life and the theft becomes detectable: if a used token reappears, the provider knows there is a copy and revokes the whole chain.' },
+    { q: 'Tokens in the SPA or in a BFF?', a: 'In a BFF, when the application handles sensitive data: the tokens stay on the server and the browser gets only an HttpOnly cookie. In the SPA, any script on the page can take the tokens.' },
+    { q: 'The user clicks sign out, but on returning gets in without typing a password. What happened?', a: 'The application deleted only its own session; the session at the identity provider stayed active. Logout has to redirect to the provider\'s logout endpoint, and back-channel logout notifies the other applications.' },
+  ]}
+/>
+
+<Related slugs={['security/authn-authz', 'security/fine-grained-authorization', 'architecture/bff', 'security/zero-trust']} />
+
+## Further reading
+
+- OpenID Foundation, [*OpenID Connect Core 1.0*](https://openid.net/specs/openid-connect-core-1_0.html): the ID token and how to validate it.
+- OpenID Foundation, [*OpenID Connect RP-Initiated Logout 1.0*](https://openid.net/specs/openid-connect-rpinitiated-1_0.html): the provider's logout endpoint.
+- OpenID Foundation, [*OpenID Connect Back-Channel Logout 1.0*](https://openid.net/specs/openid-connect-backchannel-1_0.html): logout notified server to server.
+- IETF, [*RFC 8725: JSON Web Token Best Current Practices*](https://www.rfc-editor.org/rfc/rfc8725): algorithm allowlists, audience and other precautions.
+- IETF, [*RFC 9700: Best Current Practice for OAuth 2.0 Security*](https://www.rfc-editor.org/rfc/rfc9700): refresh token rotation and sender-constrained tokens.
+- IETF, [*RFC 9449: DPoP*](https://www.rfc-editor.org/rfc/rfc9449) and [*RFC 8705: OAuth 2.0 Mutual-TLS*](https://www.rfc-editor.org/rfc/rfc8705): the two ways to bind a token to its sender.
+- IETF, [*OAuth 2.0 for Browser-Based Applications*](https://datatracker.ietf.org/doc/draft-ietf-oauth-browser-based-apps/): the BFF pattern and the alternatives.
+- IETF, [*RFC 8693: OAuth 2.0 Token Exchange*](https://www.rfc-editor.org/rfc/rfc8693): new tokens for calls on the user's behalf.

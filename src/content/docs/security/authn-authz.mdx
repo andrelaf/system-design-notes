@@ -53,7 +53,7 @@ sequenceDiagram
     API->>API: valida assinatura, emissor,<br/>audiência e validade
 ```
 
-O diagrama mostra o fluxo Authorization Code. A aplicação manda o usuário ao provedor de identidade, que cuida do login e devolve um código de uso único. A aplicação troca esse código por tokens e chama a API com o access token, que a API valida localmente. O **PKCE** (Proof Key for Code Exchange) protege a troca: a aplicação cria um segredo aleatório no início, e só quem tem esse segredo consegue trocar o código por tokens.
+O diagrama mostra o fluxo Authorization Code. A aplicação manda o usuário ao provedor de identidade, que cuida do login e devolve um código de uso único. A aplicação troca esse código por tokens e chama a API com o access token, que a API valida localmente. O **PKCE** (Proof Key for Code Exchange) protege a troca: a aplicação cria um segredo aleatório no início, e só quem tem esse segredo consegue trocar o código por tokens. Validação de tokens, armazenamento no navegador e logout estão em [OIDC e tokens na prática](../oidc-tokens/).
 
 Fluxos recomendados hoje:
 
@@ -72,7 +72,7 @@ Fluxos recomendados hoje:
 | **ABAC** | Atributos do usuário, recurso e contexto | "Aprovar se valor < limite do usuário e horário comercial" | Regras finas e contextuais |
 | **ReBAC** | Relações entre entidades | "Pode editar se for membro da pasta que contém o documento" | Compartilhamento estilo Google Drive |
 
-Em arquiteturas maiores, a decisão sai do código e vai para um **motor de políticas** (OPA, Cedar, sistemas no estilo Zanzibar): os serviços perguntam "pode?" e recebem sim ou não, com políticas versionadas e auditáveis.
+Em arquiteturas maiores, a decisão sai do código e vai para um **motor de políticas** (OPA, Cedar, sistemas no estilo Zanzibar): os serviços perguntam "pode?" e recebem sim ou não, com políticas versionadas e auditáveis (ver [autorização granular](../fine-grained-authorization/)).
 
 ## Onde aplicar
 

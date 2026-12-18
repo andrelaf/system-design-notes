@@ -1,0 +1,130 @@
+---
+title: Fine-grained authorization
+description: "When roles are not enough: RBAC, ABAC and ReBAC in practice, policy engines, the problem of listing what a user can see and permission consistency."
+level: advanced
+sidebar:
+  order: 11
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Per-organization roles answer "who administers"; they do not answer "Ana can edit this document because she is an editor of the folder it lives in". When access depends on **relationships** (owner, member, parent folder) or **attributes** (amount, region, time of day), the decision leaves the scattered code and moves to a **policy engine**, which answers "allowed?" with versioned rules. The hard problems sit around it: **listing** what someone can see without checking item by item, keeping permissions **consistent** with content and paying little latency on every request.
+</TLDR>
+
+## The problem
+
+A document tool for companies started with three roles per workspace: admin, editor and viewer. Customers began asking for per-folder sharing, external guests on a single document and folders that inherit access from the folder above. The team responded by creating roles like `editor-folder-1832` and scattering `if` statements across 40 endpoints. There are now 9,000 roles, each endpoint checks differently, and the "my documents" screen takes 4 s because it fetches everything and filters in memory.
+
+The system does not need more roles. It needs a model that expresses relationships, a single place that decides and a way to list without checking document by document.
+
+## Three models
+
+The [authentication and authorization](../authn-authz/) note introduces the three models; the focus here is where each one breaks.
+
+| Model | The rule talks about | Example | Where it breaks |
+|---|---|---|---|
+| **RBAC** | Roles assigned to the user | "Workspace admins manage members" | Per-resource access becomes role explosion |
+| **ABAC** | Attributes of the user, the resource and the context | "Confidential documents only open on the corporate network" | Hard to answer "who has access to X?" |
+| **ReBAC** | Relationships between objects | "Editors of the containing folder can edit the document" | Requires storing and querying a relationship graph |
+
+In practice, they combine. ReBAC handles sharing and inheritance, roles become relationships (a workspace admin is just another relationship), and ABAC conditions refine the result ("only from the corporate network").
+
+## Zanzibar-style ReBAC
+
+Google's authorization system, described in the Zanzibar paper, stores permissions as **relationship tuples**. Each tuple reads `object#relation@subject`: `document:plan#parent@folder:q4` (folder q4 is the plan's parent) and `folder:q4#editor@user:ana` (Ana is an editor of q4). A **schema** says how relationships compose: "a document's editor is whoever is its editor or an editor of the parent folder". To answer "can Ana edit the plan?", the engine walks the graph: plan, folder q4, Ana.
+
+Sharing a document becomes writing a tuple, not creating a role. Open-source systems such as OpenFGA and SpiceDB follow this model.
+
+## Where the decision happens
+
+```mermaid
+flowchart LR
+    accTitle: Authorization decision with a policy engine
+    accDescr: The user sends a request to the service, which asks the policy engine whether the action is allowed. The engine decides using the policies, versioned in a repository, and the stored relationships. When someone shares a document, the service writes the new relationship through the engine. Every decision goes to an audit log.
+    US(["User"]) --> SV["Service<br/>enforcement point"]
+    SV -->|"can edit?"| MP["Policy<br/>engine"]
+    PO[("Versioned<br/>policies")] --> MP
+    MP <--> RL[("Relationships")]
+    SV -.->|"shared: writes relationship"| MP
+    MP -.-> AU[["Decision<br/>log"]]
+```
+
+The service remains the **enforcement point** (PEP, *policy enforcement point*): it is the one that asks and the one that refuses. The **policy engine** is the decision point (PDP, *policy decision point*) and only decides. Policies live in a repository, go through review and have tests with tables of cases ("a guest cannot delete", "the owner can always read"). Every decision goes to an audit log, with user, action, resource, result and policy version.
+
+The engine can run in two ways. **Embedded** in the service, as a library or next to it (OPA as a sidecar, Cedar as a library), it decides in microseconds as a library, or under 1 ms as a sidecar, but it has to be given the data the rule depends on. **Central** (OpenFGA, SpiceDB), it stores the relationships and answers over the network, in a few milliseconds, with caching.
+
+## Listing what a user can see
+
+Checking one document is easy. Building the "my documents" screen, paginated and sorted, is the hard problem. There are three paths:
+
+- **Ask the engine for the list**: it returns the IDs the user can see, and the database fetches those IDs. Works up to a few thousand permissions per user.
+- **Filter after fetching**: the naive path, which returns incomplete pages (see the pitfall below).
+- **Turn the policy into a filter**: the engine translates the rule into a query condition ("user's workspace and folder in this list"), a technique called **partial evaluation** that OPA and Cedar offer, and the database filters and paginates. This is the path for large lists, but it only works for rules that can become a filter.
+
+Many systems combine them: a coarse filter in the database (only documents in the user's workspace) and the fine-grained check on what remains. This only works when the fine check rarely denies; the API then fetches a few extra items to fill the page.
+
+## Permission consistency
+
+The Zanzibar paper calls this case the **new enemy problem**: Ana removes Bruno from a folder and then puts a confidential document in it. If Bruno's check uses a replica that has not yet seen the removal, he sees the document. Zanzibar's solution is a **consistency token**: when the document is written, the system records the permissions version at that moment, and checks on it use data at least as fresh as that version. Since Bruno's removal happened before the document was written, any version at or after it already includes the removal. The paper calls this token a **zookie**; SpiceDB calls it a ZedToken.
+
+The same care applies to decision caches. An "allowed" cached for 5 minutes means a revocation takes up to 5 minutes to take effect. That is usually acceptable for reading a dashboard and unacceptable when removing a fired employee. For the second case, invalidate the cache on every relationship change, or key the cache by permission version so a revocation produces a new version.
+
+<Pitfall title="Filtering after paginating">
+The API fetches 20 documents, drops the ones the user cannot see and returns 3. The user assumes only 3 exist, the next page repeats the problem, and the displayed total reveals how many forbidden documents there are. Filter before paginating, with the engine's list or with the policy turned into a filter.
+</Pitfall>
+
+<Pitfall title="Orphaned relationships">
+An employee leaves and is removed from the identity provider, but the tuples making them an editor of 300 folders are still there. If the account is reactivated or the identifier reused, all the access comes back. Remove relationships in the same process that offboards the person, and periodically review relationships pointing to users who no longer exist. Use immutable identifiers (the provider's `sub`), never the email.
+</Pitfall>
+
+<Pitfall title="A rule enforced only in the UI">
+The delete button disappears for guests, but the delete API only checks that the user is signed in. Any guest with the document ID can delete it. The decision is enforced in the service, on every read and write; the UI only reflects what the service already decides. It is the broken function level authorization (BFLA) of the OWASP API Top 10.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Sharing and inheritance expressed as relationships, without role explosion.',
+    'A single place decides, with policies that are reviewed, tested and auditable.',
+    'Answers to "who has access to X?" for audits and compliance.',
+  ]}
+  cons={[
+    'One more component in every request path, with its own latency and availability.',
+    'Listing what the user can see needs a dedicated design.',
+    'Relationships have to stay in sync with the rest of the system.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Per-resource sharing, external guests or folder and project inheritance.',
+    'Many services that must enforce the same access rules.',
+    'Audit requirements about who accessed what and why.',
+  ]}
+  avoid={[
+    'Systems with a few stable roles, where RBAC inside the service is enough.',
+    'Long-lived decision caches when revocations must take effect immediately.',
+    'A central engine with no plan for when it is slow or down.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is ReBAC?', a: 'Relationship-based access control: permission is derived from relationships between objects, such as "editor of the folder that contains the document", stored as tuples and walked as a graph.' },
+    { q: 'Why is listing what a user can see harder than checking one item?', a: 'Because the list has to be filtered before pagination and sorting. Checking item by item after the query returns incomplete pages and does not scale.' },
+    { q: 'Embedded or central policy engine?', a: 'Embedded decides in microseconds, but has to be given the rule\'s data. Central stores the relationships and answers for every service, at the cost of a network call and one more component to keep available.' },
+    { q: 'Ana removes Bruno from a folder and right after adds a confidential document. Bruno can see it. Why?', a: 'The check used permission data from before the removal, such as a lagging replica or a cache. It is the new enemy problem; the fix is to require the check to use permissions at least as fresh as the document\'s write.' },
+  ]}
+/>
+
+<Related slugs={['security/authn-authz', 'security/oidc-tokens', 'security/multi-tenancy', 'data/replication']} />
+
+## Further reading
+
+- Ruoming Pang et al., [*Zanzibar: Google's Consistent, Global Authorization System*](https://research.google/pubs/zanzibar-googles-consistent-global-authorization-system/) (USENIX ATC, 2019): tuples, schema and the new enemy problem.
+- NIST, [*SP 800-162: Guide to Attribute Based Access Control*](https://csrc.nist.gov/pubs/sp/800/162/upd2/final): ABAC definition and components.
+- OpenFGA, [*Concepts*](https://openfga.dev/docs/concepts) and [*Relationship queries*](https://openfga.dev/docs/interacting/relationship-queries): ReBAC in practice, checks and listing.
+- Open Policy Agent, [*documentation*](https://www.openpolicyagent.org/docs/): policy as code in an embedded engine.
+- Cedar, [*documentation*](https://docs.cedarpolicy.com/): a policy language covering RBAC and ABAC.

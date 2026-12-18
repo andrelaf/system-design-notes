@@ -1,0 +1,130 @@
+---
+title: Autorização granular
+description: "Quando os papéis não bastam: RBAC, ABAC e ReBAC na prática, motores de políticas, o problema de listar o que se pode ver e a consistência das permissões."
+level: advanced
+sidebar:
+  order: 11
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Papéis por organização resolvem "quem administra"; eles não resolvem "Ana pode editar este documento porque é editora da pasta onde ele está". Quando o acesso depende de **relações** (dono, membro, pasta pai) ou de **atributos** (valor, região, horário), a decisão sai do código espalhado e vai para um **motor de políticas**, que responde "pode?" com regras versionadas. Os problemas difíceis estão em volta: **listar** o que alguém pode ver sem checar item por item, manter as permissões **consistentes** com o conteúdo e pagar pouca latência em cada requisição.
+</TLDR>
+
+## O problema
+
+Uma ferramenta de documentos para empresas começou com três papéis por espaço de trabalho: administrador, editor e leitor. Os clientes passaram a pedir compartilhamento por pasta, convidados externos em um documento só e pastas que herdam o acesso da pasta de cima. O time respondeu criando papéis como `editor-pasta-1832` e espalhando `if`s por 40 endpoints. Hoje há 9 mil papéis, cada endpoint confere de um jeito, e a tela "meus documentos" leva 4 s porque busca tudo e filtra na memória.
+
+O sistema não precisa de mais papéis. Precisa de um modelo que expresse relações, de um lugar único que decida e de uma forma de listar sem checar documento por documento.
+
+## Três modelos
+
+A nota de [autenticação e autorização](../authn-authz/) apresenta os três modelos; aqui o foco é onde cada um quebra.
+
+| Modelo | A regra fala de | Exemplo | Onde quebra |
+|---|---|---|---|
+| **RBAC** | Papéis atribuídos ao usuário | "Admin do espaço gerencia membros" | Acesso por recurso vira explosão de papéis |
+| **ABAC** | Atributos do usuário, do recurso e do contexto | "Documento confidencial só abre na rede da empresa" | Difícil responder "quem tem acesso a X?" |
+| **ReBAC** | Relações entre objetos | "Edita quem é editor da pasta que contém o documento" | Exige guardar e consultar um grafo de relações |
+
+Na prática, eles se combinam. O ReBAC cuida do compartilhamento e da herança, os papéis viram relações (o admin do espaço é só mais uma relação), e condições de ABAC refinam o resultado ("só da rede da empresa").
+
+## ReBAC no estilo Zanzibar
+
+O sistema de autorização do Google, descrito no artigo Zanzibar, guarda as permissões como **tuplas de relação**. Cada tupla se lê `objeto#relação@sujeito`: `documento:plano#pai@pasta:q4` (a pasta q4 é pai do plano) e `pasta:q4#editor@usuário:ana` (Ana é editora da q4). Um **esquema** diz como as relações se compõem: "editor de um documento é quem é editor dele ou editor da pasta pai". Para responder "Ana pode editar o plano?", o motor percorre o grafo: plano, pasta q4, Ana.
+
+Compartilhar um documento passa a ser gravar uma tupla, não criar um papel. Sistemas de código aberto como OpenFGA e SpiceDB seguem esse modelo.
+
+## Onde a decisão acontece
+
+```mermaid
+flowchart LR
+    accTitle: Decisão de autorização com motor de políticas
+    accDescr: O usuário faz uma requisição ao serviço, que pergunta ao motor de políticas se a ação é permitida. O motor decide com as políticas, versionadas em repositório, e com as relações guardadas. Quando alguém compartilha um documento, o serviço grava a nova relação pelo motor. Cada decisão vai para um registro de auditoria.
+    US(["Usuário"]) --> SV["Serviço<br/>ponto de aplicação"]
+    SV -->|"pode editar?"| MP["Motor de<br/>políticas"]
+    PO[("Políticas<br/>versionadas")] --> MP
+    MP <--> RL[("Relações")]
+    SV -.->|"compartilhou: grava relação"| MP
+    MP -.-> AU[["Registro de<br/>decisões"]]
+```
+
+O serviço continua sendo o **ponto de aplicação** (PEP, *policy enforcement point*): é ele que pergunta e que recusa. O **motor de políticas** é o ponto de decisão (PDP, *policy decision point*) e só decide. As políticas ficam num repositório, passam por revisão e têm testes com tabelas de casos ("convidado não exclui", "dono sempre lê"). Cada decisão vai para um registro de auditoria, com usuário, ação, recurso, resultado e versão da política.
+
+O motor pode rodar de dois jeitos. **Embutido** no serviço, como biblioteca ou ao lado dele (OPA como sidecar, Cedar como biblioteca), ele decide em microssegundos como biblioteca, ou abaixo de 1 ms como sidecar, mas precisa receber os dados de que a regra depende. **Central** (OpenFGA, SpiceDB), ele guarda as relações e responde pela rede, em alguns milissegundos, com cache.
+
+## Listar o que se pode ver
+
+Checar um documento é fácil. Montar a tela "meus documentos", paginada e ordenada, é o problema difícil. Há três caminhos:
+
+- **Pedir a lista ao motor**: ele devolve os IDs que o usuário pode ver, e o banco busca esses IDs. Funciona até alguns milhares de permissões por usuário.
+- **Filtrar depois de buscar**: o caminho ingênuo, que devolve páginas incompletas (ver o pitfall abaixo).
+- **Traduzir a política em filtro**: o motor transforma a regra numa condição para a consulta ("espaço do usuário e pasta em tal lista"), técnica chamada **avaliação parcial**, que OPA e Cedar oferecem, e o banco filtra e pagina. É o caminho para listas grandes, mas só serve para regras que viram filtro.
+
+Muitos sistemas combinam: um filtro grosso no banco (só documentos do espaço do usuário) e a checagem fina no que sobra. Isso só funciona quando a checagem fina raramente recusa; a API então busca alguns itens a mais para completar a página.
+
+## Consistência das permissões
+
+O artigo do Zanzibar chama de **problema do novo inimigo** o caso: Ana tira Bruno da pasta e, em seguida, coloca nela um documento sigiloso. Se a checagem de Bruno usar uma réplica que ainda não viu a remoção, ele vê o documento. A solução do Zanzibar é um **token de consistência**: ao gravar o documento, o sistema guarda a versão das permissões naquele momento, e as checagens sobre ele usam dados pelo menos tão novos quanto essa versão. Como a remoção de Bruno aconteceu antes da gravação do documento, qualquer versão igual ou posterior já a inclui. O artigo chama esse token de **zookie**; o SpiceDB o chama de ZedToken.
+
+O mesmo cuidado vale para caches de decisão. Um "pode" guardado por 5 minutos significa que uma revogação leva até 5 minutos para valer. Isso costuma ser aceitável para leitura de um painel e inaceitável para a remoção de um funcionário demitido. Para o segundo caso, invalide o cache a cada mudança de relação ou use como chave do cache a versão das permissões, de modo que uma revogação gere uma versão nova.
+
+<Pitfall title="Filtrar depois de paginar">
+A API busca 20 documentos, descarta os que o usuário não pode ver e devolve 3. O usuário acha que só existem 3, a próxima página repete o problema, e o total exibido revela quantos documentos proibidos existem. Filtre antes de paginar, com a lista do motor ou com a política traduzida em filtro.
+</Pitfall>
+
+<Pitfall title="Relações órfãs">
+Um funcionário sai da empresa e é removido do provedor de identidade, mas as tuplas que o fazem editor de 300 pastas continuam lá. Se a conta for reativada ou o identificador reaproveitado, o acesso volta inteiro. Remova as relações no mesmo processo que desliga a pessoa, e revise periodicamente relações de usuários inexistentes. Use identificadores imutáveis (o `sub` do provedor), nunca o e-mail.
+</Pitfall>
+
+<Pitfall title="Regra só na interface">
+O botão de excluir some para convidados, mas a API de exclusão confere apenas se o usuário está logado. Qualquer convidado com o ID do documento o exclui. A decisão vale no serviço, em toda leitura e escrita; a interface só reflete o que o serviço já decide. É a falha de autorização em nível de função (BFLA) do OWASP API Top 10.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Compartilhamento e herança expressos como relações, sem explosão de papéis.',
+    'Um lugar só decide, com políticas revisadas, testadas e auditáveis.',
+    'Respostas a "quem tem acesso a X?" para auditoria e conformidade.',
+  ]}
+  cons={[
+    'Mais um componente no caminho de cada requisição, com latência e disponibilidade próprias.',
+    'Listar o que o usuário pode ver exige um desenho específico.',
+    'Relações precisam ser mantidas em sincronia com o resto do sistema.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Compartilhamento por recurso, convidados externos ou herança de pastas e projetos.',
+    'Muitos serviços que precisam aplicar as mesmas regras de acesso.',
+    'Exigência de auditoria sobre quem acessou o quê e por quê.',
+  ]}
+  avoid={[
+    'Sistemas com poucos papéis estáveis, em que RBAC no próprio serviço resolve.',
+    'Cache longo de decisões quando revogações precisam valer na hora.',
+    'Motor central sem plano para quando ele estiver lento ou fora do ar.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é ReBAC?', a: 'Controle de acesso baseado em relações: a permissão é deduzida de relações entre objetos, como "editor da pasta que contém o documento", guardadas como tuplas e percorridas como um grafo.' },
+    { q: 'Por que listar o que o usuário pode ver é mais difícil que checar um item?', a: 'Porque a lista precisa ser filtrada antes da paginação e da ordenação. Checar item por item depois da busca devolve páginas incompletas e não escala.' },
+    { q: 'Motor de políticas embutido ou central?', a: 'Embutido decide em microssegundos, mas precisa receber os dados da regra. Central guarda as relações e responde para todos os serviços, ao custo de uma chamada de rede e de mais um componente para manter disponível.' },
+    { q: 'Ana remove Bruno de uma pasta e logo depois adiciona um documento sigiloso. Bruno consegue vê-lo. Por quê?', a: 'A checagem usou dados de permissão anteriores à remoção, como uma réplica atrasada ou um cache. É o problema do novo inimigo; a solução é exigir que a checagem use permissões pelo menos tão novas quanto a escrita do documento.' },
+  ]}
+/>
+
+<Related slugs={['security/authn-authz', 'security/oidc-tokens', 'security/multi-tenancy', 'data/replication']} />
+
+## Para aprofundar
+
+- Ruoming Pang et al., [*Zanzibar: Google's Consistent, Global Authorization System*](https://research.google/pubs/zanzibar-googles-consistent-global-authorization-system/) (USENIX ATC, 2019): tuplas, esquema e o problema do novo inimigo.
+- NIST, [*SP 800-162: Guide to Attribute Based Access Control*](https://csrc.nist.gov/pubs/sp/800/162/upd2/final): definição e componentes do ABAC.
+- OpenFGA, [*Concepts*](https://openfga.dev/docs/concepts) e [*Relationship queries*](https://openfga.dev/docs/interacting/relationship-queries): ReBAC na prática, checagem e listagem.
+- Open Policy Agent, [*documentação*](https://www.openpolicyagent.org/docs/): políticas como código num motor embutido.
+- Cedar, [*documentação*](https://docs.cedarpolicy.com/): linguagem de políticas com RBAC e ABAC.

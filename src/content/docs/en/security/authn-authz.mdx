@@ -53,7 +53,7 @@ sequenceDiagram
     API->>API: validate signature, issuer,<br/>audience and expiry
 ```
 
-The diagram shows the Authorization Code flow. The application sends the user to the identity provider, which handles login and returns a one-time code. The application exchanges that code for tokens and calls the API with the access token, which the API validates locally. **PKCE** (Proof Key for Code Exchange) protects the exchange: the application creates a random secret at the start, and only the holder of that secret can trade the code for tokens.
+The diagram shows the Authorization Code flow. The application sends the user to the identity provider, which handles login and returns a one-time code. The application exchanges that code for tokens and calls the API with the access token, which the API validates locally. **PKCE** (Proof Key for Code Exchange) protects the exchange: the application creates a random secret at the start, and only the holder of that secret can trade the code for tokens. Token validation, browser storage and logout are covered in [OIDC and tokens in practice](../oidc-tokens/).
 
 Recommended flows today:
 
@@ -72,7 +72,7 @@ Recommended flows today:
 | **ABAC** | Attributes of user, resource and context | "Approve if amount < the user's limit and during business hours" | Fine-grained, contextual rules |
 | **ReBAC** | Relationships between entities | "Can edit if a member of the folder containing the document" | Google Drive-style sharing |
 
-In larger architectures, the decision moves out of code into a **policy engine** (OPA, Cedar, Zanzibar-style systems): services ask "may I?" and get yes or no, with versioned, auditable policies.
+In larger architectures, the decision moves out of code into a **policy engine** (OPA, Cedar, Zanzibar-style systems): services ask "may I?" and get yes or no, with versioned, auditable policies (see [fine-grained authorization](../fine-grained-authorization/)).
 
 ## Where to enforce
 

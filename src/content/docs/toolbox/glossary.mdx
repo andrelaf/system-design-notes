@@ -250,5 +250,9 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'PITR', def: 'Recuperação a um ponto no tempo: reconstruir o banco como estava num instante exato, a partir de um backup base e do log de transações arquivado.', see: 'data/backup-pitr' },
     { term: 'Réplica atrasada', def: 'Réplica que aplica o log com um atraso fixo, permitindo desfazer um erro recente antes que ele chegue a ela.', see: 'data/backup-pitr' },
     { term: 'Controle de saída', def: 'Negar por padrão as conexões que saem de cada serviço e liberar só os destinos necessários, registrando as tentativas negadas.', see: 'security/network-segmentation' },
+    { term: 'Audiência (aud)', def: 'Campo de um token que diz quem deve aceitá-lo; a API confere se o próprio identificador está ali.', see: 'security/oidc-tokens' },
+    { term: 'Rotação de refresh token', def: 'Cada uso do refresh token devolve um novo e invalida o anterior, o que torna detectável o reuso de um token roubado.', see: 'security/oidc-tokens' },
+    { term: 'Tupla de relação', def: 'Registro do tipo objeto#relação@sujeito usado no ReBAC para deduzir permissões percorrendo um grafo.', see: 'security/fine-grained-authorization' },
+    { term: 'Problema do novo inimigo', def: 'Checagem de permissão com dados anteriores a uma revogação, que deixa alguém ver conteúdo criado depois de perder o acesso.', see: 'security/fine-grained-authorization' },
   ]}
 />
