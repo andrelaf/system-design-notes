@@ -1,0 +1,122 @@
+---
+title: Índice de busca
+description: "Como funciona um índice invertido, como mantê-lo em sincronia com o banco principal por CDC ou outbox, e como reindexar sem tirar a busca do ar."
+level: intermediate
+sidebar:
+  order: 16
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Um **índice de busca** (Elasticsearch, OpenSearch) guarda, para cada termo, a lista dos documentos que o contêm: é o **índice invertido**. Ele responde buscas por texto livre com relevância, tolerância a acentos e variações, e filtros por faceta (as contagens por marca, tamanho ou faixa de preço ao lado dos resultados), coisas que um `LIKE` no banco não faz. Mas ele é uma **cópia derivada**: o banco continua sendo a fonte da verdade, e o índice é alimentado por eventos de mudança (CDC ou outbox), com **versão** em cada documento para que eventos fora de ordem não sobrescrevam dados novos. Mudanças de estrutura se fazem num índice novo, trocado por um **alias** quando está pronto.
+</TLDR>
+
+## O problema
+
+Um e-commerce com 2 milhões de produtos busca com `WHERE nome LIKE '%tenis corrida%'`. A consulta varre a tabela inteira, leva 3 s, não acha "Tênis para Corrida" por causa do acento, da maiúscula e da palavra "para" no meio, e devolve os resultados em ordem alfabética, sem relevância.
+
+O time adiciona um Elasticsearch e, no código que salva o produto, grava no banco e depois no índice. Em poucas semanas aparecem produtos com preço antigo na busca (a gravação no índice falhou depois do commit no banco), produtos esgotados aparecendo como disponíveis e uma madrugada inteira com a busca fora do ar, porque mudar o analisador de texto exigiu recriar o índice em uso.
+
+## Como funciona o índice invertido
+
+Ao indexar um produto, o **analisador**, configurado para o português, transforma o texto em termos: separa as palavras, passa para minúsculas, remove acentos, reduz cada palavra a um radical ("corrida" e "corridas" viram o mesmo termo) e aplica sinônimos ("notebook" e "laptop"). Para cada termo, o índice guarda a lista de documentos que o contêm. A busca passa pelo mesmo analisador, então "Tenis Corrida" vira os mesmos termos que "Tênis para Corrida" e encontra o produto pela interseção das listas.
+
+A **relevância** padrão (BM25) dá mais peso a termos raros, aumenta a nota quando o termo aparece mais vezes, mas com retorno decrescente, e favorece textos mais curtos que a média do campo. Para o nome pesar mais que a descrição, a consulta dá a ele um peso maior. Em produto, ela costuma ser combinada com sinais de negócio: vendas recentes, estoque, margem. O caso de estudo do [buscador](../../case-studies/web-crawler-search/) mostra como o índice se divide em shards na escala da web.
+
+## Mantendo o índice em sincronia
+
+```mermaid
+flowchart LR
+    accTitle: Sincronização do índice de busca
+    accDescr: A aplicação grava no banco principal. As mudanças saem do banco por CDC ou outbox para uma fila. Um indexador lê a fila, monta o documento desnormalizado, consultando preço e estoque, e grava no índice com a versão da linha. A busca consulta o índice pelo alias.
+    AP["Aplicação"] -->|"grava"| DB[("Banco principal")]
+    DB -->|"CDC ou outbox"| FL[["Fila de mudanças"]]
+    FL --> IX["Indexador<br/>monta o documento"]
+    IX -.->|"lê preço e estoque"| DB
+    IX -->|"documento + versão"| SI[("Índice de busca<br/>via alias")]
+    BU(["Busca"]) --> SI
+```
+
+1. **Sem escrita dupla**: a aplicação grava só no banco. As mudanças saem por [CDC](../../data-advanced/cdc/) direto das tabelas (lendo o log do banco), o caminho comum para um índice do próprio time, ou por uma [outbox](../../distributed-patterns/saga/) gravada na mesma transação, quando o evento também serve a outros times, e chegam a uma fila. Nenhuma mudança confirmada se perde, mesmo se o índice estiver fora do ar.
+2. **Documento desnormalizado**: o indexador monta o documento com tudo que a busca filtra e mostra (nome, categoria, preço, estoque), lendo do banco o que faltar no evento. Isso deixa a busca rápida, mas cria dependências. Renomear uma categoria exige reindexar todos os produtos dela.
+3. **Versão em cada gravação**: o indexador envia junto a versão da linha no banco (um contador ou a posição no log). O índice recusa uma gravação cuja versão não seja maior que a que já tem, então um evento atrasado não desfaz um mais novo. O indexador deve tratar essa recusa como sucesso, porque o índice já tem um dado igual ou mais novo.
+4. **Atraso aceito**: entre o commit e o produto aparecer na busca passam a fila, o indexador e o **refresh** do índice, que torna documentos novos visíveis a cada 1 s por padrão. Na tela em que o lojista acabou de editar o produto, mostre os dados vindos do banco, não da busca.
+
+O resultado da busca traz os IDs e os campos para a listagem. Na página do produto e no checkout, o preço e o estoque vêm do banco, porque o índice pode estar segundos atrasado.
+
+## Reindexar sem parar a busca
+
+Mudar o analisador ou o tipo de um campo exige reconstruir o índice. A busca nunca aponta para um índice diretamente, e sim para um **alias**, um nome estável que aponta para o índice da vez:
+
+1. Crie `produtos_v2` com a estrutura nova.
+2. Primeiro, o indexador passa a gravar cada mudança em `produtos_v1` e em `produtos_v2`. Só depois um job carrega todos os produtos a partir do banco no `v2`, cada um com a versão lida da linha. Isso não é a escrita dupla condenada acima: o indexador lê de uma fila e repete a mensagem até as duas gravações darem certo.
+3. Quando o `v2` alcança o `v1` (contagens batem, consultas de amostra dão resultados parecidos), o alias é trocado de uma vez.
+4. O indexador continua gravando no `v1` por alguns dias. Assim, se a relevância piorar, dá para voltar o alias para um índice atualizado.
+
+Como a versão vem em cada documento, a carga completa e os eventos ao vivo podem chegar em qualquer ordem sem que um dado antigo vença.
+
+## Limites que aparecem em produção
+
+- **Paginação profunda**: pedir a página 500 obriga cada shard a ordenar milhares de resultados. O Elasticsearch limita `from + size` a 10 mil por padrão; para percorrer muitos resultados, use `search_after` com um ponto no tempo (PIT), que continua a partir do último item sem ordenar tudo de novo.
+- **Shards**: são as partes em que o índice se divide entre os nós. O número de shards primários é definido na criação. Mudá-lo exige reindexar ou usar as operações de split e shrink, que deixam o índice só para leitura durante a operação. Escolha pensando no tamanho em um ou dois anos, com shards de 10 a 50 GB.
+- **Custo**: o índice guarda o texto analisado e estruturas para filtros e ordenação, e costuma ocupar memória e disco de forma comparável ou maior que o próprio banco.
+
+<Pitfall title="Escrita dupla na aplicação">
+O código grava no banco e depois no índice. Quando a segunda gravação falha ou o processo cai entre as duas, o índice fica com o dado antigo para sempre, e ninguém percebe até um cliente reclamar. Grave só no banco e alimente o índice por CDC ou outbox, que entregam cada mudança confirmada.
+</Pitfall>
+
+<Pitfall title="Evento antigo sobrescreve o novo">
+Duas mudanças de preço do mesmo produto saem em partições diferentes e chegam ao índice fora de ordem. O preço antigo, gravado por último, fica valendo. Envie a versão da linha e deixe o índice recusar versões menores, ou particione os eventos pelo ID do produto.
+</Pitfall>
+
+<Pitfall title="Reindexação no índice em uso">
+Para mudar o analisador, o time apaga o índice e o recria com o mesmo nome. Durante a carga completa, a busca devolve resultados parciais ou nenhum. Crie um índice novo, carregue-o em paralelo e troque o alias quando estiver pronto.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Busca por texto livre com relevância, acentos, radicais e sinônimos.',
+    'Filtros e facetas rápidos sobre milhões de documentos.',
+    'Tira do banco principal a carga das buscas, uma das maiores de um e-commerce.',
+  ]}
+  cons={[
+    'Mais um sistema para operar, com custo de memória e disco relevante.',
+    'Os resultados ficam segundos atrás do banco, e a aplicação precisa conviver com isso.',
+    'A desnormalização obriga a reindexar documentos quando um dado compartilhado muda.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Catálogos, documentos ou conteúdo com busca por texto livre e relevância.',
+    'Filtros combinados e facetas sobre muitos atributos.',
+    'Volume de busca que pesaria no banco principal.',
+  ]}
+  avoid={[
+    'Catálogos pequenos, em que a busca textual do próprio banco (como a do PostgreSQL) resolve.',
+    'Usar o índice como fonte da verdade ou para dados que precisam estar exatos no instante, como saldo e estoque no checkout.',
+    'Alimentar o índice com escrita dupla no código da aplicação.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é um índice invertido?', a: 'Uma estrutura que guarda, para cada termo, a lista de documentos que o contêm. A busca encontra os documentos cruzando as listas dos termos da consulta.' },
+    { q: 'Por que enviar a versão da linha junto com cada documento indexado?', a: 'Para o índice recusar gravações mais antigas que a que já tem. Assim, eventos fora de ordem ou a carga de uma reindexação não desfazem dados mais novos.' },
+    { q: 'Busca textual do banco ou índice de busca dedicado?', a: 'A do banco basta para catálogos pequenos e consultas simples, sem outro sistema para operar. O índice dedicado compensa quando relevância, facetas, sinônimos e volume de busca passam a importar.' },
+    { q: 'Depois de mudar o preço, o lojista ainda vê o valor antigo na busca por alguns segundos. É um bug?', a: 'Não necessariamente: o índice é atualizado de forma assíncrona e tem atraso. O problema seria mostrar o preço do índice no checkout; ali, e na tela de edição, o valor deve vir do banco.' },
+  ]}
+/>
+
+<Related slugs={['data-advanced/cdc', 'data-advanced/choosing-database', 'case-studies/web-crawler-search', 'data/databases-indexing']} />
+
+## Para aprofundar
+
+- Elastic, [*Near real-time search*](https://www.elastic.co/guide/en/elasticsearch/reference/current/near-real-time.html): o refresh e quando um documento passa a aparecer.
+- Elastic, [*Text analysis*](https://www.elastic.co/guide/en/elasticsearch/reference/current/analysis.html): analisadores, radicais e sinônimos.
+- Elastic, [*Aliases*](https://www.elastic.co/guide/en/elasticsearch/reference/current/aliases.html): trocar o índice por trás de um nome estável.
+- Elastic, [*Optimistic concurrency control*](https://www.elastic.co/guide/en/elasticsearch/reference/current/optimistic-concurrency-control.html): versões e gravações fora de ordem.
+- Elastic, [*Paginate search results*](https://www.elastic.co/guide/en/elasticsearch/reference/current/paginate-search-results.html): limites de paginação e `search_after`.

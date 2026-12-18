@@ -70,7 +70,7 @@ Larger systems combine databases, each for one workload. In an online shop:
 
 - **PostgreSQL** for orders and payments: the source of truth, with transactions.
 - **Redis** for cart and sessions: low latency, data that can expire.
-- **Elasticsearch** for product search, fed by [CDC](../cdc/).
+- **Elasticsearch** for product search, fed by [CDC](../cdc/) (see [search index](../../data/search-index/)).
 - **A warehouse** for reports and analytics.
 
 The rule that keeps this healthy: **each piece of data has a single source of truth**, and every other copy is derived from it and can be rebuilt from it.

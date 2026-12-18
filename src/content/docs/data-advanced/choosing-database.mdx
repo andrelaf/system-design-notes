@@ -70,7 +70,7 @@ Sistemas maiores combinam bancos, cada um para uma carga. Em um e-commerce:
 
 - **PostgreSQL** para pedidos e pagamentos: a fonte da verdade, com transações.
 - **Redis** para carrinho e sessão: latência baixa, dado que pode expirar.
-- **Elasticsearch** para a busca de produtos, alimentado por [CDC](../cdc/).
+- **Elasticsearch** para a busca de produtos, alimentado por [CDC](../cdc/) (ver [índice de busca](../../data/search-index/)).
 - **Warehouse** para relatórios e análises.
 
 A regra que mantém isso saudável: **cada dado tem uma única fonte da verdade**, e as demais cópias são derivadas e podem ser reconstruídas a partir dela.

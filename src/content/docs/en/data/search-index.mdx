@@ -1,0 +1,122 @@
+---
+title: Search index
+description: "How an inverted index works, how to keep it in sync with the primary database through CDC or an outbox, and how to reindex without taking search down."
+level: intermediate
+sidebar:
+  order: 16
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **search index** (Elasticsearch, OpenSearch) stores, for each term, the list of documents containing it: the **inverted index**. It answers free-text searches with relevance, tolerance for accents and word variations, and faceted filters (the counts by brand, size or price range next to the results), none of which a `LIKE` in the database can do. But it is a **derived copy**: the database stays the source of truth, and the index is fed by change events (CDC or an outbox), with a **version** on every document so out-of-order events do not overwrite newer data. Structural changes happen in a new index, switched in through an **alias** once it is ready.
+</TLDR>
+
+## The problem
+
+An e-commerce site with 2 million products searches with `WHERE name LIKE '%running shoe%'`. The query scans the whole table, takes 3 s, misses "Shoes for Running" because the words come in a different order and with different capitalization, and returns results in alphabetical order, with no relevance.
+
+The team adds Elasticsearch and, in the code that saves a product, writes to the database and then to the index. Within weeks, products show up in search with old prices (the index write failed after the database commit), sold-out products appear as available, and search is down for a whole night, because changing the text analyzer required recreating the live index.
+
+## How the inverted index works
+
+When a product is indexed, the **analyzer**, configured for English, turns its text into terms: it splits words, lowercases them, strips accents, reduces each word to a stem ("shoes" and "shoe", or "running" and "runs", become the same term) and applies synonyms ("laptop" and "notebook"). For each term, the index stores the list of documents that contain it. The query goes through the same analyzer, so "Running Shoe" becomes the same terms as "Shoes for Running" and finds the product by intersecting the lists.
+
+Default **relevance** (BM25) gives more weight to rare terms, raises the score when a term appears more often, but with diminishing returns, and favors text shorter than the field's average. To make the name count more than the description, the query gives it a higher weight. For products, it is usually combined with business signals: recent sales, stock, margin. The [search engine](../../case-studies/web-crawler-search/) case study shows how the index is split into shards at web scale.
+
+## Keeping the index in sync
+
+```mermaid
+flowchart LR
+    accTitle: Search index synchronization
+    accDescr: The application writes to the primary database. Changes leave the database through CDC or an outbox into a queue. An indexer reads the queue, builds the denormalized document, looking up price and stock, and writes it to the index with the row version. Search queries the index through the alias.
+    AP["Application"] -->|"writes"| DB[("Primary database")]
+    DB -->|"CDC or outbox"| FL[["Change queue"]]
+    FL --> IX["Indexer<br/>builds the document"]
+    IX -.->|"reads price and stock"| DB
+    IX -->|"document + version"| SI[("Search index<br/>via alias")]
+    BU(["Search"]) --> SI
+```
+
+1. **No dual writes**: the application writes only to the database. Changes leave through [CDC](../../data-advanced/cdc/) on the tables (reading the database log), the usual path for a team's own index, or through an [outbox](../../distributed-patterns/saga/) written in the same transaction, when the event also serves other teams, and land in a queue. No committed change is lost, even if the index is down.
+2. **Denormalized document**: the indexer builds the document with everything search filters on and displays (name, category, price, stock), reading from the database whatever the event lacks. That keeps search fast, but creates dependencies. Renaming a category means reindexing every product in it.
+3. **A version on every write**: the indexer sends along the row's version from the database (a counter or the position in the log). The index rejects a write whose version is not higher than the one it has, so a late event cannot undo a newer one. The indexer should treat that rejection as success, because the index already holds the same or newer data.
+4. **Accepted lag**: between the commit and the product showing up in search, there is the queue, the indexer and the index **refresh**, which makes new documents visible every 1 s by default. On the screen where the merchant just edited the product, show data from the database, not from search.
+
+Search results carry the IDs and the fields for the listing. On the product page and at checkout, price and stock come from the database, because the index can be seconds behind.
+
+## Reindexing without stopping search
+
+Changing the analyzer or a field's type requires rebuilding the index. Search never points at an index directly, but at an **alias**, a stable name that points to the current index:
+
+1. Create `products_v2` with the new structure.
+2. First, the indexer starts writing every change to both `products_v1` and `products_v2`. Only then does a job load every product from the database into `v2`, each with the version read from its row. This is not the dual write warned against above: the indexer reads from a queue and retries the message until both writes succeed.
+3. When `v2` catches up with `v1` (counts match, sample queries give similar results), the alias is switched in one step.
+4. The indexer keeps writing to `v1` for a few days, so that if relevance gets worse, the alias can go back to an index that is still current.
+
+Because every document carries its version, the full load and the live events can arrive in any order without old data winning.
+
+## Limits that show up in production
+
+- **Deep pagination**: asking for page 500 forces every shard to sort thousands of results. Elasticsearch caps `from + size` at 10,000 by default; to walk through many results, use `search_after` with a point in time (PIT), which continues from the last item without re-sorting everything.
+- **Shards**: the pieces the index is split into across nodes. The number of primary shards is set at creation. Changing it means reindexing or using the split and shrink operations, which make the index read-only while they run. Size for one or two years ahead, with shards of 10 to 50 GB.
+- **Cost**: the index stores the analyzed text plus structures for filters and sorting, and often takes memory and disk comparable to or larger than the database itself.
+
+<Pitfall title="Dual writes in the application">
+The code writes to the database and then to the index. When the second write fails or the process dies between the two, the index keeps the old data forever, and nobody notices until a customer complains. Write only to the database and feed the index through CDC or an outbox, which deliver every committed change.
+</Pitfall>
+
+<Pitfall title="An old event overwrites a new one">
+Two price changes for the same product go out on different partitions and reach the index out of order. The old price, written last, wins. Send the row version and let the index reject lower versions, or partition events by product ID.
+</Pitfall>
+
+<Pitfall title="Reindexing the live index">
+To change the analyzer, the team deletes the index and recreates it under the same name. During the full load, search returns partial results or none. Create a new index, load it in parallel and switch the alias when it is ready.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Free-text search with relevance, accents, stems and synonyms.',
+    'Fast filters and facets over millions of documents.',
+    'Takes search load, one of an e-commerce site\'s largest, off the primary database.',
+  ]}
+  cons={[
+    'One more system to run, with significant memory and disk cost.',
+    'Results lag the database by seconds, and the application has to live with that.',
+    'Denormalization forces reindexing documents when shared data changes.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Catalogs, documents or content with free-text search and relevance.',
+    'Combined filters and facets over many attributes.',
+    'Search volume that would weigh on the primary database.',
+  ]}
+  avoid={[
+    'Small catalogs, where the database\'s own text search (such as PostgreSQL\'s) is enough.',
+    'Using the index as the source of truth or for data that must be exact right now, such as balance and stock at checkout.',
+    'Feeding the index with dual writes in application code.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is an inverted index?', a: 'A structure that stores, for each term, the list of documents containing it. Search finds documents by intersecting the lists for the query terms.' },
+    { q: 'Why send the row version with every indexed document?', a: 'So the index rejects writes older than the one it has. That way, out-of-order events or a reindexing load cannot undo newer data.' },
+    { q: 'Database text search or a dedicated search index?', a: 'The database\'s is enough for small catalogs and simple queries, with no other system to run. A dedicated index pays off once relevance, facets, synonyms and search volume start to matter.' },
+    { q: 'After changing a price, the merchant still sees the old value in search for a few seconds. Is it a bug?', a: 'Not necessarily: the index is updated asynchronously and lags. The bug would be showing the index price at checkout; there, and on the edit screen, the value must come from the database.' },
+  ]}
+/>
+
+<Related slugs={['data-advanced/cdc', 'data-advanced/choosing-database', 'case-studies/web-crawler-search', 'data/databases-indexing']} />
+
+## Further reading
+
+- Elastic, [*Near real-time search*](https://www.elastic.co/guide/en/elasticsearch/reference/current/near-real-time.html): refresh and when a document starts to show up.
+- Elastic, [*Text analysis*](https://www.elastic.co/guide/en/elasticsearch/reference/current/analysis.html): analyzers, stemming and synonyms.
+- Elastic, [*Aliases*](https://www.elastic.co/guide/en/elasticsearch/reference/current/aliases.html): switching the index behind a stable name.
+- Elastic, [*Optimistic concurrency control*](https://www.elastic.co/guide/en/elasticsearch/reference/current/optimistic-concurrency-control.html): versions and out-of-order writes.
+- Elastic, [*Paginate search results*](https://www.elastic.co/guide/en/elasticsearch/reference/current/paginate-search-results.html): pagination limits and `search_after`.

@@ -1,0 +1,131 @@
+---
+title: Key rotation and audit trails
+description: "Rotating master keys and data keys, per-customer keys and crypto-shredding, the KMS as a dependency, and audit logs that reveal tampering."
+level: advanced
+sidebar:
+  order: 12
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+With [envelope encryption](../secrets-encryption/), there are two different rotations. Rotating the **master key** is cheap: the KMS keeps the old versions, so nothing has to be re-encrypted. At most, the data keys are re-wrapped to retire an old version; the data, never. Rotating a **data key** means re-encrypting the content, and it is what you do when that key leaks. A **per-customer key** enables **crypto-shredding**: deleting the key makes that customer's data unreadable, backups included. And to prove later who did what, the **audit trail** chains each record to the hash of the previous one and publishes checkpoints out of reach of whoever administers the system.
+</TLDR>
+
+## The problem
+
+A payroll platform discovers that an administrator credential leaked three weeks earlier. The investigation's questions have no answers. What data could the credential decrypt? The access logs say nothing, but the same credential could delete log lines. Can the keys be changed without taking the system down? Nobody knows which data was encrypted with which key. And a customer who ended their contract asks for proof that their data was deleted, backups included.
+
+All of these questions depend on decisions made before the incident: how keys are organized, how they rotate and whether the audit log holds up against someone with administrator access.
+
+## Two different rotations
+
+As a reminder: the data key (DEK, data encryption key) encrypts the content; the master key (KEK, key encryption key), which never leaves the KMS, encrypts the DEK.
+
+| What to rotate | What happens | Cost | When |
+|---|---|---|---|
+| **Master key** (KEK) | New version in the KMS; new data keys are encrypted with it, old ones stay decryptable | Low: the KMS keeps the old versions | Routinely, for example yearly, and for compliance |
+| **Data key** (DEK) | The data has to be decrypted and encrypted again with a new key | High: proportional to data volume | When the data key may have leaked |
+| **Re-wrapping DEKs** | Each DEK is decrypted with the old master version and encrypted with the new one | Medium: only the 32-byte keys, not the data | To retire an old master version, where the KMS allows it (Google Cloud KMS, Vault); the swap happens inside the KMS, and the DEK never leaves in plaintext |
+
+Automatic master key rotation in the KMS changes nothing in data already written, and that is a feature: it can run every year without a maintenance window. But it does not fix a leak. If someone copied a plaintext data key, the new master version does not stop that copy from decrypting the data. In that case, the way out is to generate new data keys and re-encrypt the content, usually with a background job that works in batches and records on each item which key encrypted it.
+
+Often, though, what leaks is not a key: it is a credential allowed to call `Decrypt` on the KMS. Then the fix is to revoke the permission and use the audit log to find which data keys it decrypted. Those keys count as leaked, and their data has to be re-encrypted. Rotating the key does not help, because the credential would keep decrypting with the new version.
+
+## Per-customer keys and crypto-shredding
+
+With one master key per customer, each customer's data is bound to their key. That brings three things:
+
+- **Smaller blast radius**: a wrong permission on one customer's key does not reach the others (see [multi-tenancy](../multi-tenancy/)).
+- **Crypto-shredding**: deleting the key makes the customer's data unreadable everywhere, including backups and replicas you cannot edit. It is the practical way to honor a deletion request over scattered data.
+- **Customer-held keys** (BYOK): the customer controls the key in their own account and can revoke the platform's access.
+
+Shredding needs care with timing. AWS KMS, for example, schedules deletion with a waiting period of 7 to 30 days, precisely because it is irreversible. During the wait, disable the key: use stops immediately, and permanent deletion comes at the end of the period. Data keys cached in memory keep working until the cache expires, and with multi-region keys, deletion has to be scheduled on every replica. Shredding also only reaches what is encrypted with that key. Copies already decrypted into other systems, such as the search index or the data warehouse, must be deleted separately. And the key itself must not survive in vault backups.
+
+## The KMS as a dependency
+
+Every read of encrypted data needs a data key decrypted by the KMS. If the KMS is slow or down, reads stop, and managed KMSs have requests-per-second limits. Two defenses:
+
+- **Data key caching**: keep the decrypted DEK in memory for a few minutes, with a usage cap. It cuts calls and latency, at the cost of leaving the key in plaintext in the service's memory for longer.
+- **Multi-region keys**: the same key replicated in another region, so [disaster recovery](../../reliability/spof-disaster-recovery/) does not depend on the lost region's KMS.
+
+## A tamper-evident audit trail
+
+```mermaid
+flowchart LR
+    accTitle: Hash-chained audit log
+    accDescr: Each log record stores the hash of the previous record. Every hour, the hash of the latest record is signed and written to immutable storage in another account. A verifier recomputes the chain and compares it with the checkpoints.
+    R1["Record 1<br/>hash: a1"] --> R2["Record 2<br/>previous: a1<br/>hash: b7"]
+    R2 --> R3["Record 3<br/>previous: b7"]
+    R3 -->|"hourly, signs"| CP[("Checkpoints<br/>other account, immutable")]
+    VF["Verifier"] -.->|"recomputes and compares"| CP
+```
+
+An audit log records who did what, on which resource, when and with what result: who decrypted, who changed a permission, who exported data. It is only useful if it holds up against whoever can change it.
+
+1. **Append-only**: the application writes new records and never updates or deletes them.
+2. **Hash chain**: each record's hash is computed over its own content plus the previous record's hash. Changing or removing a record breaks every hash from it onward.
+3. **External checkpoint**: the chain alone is not enough, because someone with full access can recompute every hash after editing. So, periodically, the hash of the latest record is signed and written out of the system's reach: another account, with immutable retention (storage that not even an administrator can delete before the deadline, such as S3 Object Lock in compliance mode). To tamper undetected, the attacker would also have to change the checkpoint. The interval between checkpoints is the exposed window: shorten it or stream records to the other account in real time.
+4. **Continuous verification**: a job recomputes the chain, compares it with the checkpoints and alerts when they do not match.
+
+AWS CloudTrail applies the same idea: every hour it delivers a digest file with the hashes of that period's logs, chained to the previous digest and signed with an AWS key the account owner does not hold. At larger scale, a **Merkle tree** (each node holds the hash of its two children, and the root summarizes the whole log) lets you prove a record is in the log, and that the log only grew, without rereading it. It is the structure behind public certificate transparency logs, where certificate authorities record every certificate they issue.
+
+<Pitfall title="Rotating the master key after a leak">
+A data key leaks and the team rotates the master key in the KMS, thinking that fixes it. The data is still encrypted with the same data key, and whoever has the copy keeps reading everything. After a leak, generate new data keys and re-encrypt the content; if what leaked was a credential, revoke the permission.
+</Pitfall>
+
+<Pitfall title="A hash chain with no external anchor">
+The log chains hashes, but everything lives in the same database and the same account. An attacker with administrator access deletes their lines and recomputes the whole chain in minutes, and verification passes. Publish signed checkpoints in another account, with immutable retention.
+</Pitfall>
+
+<Pitfall title="An audit log full of sensitive data">
+To make investigations easier, the log stores the full content of each request, with tax IDs, salaries and tokens. Because it is immutable, that data cannot be deleted later, not even at the data subject's request. Record who, what, when and the result, with identifiers, never the sensitive values.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Master key rotation without re-encrypting data or stopping the system.',
+    'Crypto-shredding honors deletions even in immutable backups.',
+    'Chained, anchored logs make tampering detectable, even by administrators.',
+  ]}
+  cons={[
+    'Re-encrypting data after a leak is a project proportional to the volume.',
+    'Per-customer keys multiply keys, permissions and KMS calls.',
+    'The KMS becomes a dependency of every read, with its own limits and latency.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Automatic master key rotation on every KMS that supports it.',
+    'Per-customer keys in SaaS with sensitive data or deletion requests.',
+    'A chained audit log with external checkpoints for access to sensitive data and permission changes.',
+  ]}
+  avoid={[
+    'Treating master key rotation as the response to a leak.',
+    'Keeping the audit log where the same credentials it audits can delete it.',
+    'Long data key caching in exposed services.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is crypto-shredding, and what does it not reach?', a: 'Deleting the key that encrypts a set of data to make it unreadable, backups included. It does not reach copies already decrypted into other systems, or a key that survives in a backup.' },
+    { q: 'Why does rotating the master key not require re-encrypting the data?', a: 'Because the master key only encrypts the data keys. The KMS keeps the old versions to decrypt them, and new keys use the new version; the data stays encrypted with the same data keys.' },
+    { q: 'A hash chain alone or with external checkpoints?', a: 'With checkpoints. Alone, the chain can be recomputed in full by someone with total access. A signed checkpoint in another account pins a point the attacker cannot reach.' },
+    { q: 'A credential with Decrypt permission leaked. Does rotating the master key fix it?', a: 'No. The credential would keep decrypting with the new version. You have to revoke the permission, use the audit log to find out what was decrypted and, if data keys were exposed, re-encrypt the data.' },
+  ]}
+/>
+
+<Related slugs={['security/secrets-encryption', 'security/multi-tenancy', 'security/privacy-compliance', 'data/backup-pitr']} />
+
+## Further reading
+
+- AWS, [*Rotating AWS KMS keys*](https://docs.aws.amazon.com/kms/latest/developerguide/rotate-keys.html): automatic rotation and the old material the KMS keeps.
+- Google Cloud, [*Key rotation*](https://cloud.google.com/kms/docs/key-rotation): key versions and re-encrypting data.
+- NIST, [*SP 800-57 Part 1 Rev. 5: Recommendation for Key Management*](https://csrc.nist.gov/pubs/sp/800/57/pt1/r5/final): key types and usage periods.
+- OWASP, [*Key Management Cheat Sheet*](https://cheatsheetseries.owasp.org/cheatsheets/Key_Management_Cheat_Sheet.html): the key lifecycle.
+- AWS, [*Validating CloudTrail log file integrity*](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html): signed hourly digests.
+- IETF, [*RFC 6962: Certificate Transparency*](https://www.rfc-editor.org/rfc/rfc6962): Merkle-tree logs and inclusion proofs.

@@ -1,0 +1,131 @@
+---
+title: Rotação de chaves e trilha de auditoria
+description: "Rotacionar chave mestra e chaves de dados, chave por cliente e descarte criptográfico, o KMS como dependência, e logs de auditoria que denunciam adulteração."
+level: advanced
+sidebar:
+  order: 12
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Com [envelope encryption](../secrets-encryption/), há duas rotações diferentes. Rotacionar a **chave mestra** é barato: o KMS guarda as versões antigas, então nada precisa ser recifrado. No máximo, as chaves de dados são recifradas para aposentar uma versão; os dados, nunca. Rotacionar a **chave de dados** exige recifrar o conteúdo, e é o que se faz quando ela vaza. Uma **chave por cliente** permite o **descarte criptográfico**: apagar a chave torna ilegíveis os dados dele, inclusive nos backups. E, para provar depois quem fez o quê, a **trilha de auditoria** encadeia cada registro ao hash do anterior e publica checkpoints fora do alcance de quem administra o sistema.
+</TLDR>
+
+## O problema
+
+Uma plataforma de folha de pagamento descobre que uma credencial de administrador vazou três semanas antes. As perguntas da investigação não têm resposta. Quais dados a credencial conseguiu decifrar? Os logs de acesso dizem que nada, mas a mesma credencial podia apagar linhas do log. Dá para trocar as chaves sem tirar o sistema do ar? Ninguém sabe quais dados foram cifrados com qual chave. E um cliente que encerrou o contrato pede a prova de que os dados dele foram apagados, inclusive dos backups.
+
+Todas essas perguntas dependem de decisões tomadas antes do incidente: como as chaves estão organizadas, como se rotacionam e se o log de auditoria resiste a quem tem acesso de administrador.
+
+## Duas rotações diferentes
+
+Relembrando: a chave de dados (DEK, *data encryption key*) cifra o conteúdo; a chave mestra (KEK, *key encryption key*), que nunca sai do KMS, cifra a DEK.
+
+| O que rotacionar | O que acontece | Custo | Quando |
+|---|---|---|---|
+| **Chave mestra** (KEK) | Nova versão no KMS; chaves de dados novas são cifradas com ela, as antigas continuam decifráveis | Baixo: o KMS guarda as versões antigas | Rotina, por exemplo anual, e por exigência de conformidade |
+| **Chave de dados** (DEK) | Os dados precisam ser decifrados e cifrados de novo com uma chave nova | Alto: proporcional ao volume de dados | Quando a chave de dados pode ter vazado |
+| **Recifrar as DEKs** (*re-wrap*) | Cada DEK é decifrada com a versão antiga da mestra e cifrada com a nova | Médio: só as chaves, de 32 bytes, não os dados | Para aposentar uma versão antiga da mestra, onde o KMS permite (Google Cloud KMS, Vault); a troca acontece dentro do KMS, e a DEK não sai em texto claro |
+
+A rotação automática da mestra no KMS não muda nada nos dados já gravados, e isso é uma qualidade: ela pode rodar todo ano sem janela de manutenção. Mas ela não resolve um vazamento. Se alguém copiou uma chave de dados em texto claro, a nova versão da mestra não impede que essa cópia decifre os dados. Nesse caso, a saída é gerar chaves de dados novas e recifrar o conteúdo, em geral com um job em segundo plano que avança por lotes e marca em cada registro qual chave o cifrou.
+
+Muitas vezes, porém, o que vaza não é uma chave: é uma credencial com permissão de chamar `Decrypt` no KMS. Aí a correção é revogar a permissão e usar o log de auditoria para descobrir quais chaves de dados ela decifrou. Essas chaves contam como vazadas, e os dados delas precisam ser recifrados. Rotacionar a chave não adianta, porque a credencial continuaria decifrando com a versão nova.
+
+## Chave por cliente e descarte criptográfico
+
+Com uma chave mestra por cliente, os dados de cada cliente ficam presos à chave dele. Isso traz três coisas:
+
+- **Raio de impacto menor**: uma permissão indevida sobre a chave de um cliente não alcança os outros (ver [multilocação](../multi-tenancy/)).
+- **Descarte criptográfico**: apagar a chave torna os dados do cliente ilegíveis em todos os lugares, inclusive em backups e réplicas que não dá para editar. É a forma prática de cumprir um pedido de exclusão em dados espalhados.
+- **Chave do cliente** (BYOK, *bring your own key*): o próprio cliente controla a chave na conta dele e pode revogar o acesso da plataforma.
+
+O descarte exige cuidado com o tempo. O KMS da AWS, por exemplo, agenda a exclusão com uma espera de 7 a 30 dias, justamente porque é irreversível. Durante a espera, desative a chave: o uso para na hora, e a exclusão definitiva vem no fim do prazo. Chaves de dados guardadas em cache na memória continuam funcionando até o cache expirar, e, com chaves multirregião, a exclusão precisa ser agendada em todas as réplicas. O descarte também só alcança o que está cifrado com aquela chave. Cópias já decifradas em outros sistemas, como o índice de busca ou o data warehouse, precisam ser apagadas à parte. E a própria chave não pode sobreviver em backups do cofre.
+
+## O KMS como dependência
+
+Cada leitura de dado cifrado precisa decifrar uma chave de dados no KMS. Se o KMS fica lento ou fora do ar, as leituras param, e os KMS gerenciados têm limites de requisições por segundo. Duas defesas:
+
+- **Cache de chaves de dados**: guardar a DEK decifrada na memória por alguns minutos, com limite de usos. Reduz chamadas e latência, ao custo de deixar a chave em texto claro na memória do serviço por mais tempo.
+- **Chaves multirregião**: a mesma chave replicada em outra região, para que a [recuperação de desastres](../../reliability/spof-disaster-recovery/) não dependa do KMS da região perdida.
+
+## Trilha de auditoria à prova de adulteração
+
+```mermaid
+flowchart LR
+    accTitle: Log de auditoria encadeado por hash
+    accDescr: Cada registro do log guarda o hash do registro anterior. A cada hora, o hash do último registro é assinado e gravado num armazenamento imutável em outra conta. Um verificador recalcula a cadeia e compara com os checkpoints.
+    R1["Registro 1<br/>hash: a1"] --> R2["Registro 2<br/>anterior: a1<br/>hash: b7"]
+    R2 --> R3["Registro 3<br/>anterior: b7"]
+    R3 -->|"a cada hora, assina"| CP[("Checkpoints<br/>outra conta, imutável")]
+    VF["Verificador"] -.->|"recalcula e compara"| CP
+```
+
+Um log de auditoria registra quem fez o quê, em qual recurso, quando e com qual resultado: quem decifrou, quem mudou uma permissão, quem exportou dados. Ele só serve se resistir a quem tem acesso para alterá-lo.
+
+1. **Só acrescenta**: a aplicação grava registros novos e nunca atualiza nem apaga.
+2. **Cadeia de hashes**: o hash de cada registro é calculado sobre o conteúdo dele e o hash do anterior. Mudar ou remover um registro quebra todos os hashes a partir dele.
+3. **Checkpoint externo**: a cadeia sozinha não basta, porque quem tem acesso total pode recalcular todos os hashes depois de editar. Por isso, periodicamente, o hash do último registro é assinado e gravado fora do alcance do sistema: outra conta, com retenção imutável (armazenamento em que nem o administrador apaga antes do prazo, como o S3 Object Lock em modo compliance). Para adulterar sem ser pego, o atacante teria de alterar também o checkpoint. O intervalo entre checkpoints é a janela exposta: encurte-o ou envie os registros em tempo real para a outra conta.
+4. **Verificação contínua**: um job recalcula a cadeia e compara com os checkpoints, e alerta quando não bate.
+
+O CloudTrail da AWS aplica a mesma ideia: a cada hora, entrega um arquivo de resumo com os hashes dos logs do período, encadeado ao resumo anterior e assinado com uma chave da AWS que o dono da conta não tem. Em escala maior, uma **árvore de Merkle** (em que cada nó guarda o hash dos dois filhos, e a raiz resume o log inteiro) permite provar que um registro está no log, e que o log só cresceu, sem relê-lo inteiro. É a estrutura dos logs públicos de transparência de certificados, onde as autoridades certificadoras registram cada certificado emitido.
+
+<Pitfall title="Rotacionar a mestra depois de um vazamento">
+Uma chave de dados vaza e o time rotaciona a chave mestra no KMS, achando que resolveu. Os dados continuam cifrados com a mesma chave de dados, e quem tem a cópia continua lendo tudo. Depois de um vazamento, gere chaves de dados novas e recifre o conteúdo; se o que vazou foi uma credencial, revogue a permissão.
+</Pitfall>
+
+<Pitfall title="Cadeia de hashes sem âncora externa">
+O log encadeia hashes, mas tudo fica no mesmo banco e na mesma conta. Um atacante com acesso de administrador apaga suas linhas e recalcula a cadeia inteira em minutos, e a verificação passa. Publique checkpoints assinados em outra conta, com retenção imutável.
+</Pitfall>
+
+<Pitfall title="Log de auditoria com dados sensíveis">
+Para facilitar investigações, o log grava o conteúdo completo de cada requisição, com CPF, salário e tokens. Como ele é imutável, esses dados não podem ser apagados depois, nem a pedido do titular. Registre quem, o quê, quando e o resultado, com identificadores, nunca os valores sensíveis.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Rotação da chave mestra sem recifrar dados nem parar o sistema.',
+    'Descarte criptográfico cumpre exclusões até em backups imutáveis.',
+    'Logs encadeados e ancorados tornam adulterações detectáveis, mesmo por administradores.',
+  ]}
+  cons={[
+    'Recifrar dados depois de um vazamento é um projeto proporcional ao volume.',
+    'Chaves por cliente multiplicam chaves, permissões e chamadas ao KMS.',
+    'O KMS vira dependência de toda leitura, com limites e latência próprios.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Rotação automática da chave mestra em todo KMS que suporte.',
+    'Chave por cliente em SaaS com dados sensíveis ou pedidos de exclusão.',
+    'Log de auditoria encadeado com checkpoints externos para acessos a dados sensíveis e mudanças de permissão.',
+  ]}
+  avoid={[
+    'Tratar a rotação da mestra como resposta a um vazamento.',
+    'Guardar o log de auditoria onde as mesmas credenciais que ele audita podem apagá-lo.',
+    'Cache longo de chaves de dados em serviços expostos.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é descarte criptográfico e o que ele não alcança?', a: 'Apagar a chave que cifra um conjunto de dados para torná-lo ilegível, inclusive em backups. Ele não alcança cópias já decifradas em outros sistemas nem uma chave que sobreviva em backup.' },
+    { q: 'Por que rotacionar a chave mestra não exige recifrar os dados?', a: 'Porque a mestra cifra só as chaves de dados. O KMS guarda as versões antigas para decifrá-las, e as chaves novas usam a versão nova; os dados continuam cifrados com as mesmas chaves de dados.' },
+    { q: 'Cadeia de hashes sozinha ou com checkpoints externos?', a: 'Com checkpoints. Sozinha, a cadeia pode ser recalculada inteira por quem tem acesso total. O checkpoint assinado em outra conta fixa um ponto que o atacante não alcança.' },
+    { q: 'Uma credencial com permissão de Decrypt vazou. Rotacionar a chave mestra resolve?', a: 'Não. A credencial continuaria decifrando com a versão nova. É preciso revogar a permissão, investigar o que foi decifrado no log de auditoria e, se chaves de dados foram expostas, recifrar os dados.' },
+  ]}
+/>
+
+<Related slugs={['security/secrets-encryption', 'security/multi-tenancy', 'security/privacy-compliance', 'data/backup-pitr']} />
+
+## Para aprofundar
+
+- AWS, [*Rotating AWS KMS keys*](https://docs.aws.amazon.com/kms/latest/developerguide/rotate-keys.html): rotação automática e o material antigo que o KMS guarda.
+- Google Cloud, [*Key rotation*](https://cloud.google.com/kms/docs/key-rotation): versões de chave e recifrar dados.
+- NIST, [*SP 800-57 Part 1 Rev. 5: Recommendation for Key Management*](https://csrc.nist.gov/pubs/sp/800/57/pt1/r5/final): tipos de chave e períodos de uso.
+- OWASP, [*Key Management Cheat Sheet*](https://cheatsheetseries.owasp.org/cheatsheets/Key_Management_Cheat_Sheet.html): ciclo de vida das chaves.
+- AWS, [*Validating CloudTrail log file integrity*](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html): resumos horários assinados.
+- IETF, [*RFC 6962: Certificate Transparency*](https://www.rfc-editor.org/rfc/rfc6962): logs com árvore de Merkle e provas de inclusão.

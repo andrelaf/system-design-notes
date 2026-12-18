@@ -254,5 +254,7 @@ Definições em uma ou duas frases, para consulta rápida. Use o filtro ou as le
     { term: 'Rotação de refresh token', def: 'Cada uso do refresh token devolve um novo e invalida o anterior, o que torna detectável o reuso de um token roubado.', see: 'security/oidc-tokens' },
     { term: 'Tupla de relação', def: 'Registro do tipo objeto#relação@sujeito usado no ReBAC para deduzir permissões percorrendo um grafo.', see: 'security/fine-grained-authorization' },
     { term: 'Problema do novo inimigo', def: 'Checagem de permissão com dados anteriores a uma revogação, que deixa alguém ver conteúdo criado depois de perder o acesso.', see: 'security/fine-grained-authorization' },
+    { term: 'Alias de índice', def: 'Nome estável que aponta para o índice de busca da vez e permite trocá-lo de uma vez, sem parar a busca.', see: 'data/search-index' },
+    { term: 'Cadeia de hashes', def: 'Log em que o hash de cada registro cobre o conteúdo dele e o hash do anterior, de modo que alterar um registro quebra todos os seguintes.', see: 'security/key-rotation-audit' },
   ]}
 />
