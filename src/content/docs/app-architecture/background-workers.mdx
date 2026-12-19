@@ -91,6 +91,16 @@ Três decisões estão no código. A **confirmação depois do trabalho** garant
 
 Em produção, o tempo entre o sinal de desligamento (SIGTERM, no Kubernetes) e o encerramento forçado é limitado, 30 s por padrão no Kubernetes. Um laudo de 2 min não cabe nesse prazo: ou ele é dividido em passos menores com checkpoint, ou o prazo de desligamento é aumentado.
 
+## Escalar pela fila
+
+Workers não devem escalar por CPU, porque um worker esperando uma API externa fica ocioso enquanto a fila cresce. A métrica certa é a fila: o tamanho dela, para calcular quantos workers são necessários, e a idade da mensagem mais antiga, para alertar, porque ela diz diretamente quanto o cliente está esperando.
+
+Uma regra simples: se cada worker processa 2 mensagens por segundo e o objetivo é esvaziar a fila em 5 min, uma fila de 6 mil mensagens pede 10 workers (6.000 ÷ 2 msg/s ÷ 300 s), mais os necessários para acompanhar as mensagens que continuam chegando.
+
+No Kubernetes, o KEDA (autoescalador orientado a eventos, que alimenta o [HPA](../../infrastructure/kubernetes-resources/)) aplica essa regra: você define quantas mensagens cada worker deve ter pendentes (aqui, 2 × 300 = 600), e ele divide o tamanho da fila por esse alvo. Ele também reduz os workers a zero quando a fila fica vazia.
+
+Dois limites completam a regra: um teto definido pelo que está atrás dos workers (o problema 2 abaixo mostra a conta) e um mínimo acima de zero quando a primeira mensagem não pode esperar a partida a frio de um worker (baixar a imagem e iniciar o pod, de segundos a minutos).
+
 ## Problemas resolvidos
 
 **1. Dois workers, um e-mail.** O worker de notificações envia o e-mail de "sinistro aprovado" e cai antes do ack. Outra instância recebe a mesma mensagem. O segurado recebe dois e-mails?

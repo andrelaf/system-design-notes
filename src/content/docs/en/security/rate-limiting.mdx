@@ -56,6 +56,14 @@ If the central store goes down, decide ahead of time: **fail open** (allow, prot
 - Limit by **API key, user or tenant**, not just IP (NAT and proxies share IPs).
 - Different limits per plan and per route cost: a heavy search is worth more "tokens" than a simple read.
 
+## Quotas and fairness between customers
+
+Rate limits and quotas answer different questions. A rate limit protects the system right now ("at most 100 requests per second"). A **quota** controls consumption over a period ("10,000 calls per month on the basic plan") and is tied to the contract and billing. A public API usually has both.
+
+Neither solves a common problem in shared systems: a large customer, within its own limit, fires thousands of asynchronous jobs (exports, reports), fills the shared queue and delays everyone else. The fix is **fair queuing**: jobs sit in per-customer queues, and workers serve them in rotation. With weights, a paid plan might get 3 jobs per round and a free plan 1. A customer that sends 50,000 tasks waits on its own queue, and the customer with 3 tasks is served on the next round (see [multi-tenancy](../multi-tenancy/)).
+
+When total capacity runs out, priority decides who loses first: low-value internal traffic, then free customers, and last the paying customers and critical routes (see [backpressure](../../reliability/backpressure/)).
+
 ## Layers of defense
 
 | Layer | Protects against |

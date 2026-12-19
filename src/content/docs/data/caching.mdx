@@ -48,6 +48,14 @@ flowchart TB
 | Memória local da aplicação | nanossegundos | uma instância | Cada instância tem sua cópia; divergem entre si |
 | Cache distribuído | ~1 ms | todas as instâncias | Mais um sistema para operar e dimensionar |
 
+### Cache em dois níveis
+
+Combinar a memória local com o cache distribuído tira proveito dos dois: a leitura mais comum sai da memória da instância, sem rede, e o cache distribuído protege o banco quando a local não tem o dado. É o que se faz com dados muito lidos e pouco alterados, como catálogo, configurações e chaves quentes que sobrecarregariam um único nó do Redis.
+
+O custo é a divergência: cada instância tem sua cópia local, e uma alteração não chega a elas sozinha. Duas defesas se combinam. A primeira é um TTL (tempo de vida da chave) local curto, de segundos, que limita quanto tempo uma instância serve o dado antigo. A segunda é um aviso de invalidação por pub/sub (publicação e assinatura: toda instância inscrita num canal recebe cada mensagem). Quem altera grava no banco, apaga a chave no cache distribuído e só então publica a chave no canal, e cada instância a apaga da memória. Na ordem inversa, uma instância pode reler o valor antigo do Redis e guardá-lo até o TTL. O aviso pode se perder: o pub/sub do Redis não guarda mensagens, e uma instância desconectada naquele instante não o recebe. O TTL curto cobre esse caso.
+
+Quando segundos de divergência entre instâncias não são aceitáveis, como o preço de uma promoção que acabou de terminar, dispense o nível local e use só o cache distribuído com invalidação na escrita.
+
 ## Padrões de leitura e escrita
 
 | Padrão | Fluxo | Quando usar |

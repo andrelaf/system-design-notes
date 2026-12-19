@@ -48,6 +48,14 @@ flowchart TB
 | Application memory | nanoseconds | one instance | Each instance has its own copy; they drift apart |
 | Distributed cache | ~1 ms | all instances | One more system to run and size |
 
+### Two-tier cache
+
+Combining local memory with the distributed cache uses the strength of each: the most common read comes from the instance's memory, with no network hop, and the distributed cache shields the database when the local tier misses. It suits data that is read a lot and changed rarely, such as the catalog, configuration and hot keys that would overload a single Redis node.
+
+The cost is divergence: each instance has its own local copy, and a change does not reach them on its own. Two defenses combine. The first is a short local TTL (time to live), in seconds, which bounds how long an instance serves old data. The second is an invalidation notice over pub/sub (publish/subscribe: every instance subscribed to a channel receives each message). Whoever changes the data writes to the database, deletes the key from the distributed cache and only then publishes the key on the channel, and each instance drops it from memory. In the reverse order, an instance can reread the old value from Redis and keep it until the TTL. The notice can get lost: Redis pub/sub does not store messages, and an instance disconnected at that moment never gets it. The short TTL covers that case.
+
+When seconds of divergence between instances are unacceptable, such as the price of a sale that just ended, skip the local tier and use only the distributed cache with invalidation on write.
+
 ## Read and write patterns
 
 | Pattern | Flow | When to use |

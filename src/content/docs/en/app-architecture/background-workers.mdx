@@ -91,6 +91,16 @@ Three decisions live in that code. **Acking after the work** ensures a crash mid
 
 In production, the time between the shutdown signal (SIGTERM, in Kubernetes) and the forced kill is limited, 30 s by default in Kubernetes. A 2-minute report does not fit in that window: either it is split into smaller steps with checkpoints, or the grace period is raised.
 
+## Scaling by the queue
+
+Workers should not scale on CPU, because a worker waiting on an external API sits idle while the queue grows. The right metric is the queue: its length, to compute how many workers you need, and the age of the oldest message, to alert on, because it tells you directly how long customers are waiting.
+
+A simple rule: if each worker processes 2 messages per second and the goal is to drain the queue in 5 min, a queue of 6,000 messages needs 10 workers (6,000 ÷ 2 msg/s ÷ 300 s), plus enough to keep up with messages still arriving.
+
+In Kubernetes, KEDA (an event-driven autoscaler that feeds the [HPA](../../infrastructure/kubernetes-resources/)) applies this rule: you set how many pending messages each worker should have (here, 2 × 300 = 600), and it divides the queue length by that target. It also scales workers to zero when the queue is empty.
+
+Two limits complete the rule: a ceiling set by whatever sits behind the workers (problem 2 below shows the math) and a minimum above zero when the first message cannot wait for a worker's cold start (pulling the image and starting the pod, seconds to minutes).
+
 ## Worked problems
 
 **1. Two workers, one email.** The notification worker sends the "claim approved" email and crashes before the ack. Another instance receives the same message. Does the policyholder get two emails?

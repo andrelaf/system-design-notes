@@ -74,6 +74,16 @@ Com réplicas assíncronas, existe sempre um atraso, normalmente de milissegundo
 
 Monitore o lag como métrica de primeira classe e defina o que a aplicação faz quando ele passa de um limite, por exemplo tirar a réplica do pool de leitura.
 
+O lag costuma vir de transações longas, migrações que reescrevem tabelas grandes e réplicas que aplicam o log com menos paralelismo do que o líder escreveu. Meça em segundos e também em bytes, calculados no líder: a distância entre a posição atual do log e a posição que cada réplica já aplicou. A medida em segundos engana nos dois sentidos. Sem escritas novas, ela pode crescer sem haver atraso. Já uma réplica que parou de receber o log pode se achar em dia, porque só se compara com o que recebeu. Alerte também quando uma réplica some da lista do líder.
+
+### Ler a própria escrita com réplicas
+
+O caso mais comum: o cliente altera o endereço de entrega, a página recarrega lendo de uma réplica atrasada e mostra o endereço antigo. A garantia de [ler as próprias escritas](../consistency-models/) tem três implementações com réplicas:
+
+- **Líder por um tempo**: depois de uma escrita, as leituras daquele usuário vão ao líder por alguns segundos, acima do lag de pico (p99) observado. Simples, mas um lag acima do prazo volta a mostrar o dado antigo.
+- **Posição mínima no log**: depois da escrita, a aplicação guarda na sessão do usuário a posição do log em que ela foi gravada (no PostgreSQL, o LSN, log sequence number) e a envia nas leituras seguintes. O roteador só usa uma réplica que já aplicou o log até essa posição; se nenhuma chegou lá, lê do líder.
+- **Leitura crítica sempre no líder**: telas logo depois de uma ação do usuário (confirmação de pagamento, perfil recém-editado) leem do líder, e listas e relatórios leem das réplicas.
+
 ## Failover
 
 Quando o líder falha, alguém precisa:

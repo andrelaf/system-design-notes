@@ -56,13 +56,21 @@ Se o armazenamento central cair, decida antes: **falhar aberto** (libera, proteg
 - Limite por **chave de API, usuário ou tenant**, não só por IP (NAT e proxies compartilham IPs).
 - Limites diferentes por plano e por custo da rota: uma busca pesada vale mais "fichas" que uma leitura simples.
 
+## Cotas e justiça entre clientes
+
+Rate limiting e cota respondem perguntas diferentes. O rate limiting (limite de taxa) protege o sistema agora ("no máximo 100 requisições por segundo"). A **cota** controla o consumo num período ("10 mil chamadas por mês no plano básico") e está ligada ao contrato e à cobrança. Uma API pública costuma ter os dois.
+
+Nenhum dos dois resolve um problema comum em sistemas compartilhados: um cliente grande, dentro do próprio limite, dispara milhares de tarefas assíncronas (exportações, relatórios), enche a fila compartilhada e atrasa todos os outros. A saída é a **fila justa**: as tarefas ficam em filas por cliente, e os workers as atendem em rodízio. Com pesos, um plano pago pode levar 3 tarefas por rodada, e o gratuito, 1. Um cliente que manda 50 mil tarefas espera pela própria fila, e o cliente com 3 tarefas é atendido na próxima rodada (ver [multilocação](../multi-tenancy/)).
+
+Quando a capacidade inteira acaba, a prioridade decide quem perde primeiro: tráfego interno de baixo valor, depois clientes gratuitos, por último os pagantes e as rotas críticas (ver [backpressure](../../reliability/backpressure/)).
+
 ## Camadas de defesa
 
 | Camada | Protege contra |
 |---|---|
 | **Rede e anycast** (provedor, CDN; o anycast anuncia o mesmo IP em muitos pontos e divide o ataque entre eles) | DDoS volumétrico (ataque distribuído que tenta esgotar a banda, nas camadas 3 e 4) |
 | **WAF** | Padrões de ataque conhecidos (injeção, XSS), bots, reputação de IP |
-| **Gateway** | Abuso por cliente, quotas, autenticação |
+| **Gateway** | Abuso por cliente, cotas, autenticação |
 | **Serviço** | Proteção da própria capacidade (load shedding, que recusa o excedente cedo, e concorrência máxima) |
 
 <Tradeoffs

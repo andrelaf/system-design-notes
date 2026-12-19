@@ -74,6 +74,16 @@ With asynchronous replicas there is always a delay, usually milliseconds, but it
 
 Track lag as a first-class metric and define what the application does when it crosses a threshold, for example removing the replica from the read pool.
 
+Lag usually comes from long transactions, migrations that rewrite large tables and replicas that apply the log with less parallelism than the leader wrote it. Measure it in seconds and also in bytes, computed on the leader: the distance between the current log position and the position each replica has applied. Time-based lag misleads both ways. With no new writes, it can grow when nothing is behind. A replica that stopped receiving the log can believe it is caught up, because it only compares itself with what it received. Also alert when a replica disappears from the leader's list.
+
+### Reading your own writes with replicas
+
+The most common case: the customer changes their shipping address, the page reloads reading from a lagging replica and shows the old address. The [read-your-writes](../consistency-models/) guarantee has three implementations with replicas:
+
+- **Leader for a while**: after a write, that user's reads go to the leader for a few seconds, above the observed peak (p99) lag. Simple, but a lag beyond that window shows the old data again.
+- **Minimum log position**: after the write, the application stores in the user's session the log position where it was recorded (in PostgreSQL, the LSN, log sequence number) and sends it on later reads. The router only uses a replica that has applied the log up to that position; if none has, it reads from the leader.
+- **Critical reads always on the leader**: screens right after a user action (payment confirmation, a freshly edited profile) read from the leader, and lists and reports read from replicas.
+
 ## Failover
 
 When the leader fails, someone must:
