@@ -1,0 +1,135 @@
+---
+title: Versionamento e descontinuação de APIs
+description: "O que quebra um cliente, como evoluir uma API sem nova versão, estratégias de versionamento, convivência de versões e como desligar uma versão antiga."
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+A maior parte da evolução de uma API cabe sem versão nova, desde que cada mudança seja **compatível**: acrescentar campos opcionais, aceitar entradas antigas, nunca mudar o significado de um campo existente. A **versão nova** fica para mudanças que quebram, e cada versão viva é código para manter, testar e operar. Por isso, abra versão nova só quando precisar e mantenha a anterior viva por um prazo anunciado. O desligamento se apoia em **métricas de uso por cliente**, avisos nos cabeçalhos e um processo de **descontinuação**, nunca é surpresa.
+</TLDR>
+
+## O problema
+
+Um banco digital renomeia o campo `valor` para `valorTotal` na API de extrato, num release que também atualiza o app. Metade dos usuários ainda roda versões do app de até 18 meses atrás, que procuram `valor`, não acham e mostram o extrato zerado. Os parceiros que leem a mesma API descobrem pela reclamação dos próprios clientes.
+
+O time responde criando `/v2` para tudo. Um ano depois, há quatro versões vivas, cada correção precisa ser feita quatro vezes, e ninguém sabe quem ainda usa a `/v1`, então ninguém tem coragem de desligá-la.
+
+## O que quebra um cliente
+
+| Mudança | Quebra? | Por quê |
+|---|---|---|
+| Acrescentar um campo opcional na resposta | Não, se o cliente ignora campos desconhecidos | Clientes antigos simplesmente não o leem |
+| Acrescentar um parâmetro opcional na requisição | Não | Quem não manda recebe o comportamento de antes |
+| Acrescentar um valor a uma enumeração na resposta | Muitas vezes sim | Um `switch` sem caso padrão no cliente falha com o valor novo |
+| Remover ou renomear um campo | Sim | O cliente procura o nome antigo |
+| Mudar o tipo de um campo | Sim | `"10.50"` virar `10.5` quebra quem esperava texto |
+| Tornar obrigatório um campo da requisição | Sim | Clientes antigos não o mandam |
+| Mudar o significado sem mudar a forma | Sim, e em silêncio | `valor` passar a incluir taxas não gera erro, gera números errados |
+
+Um diff de esquema no pipeline (OpenAPI ou Protobuf) barra as mudanças de forma da tabela antes do deploy. A última linha é a mais perigosa, porque nenhum teste de esquema a pega. Se o significado muda, o nome muda: o campo novo `valorComTaxas` convive com o antigo.
+
+## Evoluir sem versão nova
+
+Duas regras deixam a maior parte das mudanças compatível. O **leitor tolerante**: o cliente lê só os campos de que precisa, ignora os que não conhece e não depende da ordem deles. Essa regra depende do cliente; a API só pode documentá-la como parte do contrato e segui-la nos próprios SDKs.
+
+O padrão **expandir e contrair** troca um campo em etapas. Para trocar `valor` por `valorTotal`, a API passa a mandar os dois e marca `valor` como obsoleto na documentação. O servidor não vê quais campos o cliente lê, então o sinal para remover vem de fora: a versão do app ou da integração que cada requisição informa, os [testes de contrato](../../delivery/contract-testing/) dos consumidores internos ou, numa API pública, o mesmo processo de descontinuação usado para uma versão inteira. É o mesmo raciocínio usado para [trocar esquemas de banco sem parada](../../architecture/database-decomposition/).
+
+Enumerações merecem cuidado próprio: documente desde o início que valores novos podem aparecer e que o cliente deve tratar um valor desconhecido de forma neutra. Para mensagens binárias, as regras de evolução de campos estão em [Protobuf, Avro e schema registry](../../open-specs/schema-evolution/).
+
+## Estratégias de versionamento
+
+| Estratégia | Exemplo | Bom para | Custo |
+|---|---|---|---|
+| **No caminho** | `/v2/extrato` | APIs públicas; fácil de ver, rotear e cachear | Versiona a API inteira de uma vez |
+| **No cabeçalho** | `Accept: application/vnd.banco.v2+json` | URLs estáveis por recurso | Não aparece nos logs de acesso padrão; caches precisam de `Vary: Accept` |
+| **Por data, fixada por cliente** | `Versao-API: 2026-03-01` | Muitas mudanças pequenas e frequentes | Exige uma camada de tradução entre versões |
+
+Na versão **por data**, a API grava na conta do cliente a versão do dia da primeira chamada. Ele fica nessa versão até mudar por conta própria, e o cabeçalho serve para testar uma versão mais nova numa requisição só. O servidor tem um único código atual e uma cadeia de **transformações**: cada mudança que quebra vem com uma função que converte a resposta nova no formato anterior. Uma requisição fixada em março passa pelas transformações de todas as mudanças posteriores, da mais nova para a mais antiga.
+
+```mermaid
+flowchart LR
+    accTitle: Versões por data com transformações
+    accDescr: O cliente envia a requisição. O código atual gera a resposta na versão mais nova. A resposta passa por transformações que desfazem cada mudança posterior à versão do cliente, da mais nova para a mais antiga, até chegar ao formato que o cliente espera.
+    CL(["Cliente<br/>versão 2026-03"]) --> AT["Código atual<br/>resposta 2026-09"]
+    AT --> T2["Desfaz a mudança<br/>de 2026-09"]
+    T2 --> T1["Desfaz a mudança<br/>de 2026-06"]
+    T1 -->|"formato 2026-03"| CL
+```
+
+As transformações só mudam o formato. Uma mudança de comportamento, como uma validação nova ou um efeito colateral, ainda exige um desvio por versão no código atual.
+
+A alternativa é rodar o código das versões lado a lado, com o [gateway](../../architecture/api-gateway/) roteando pela versão. É mais simples no começo, mas cada versão viva multiplica o código, os testes e as correções de segurança.
+
+## Descontinuar uma versão
+
+Desligar uma versão é um projeto com etapas:
+
+1. **Medir**: registrar a versão em cada requisição, por cliente. Sem isso, não se sabe quem avisar nem quando o uso chegou a zero.
+2. **Anunciar**: publicar a data de desligamento e mandar dois cabeçalhos em cada resposta da versão antiga. `Deprecation` diz desde quando a versão é obsoleta: ela ainda funciona, mas não deve entrar em código novo. `Sunset` diz quando ela vai parar de responder, e por isso nunca vem antes de `Deprecation`. SDKs e clientes atentos podem registrar o aviso; os demais só vão saber pelos outros canais.
+3. **Acompanhar**: contato direto com os maiores consumidores, que a métrica de uso aponta.
+4. **Testar o desligamento**: indisponibilidades curtas, anunciadas e programadas (*brownouts*), em que a versão antiga devolve o mesmo erro do desligamento final. Começam com minutos e ficam mais longas a cada rodada, e revelam quem ainda depende da versão enquanto ainda dá tempo de migrar.
+5. **Desligar**: a versão responde `410 Gone` com uma mensagem que aponta o guia de migração.
+
+Em apps móveis, o time não controla quando o usuário atualiza, e versões de 18 meses continuam em uso, como no problema do início. Por isso, o app manda a própria versão em cada requisição, e o servidor mantém uma **versão mínima suportada**. Abaixo dela, o servidor responde com um erro específico, e o app mostra uma tela de atualização obrigatória em vez de quebrar de formas estranhas. Essa tela precisa existir desde a primeira versão publicada, porque um app sem ela não tem como ser avisado.
+
+<Pitfall title="Valor novo numa enumeração">
+A API acrescenta o status `estornado_parcial` aos pagamentos. Um parceiro tem um `switch` sem caso padrão e passa a falhar em todo pagamento com o status novo. Documente desde o primeiro dia que enumerações crescem, e trate valores novos como mudança que exige aviso. Se um parceiro importante não tem caso padrão, entregue o valor novo só a quem optar por recebê-lo, até ele corrigir o cliente.
+</Pitfall>
+
+<Pitfall title="Versão nova para cada mudança">
+Cada alteração vira uma versão inteira, e o time passa a manter quatro cópias da API. Correções de segurança precisam ser feitas em todas, e a mais antiga fica sem testes. Evolua de forma compatível sempre que der, e só abra versão nova para um conjunto de mudanças que realmente quebram.
+</Pitfall>
+
+<Pitfall title="Versão que nunca morre">
+A `/v1` foi marcada como obsoleta há dois anos, mas ninguém mediu quem ainda a usa, e por isso ninguém se arrisca a desligá-la. Registre a versão por cliente desde o primeiro dia e trate a descontinuação como um projeto com datas, avisos e brownouts.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Mudanças compatíveis chegam a todos os clientes sem esforço deles.',
+    'Versões explícitas permitem mudanças que quebram sem surpreender ninguém.',
+    'Métricas de uso por versão transformam a descontinuação numa decisão com dados.',
+  ]}
+  cons={[
+    'Cada versão viva é código, testes e correções de segurança a mais.',
+    'Camadas de transformação entre versões são complexas de manter.',
+    'Descontinuar exige comunicação, prazos longos e acompanhamento dos clientes.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Expandir e contrair para renomear ou trocar campos.',
+    'Versão no caminho para APIs públicas com poucas mudanças que quebram.',
+    'Versão por data com transformações para APIs com muitos clientes e mudanças frequentes.',
+    'Cabeçalhos Deprecation e Sunset e brownouts antes de desligar uma versão.',
+  ]}
+  avoid={[
+    'Mudar o significado de um campo mantendo o nome.',
+    'Versão nova para cada mudança pequena.',
+    'Desligar uma versão sem saber quem ainda a usa.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é o padrão expandir e contrair numa API?', a: 'Acrescentar o formato novo ao lado do antigo, esperar os clientes migrarem e só remover o antigo quando o uso dele chegar a zero.' },
+    { q: 'Por que acrescentar um valor a uma enumeração pode quebrar clientes?', a: 'Porque clientes que tratam cada valor conhecido, sem caso padrão, falham ao receber um valor que não existia quando foram escritos.' },
+    { q: 'Versão no caminho ou versão por data fixada por cliente?', a: 'No caminho é simples e visível, boa para poucas mudanças que quebram. Por data deixa cada cliente na versão em que integrou e mantém um só código atual, ao custo de uma cadeia de transformações.' },
+    { q: 'O time quer desligar a /v1 na semana que vem. O que precisa existir antes?', a: 'Métricas de uso por cliente, uma data anunciada com antecedência, cabeçalhos Deprecation e Sunset nas respostas, contato com os maiores consumidores e brownouts para revelar dependências escondidas.' },
+  ]}
+/>
+
+<Related slugs={['communication/sync-apis', 'open-specs/schema-evolution', 'delivery/contract-testing', 'architecture/api-gateway']} />
+
+## Para aprofundar
+
+- IETF, [*RFC 9745: The Deprecation HTTP Response Header Field*](https://www.rfc-editor.org/rfc/rfc9745) e [*RFC 8594: The Sunset HTTP Header Field*](https://www.rfc-editor.org/rfc/rfc8594): avisos de descontinuação nas respostas.
+- Stripe, [*APIs as infrastructure: future-proofing Stripe with versioning*](https://stripe.com/blog/api-versioning): versões por data e transformações entre elas.
+- Google, [*AIP-180: Backwards compatibility*](https://google.aip.dev/180) e [*AIP-185: API Versioning*](https://google.aip.dev/185): o que conta como mudança compatível.

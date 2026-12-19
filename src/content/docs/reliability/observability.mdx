@@ -71,6 +71,15 @@ Com SLO de 99,9% e 30 milhões de requisições em 28 dias, o orçamento é de *
 - Use **burn rate**: a velocidade com que o orçamento está sendo consumido. Burn rate 1 gasta o orçamento exatamente no fim da janela. Se 3% do orçamento de 28 dias somem em 1 hora (burn rate ≈ 20), ele acaba em ~33 h: acorde alguém. Se 20% somem em 3 dias (burn rate ≈ 1,9), ele acaba em ~15 dias: abra um ticket.
 - Todo alerta que acorda alguém precisa ser acionável e ter um runbook.
 
+## Volume e custo da telemetria
+
+Em escala, a telemetria pode custar tanto quanto a infraestrutura que ela observa. Um serviço com 10 mil req/s que grava uma linha de log de 1 KB por requisição produz 10 MB/s, ou ~860 GB por dia só de logs, antes de réplicas e índices. Cada sinal cresce de um jeito: logs crescem com o tráfego, métricas com a **cardinalidade** (o número de combinações de rótulos) e traces com o tráfego vezes o número de serviços no caminho. Controlar isso é uma decisão de desenho, não uma faxina depois que a fatura chega:
+
+- **Na aplicação**: logs estruturados, nível `info` em produção e nada de registrar cada requisição bem-sucedida em detalhe. Como cada linha de log já leva o `trace_id`, o detalhe de uma requisição pode ficar só no trace.
+- **No pipeline**: um coletor entre os serviços e os backends descarta o que não tem valor (sondas de health check, logs de depuração), transforma eventos repetidos em contadores antes de guardar e decide a amostragem depois de ver cada trace completo (**amostragem de cauda**), guardando todos os erros e os lentos (ver [OpenTelemetry](../../open-specs/opentelemetry/)).
+- **Na ingestão**: um limite de séries ativas por serviço (cada combinação de rótulos é uma série), aplicado na entrada, impede que um rótulo com o ID do cliente derrube o sistema de métricas (ver o [estudo de caso de métricas](../../case-studies/metrics-system/)).
+- **Na retenção**: poucos dias em armazenamento rápido para investigar incidentes e meses em armazenamento de objetos, mais barato e mais lento, com métricas em resolução menor, para auditoria e tendências.
+
 <Tradeoffs
   pros={[
     'Incidentes detectados e explicados mais rápido (menor MTTD, o tempo para detectar, e menor MTTR, o tempo para recuperar).',

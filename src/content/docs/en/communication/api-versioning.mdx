@@ -1,0 +1,135 @@
+---
+title: API versioning and deprecation
+description: "What breaks a client, how to evolve an API without a new version, versioning strategies, running versions side by side and how to retire an old one."
+level: intermediate
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Most API changes can ship without a new version, as long as every change is **compatible**: add optional fields, keep accepting old inputs, never change the meaning of an existing field. A **new version** is for changes that break, and every live version is code to maintain, test and operate. So open a new version only when you must and keep the previous one alive for an announced period. Retiring it relies on **per-client usage metrics**, header warnings and a **deprecation** process, never on surprise.
+</TLDR>
+
+## The problem
+
+A digital bank renames the `amount` field to `totalAmount` in its statement API, in a release that also updates the app. Half of the users still run app versions up to 18 months old, which look for `amount`, do not find it and show every amount as zero. The partners reading the same API find out from their own customers' complaints.
+
+The team responds by creating `/v2` for everything. A year later, there are four live versions, every fix has to be made four times, and nobody knows who still uses `/v1`, so nobody dares to turn it off.
+
+## What breaks a client
+
+| Change | Breaks? | Why |
+|---|---|---|
+| Adding an optional field to the response | No, if the client ignores unknown fields | Old clients simply do not read it |
+| Adding an optional request parameter | No | Clients that omit it get the old behavior |
+| Adding a value to an enum in the response | Often yes | A `switch` with no default case in the client fails on the new value |
+| Removing or renaming a field | Yes | The client looks for the old name |
+| Changing a field's type | Yes | `"10.50"` becoming `10.5` breaks anyone expecting text |
+| Making a request field required | Yes | Old clients do not send it |
+| Changing the meaning without changing the shape | Yes, and silently | `amount` starting to include fees raises no error, it produces wrong numbers |
+
+A schema diff in the pipeline (OpenAPI or Protobuf) blocks the shape changes in the table before deploy. The last row is the most dangerous, because no schema test catches it. If the meaning changes, the name changes: a new `amountWithFees` field lives alongside the old one.
+
+## Evolving without a new version
+
+Two rules keep most changes compatible. The **tolerant reader**: the client reads only the fields it needs, ignores the ones it does not know and does not depend on their order. This rule depends on the client; the API can only document it as part of the contract and follow it in its own SDKs.
+
+The **expand and contract** pattern replaces a field in stages. To replace `amount` with `totalAmount`, the API starts sending both and marks `amount` as deprecated in the docs. The server cannot see which response fields a client reads, so the signal to remove it comes from elsewhere: the app or integration version each request reports, [contract tests](../../delivery/contract-testing/) from internal consumers, or, for a public API, the same deprecation process used for a whole version. It is the same reasoning used to [change database schemas without downtime](../../architecture/database-decomposition/).
+
+Enums need their own care: document from day one that new values may appear and that the client should handle an unknown value neutrally. For binary messages, the field evolution rules are in [Protobuf, Avro and schema registry](../../open-specs/schema-evolution/).
+
+## Versioning strategies
+
+| Strategy | Example | Good for | Cost |
+|---|---|---|---|
+| **In the path** | `/v2/statement` | Public APIs; easy to see, route and cache | Versions the whole API at once |
+| **In a header** | `Accept: application/vnd.bank.v2+json` | Stable URLs per resource | Missing from default access logs; caches need `Vary: Accept` |
+| **By date, pinned per client** | `Api-Version: 2026-03-01` | Many small, frequent changes | Needs a translation layer between versions |
+
+With **date-based** versions, the API stores on the client's account the version of the day of its first call. The client stays there until it upgrades on its own, and the header lets it try a newer version on a single request. The server has a single current codebase and a chain of **transformations**: each breaking change comes with a function that converts the new response into the previous format. A request pinned to March goes through the transformations of every later change, from newest to oldest.
+
+```mermaid
+flowchart LR
+    accTitle: Date-based versions with transformations
+    accDescr: The client sends the request. The current code produces the response in the newest version. The response goes through transformations that undo each change after the client's version, from newest to oldest, until it reaches the format the client expects.
+    CL(["Client<br/>version 2026-03"]) --> AT["Current code<br/>2026-09 response"]
+    AT --> T2["Undo the<br/>2026-09 change"]
+    T2 --> T1["Undo the<br/>2026-06 change"]
+    T1 -->|"2026-03 format"| CL
+```
+
+Transformations only change the shape. A behavior change, such as a new validation or side effect, still needs a per-version branch in the current code.
+
+The alternative is to run each version's code side by side, with the [gateway](../../architecture/api-gateway/) routing by version. It is simpler at first, but every live version multiplies code, tests and security fixes.
+
+## Retiring a version
+
+Turning off a version is a project with stages:
+
+1. **Measure**: record the version on every request, per client. Without that, you do not know whom to warn or when usage reached zero.
+2. **Announce**: publish the shutdown date and send two headers on every response from the old version. `Deprecation` says since when the version has been deprecated: it still works but should not be used in new code. `Sunset` says when it will stop responding, so it never comes before `Deprecation`. SDKs and attentive clients can log the warning; everyone else will only learn through other channels.
+3. **Follow up**: direct contact with the largest consumers, which the usage metric points to.
+4. **Rehearse the shutdown**: short, announced, scheduled outages (*brownouts*) in which the old version returns the same error as the final shutdown. They start at minutes and get longer each round, revealing who still depends on the version while there is still time to migrate.
+5. **Turn it off**: the version answers `410 Gone` with a message pointing to the migration guide.
+
+On mobile, the team does not control when users update, and 18-month-old versions stay in use, as in the opening problem. So the app sends its own version on every request, and the server keeps a **minimum supported version**. Below it, the server answers with a specific error and the app shows a mandatory update screen instead of breaking in strange ways. That screen has to ship in the very first release, because an app without it cannot be told to update.
+
+<Pitfall title="A new value in an enum">
+The API adds a `partially_refunded` status to payments. A partner has a `switch` with no default case and starts failing on every payment with the new status. Document from day one that enums grow, and treat new values as a change that requires notice. If a key partner has no default case, deliver the new value only to clients that opt in until it fixes its code.
+</Pitfall>
+
+<Pitfall title="A new version for every change">
+Every change becomes a whole version, and the team ends up maintaining four copies of the API. Security fixes have to be made in all of them, and the oldest one loses its tests. Evolve compatibly whenever possible, and only open a new version for a set of changes that truly break.
+</Pitfall>
+
+<Pitfall title="A version that never dies">
+`/v1` was marked deprecated two years ago, but nobody measured who still uses it, so nobody dares to turn it off. Record the version per client from day one and treat deprecation as a project with dates, warnings and brownouts.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Compatible changes reach every client with no effort on their side.',
+    'Explicit versions allow breaking changes without surprising anyone.',
+    'Per-version usage metrics turn deprecation into a data-driven decision.',
+  ]}
+  cons={[
+    'Every live version is extra code, tests and security fixes.',
+    'Transformation layers between versions are complex to maintain.',
+    'Deprecation takes communication, long timelines and client follow-up.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Expand and contract to rename or replace fields.',
+    'Path versioning for public APIs with few breaking changes.',
+    'Date-based versions with transformations for APIs with many clients and frequent changes.',
+    'Deprecation and Sunset headers and brownouts before turning off a version.',
+  ]}
+  avoid={[
+    'Changing a field\'s meaning while keeping its name.',
+    'A new version for every small change.',
+    'Turning off a version without knowing who still uses it.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the expand and contract pattern in an API?', a: 'Adding the new format next to the old one, waiting for clients to migrate and only removing the old one when its usage reaches zero.' },
+    { q: 'Why can adding a value to an enum break clients?', a: 'Because clients that handle each known value, with no default case, fail when they receive a value that did not exist when they were written.' },
+    { q: 'Path versioning or date-based versions pinned per client?', a: 'Path versioning is simple and visible, good for few breaking changes. Date-based versions keep each client on the version it integrated with and a single current codebase, at the cost of a chain of transformations.' },
+    { q: 'The team wants to turn off /v1 next week. What has to exist first?', a: 'Per-client usage metrics, a date announced well in advance, Deprecation and Sunset headers on responses, contact with the largest consumers and brownouts to reveal hidden dependencies.' },
+  ]}
+/>
+
+<Related slugs={['communication/sync-apis', 'open-specs/schema-evolution', 'delivery/contract-testing', 'architecture/api-gateway']} />
+
+## Further reading
+
+- IETF, [*RFC 9745: The Deprecation HTTP Response Header Field*](https://www.rfc-editor.org/rfc/rfc9745) and [*RFC 8594: The Sunset HTTP Header Field*](https://www.rfc-editor.org/rfc/rfc8594): deprecation warnings in responses.
+- Stripe, [*APIs as infrastructure: future-proofing Stripe with versioning*](https://stripe.com/blog/api-versioning): date-based versions and transformations between them.
+- Google, [*AIP-180: Backwards compatibility*](https://google.aip.dev/180) and [*AIP-185: API Versioning*](https://google.aip.dev/185): what counts as a compatible change.

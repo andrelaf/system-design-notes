@@ -50,7 +50,7 @@ Princípios que valem na prática:
 - **Interface uniforme**: URLs como substantivos (`/pedidos/42/itens`), códigos de status corretos (`201`, `404`, `409`, `429`, `503`).
 - **Cacheável**: `GET` com `Cache-Control` e `ETag` aproveita caches de navegador e CDN.
 - **Idempotência em POST**: um cabeçalho `Idempotency-Key` permite que o cliente repita a criação sem duplicar o pedido.
-- **Paginação por cursor** e **versionamento** explícito (`/v2/` ou cabeçalho).
+- **Paginação por cursor** e **versionamento** explícito (`/v2/` ou cabeçalho; ver [versionamento e descontinuação](../api-versioning/)).
 
 ## RPC e gRPC
 

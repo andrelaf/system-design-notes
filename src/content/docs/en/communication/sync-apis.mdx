@@ -50,7 +50,7 @@ Principles that matter in practice:
 - **Uniform interface**: URLs as nouns (`/orders/42/items`), correct status codes (`201`, `404`, `409`, `429`, `503`).
 - **Cacheable**: `GET` with `Cache-Control` and `ETag` leverages browser and CDN caches.
 - **Idempotent POST**: an `Idempotency-Key` header lets the client retry a creation without duplicating the order.
-- **Cursor pagination** and explicit **versioning** (`/v2/` or a header).
+- **Cursor pagination** and explicit **versioning** (`/v2/` or a header; see [versioning and deprecation](../api-versioning/)).
 
 ## RPC and gRPC
 
