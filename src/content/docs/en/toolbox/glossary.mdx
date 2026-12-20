@@ -73,7 +73,7 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Agent', def: 'A system where an LLM decides, in a loop, which tools to use and which steps to take until a task is done.', see: 'ai/agent-patterns' },
     { term: 'Embedding', def: 'A numeric vector representing the meaning of a text; similar texts end up close together in vector space.', see: 'ai/rag' },
     { term: 'Context window', def: 'The maximum number of tokens an LLM processes per call, input and output combined.', see: 'ai/llm-fundamentals' },
-    { term: 'MCP (Model Context Protocol)', def: 'An open protocol that standardizes how tools and data sources are exposed to LLM applications.', see: 'ai/agent-patterns' },
+    { term: 'MCP (Model Context Protocol)', def: 'An open protocol that standardizes how tools and data sources are exposed to LLM applications.', see: 'ai/mcp-servers' },
     { term: 'Prompt injection', def: 'Malicious instructions hidden in external content that try to make the model disobey the rules of the application.', see: 'ai/prompt-patterns' },
     { term: 'RAG', def: 'Retrieval-augmented generation: fetching relevant passages from a knowledge base and putting them in the prompt so the model answers from them.', see: 'ai/rag' },
     { term: 'Token', def: 'The unit of text an LLM processes; cost, latency and context limits are measured in tokens.', see: 'ai/llm-fundamentals' },
@@ -257,5 +257,6 @@ One- or two-sentence definitions for quick lookup. Use the filter or the letters
     { term: 'Index alias', def: 'A stable name pointing to the current search index, letting you swap it in one step without stopping search.', see: 'data/search-index' },
     { term: 'Hash chain', def: 'A log where each record\'s hash covers its own content and the previous record\'s hash, so changing a record breaks all the following ones.', see: 'security/key-rotation-audit' },
     { term: 'Brownout', def: 'A short, scheduled outage of a version being retired, to reveal who still depends on it.', see: 'communication/api-versioning' },
+    { term: 'Confused deputy', def: 'An intermediary holding a valid credential that is tricked into performing, on someone else\'s behalf, an action that party could not perform directly.', see: 'ai/mcp-servers' },
   ]}
 />
