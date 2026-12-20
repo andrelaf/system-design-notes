@@ -1,0 +1,129 @@
+---
+title: Cost as an architecture attribute
+description: How to measure cost per business unit, see where architecture decisions set the bill, and treat cost as a requirement instead of a surprise.
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+In the cloud, every architecture decision becomes a line on the bill, and cost is a quality attribute like latency or availability. The number that matters is not the total but the **unit cost**: what it costs to serve one order, one active user or one customer. Compared with what that same unit brings in (revenue or margin), it shows whether the business gets healthier as it grows (**unit economics**). **FinOps** is the practice that brings engineering, finance and the business together to get the most value from every dollar spent on cloud: each team sees the cost of what it builds, owns it, and cost enters decisions alongside the other requirements.
+</TLDR>
+
+## The problem
+
+An online store sees its cloud bill rise 40% in six months while orders rise 10%. Finance asks why and nobody can answer: the bill lists machines, databases and gigabytes, not features. Two weeks of digging turn up three causes. The recommendations service started calling a large language model (LLM) on every product view. Debug logging was left on in production. And a migration spread two chatty services, which call each other constantly, across different zones. Zones are isolated data centers within the same region, and the provider charges for every GB that crosses from one zone to another.
+
+None of the three broke anything or fired an alert: they were changes made without looking at cost. In other words, the cost of serving each order rose about 27% (1.40 ÷ 1.10), and the bill total only showed it months later, without saying where the problem was.
+
+## How it works
+
+The path runs from the raw bill to a number a team can track and change:
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: How it works
+    accDescr: The detailed bill gets tags by service, team and environment; shared costs are allocated; cost per service is divided by a business metric, producing the unit cost that feeds the team dashboard and design decisions.
+    FT[("Detailed<br/>bill")] --> TG["Tags by service,<br/>team and environment"]
+    TG --> RT["Shared cost<br/>allocation"]
+    RT --> CS["Cost per service"]
+    MN[("Business metrics<br/>orders, users")] --> CU
+    CS --> CU["Unit cost"]
+    CU --> PN["Team dashboard"]
+    CU --> DD["Design decisions"]
+```
+
+The starting point is the **detailed bill**: a file the provider exports with every charged item, per resource and per hour.
+
+1. **Tag**: every resource carries tags for service, team and environment, applied through infrastructure as code. An untagged resource becomes nobody's cost.
+2. **Allocate shared costs**: a Kubernetes cluster or a shared database does not belong to a single service. Split it by usage, for example by the CPU and memory each service reserves, and accept that allocation is an approximation. The same applies to what cannot be tagged, such as the support plan and commitment discounts.
+3. **Divide by the business unit**: with US$120,000 a month and 2 million orders, the cost is US$0.06 per order. If the average margin on an order is US$3, infrastructure takes 2% of it.
+4. **Track the trend**: unit cost should fall or hold steady with scale, because part of the cost is fixed. If it rises, something is growing faster than the business.
+
+There are two ways to hand the number back to teams. With **showback**, each team sees what the services it runs cost. With **chargeback**, the cost comes out of the team's own budget. Showback is the natural starting point: it creates visibility without the accounting fights.
+
+## Where architecture sets the bill
+
+Most of the cost is decided in the design, not in operations. The most common levers:
+
+| Lever | Where cost grows | Design decision that changes it |
+|---|---|---|
+| **Compute** | Machines sized for the peak and idle the rest of the day | Scale with demand; commitments for the baseline; spot for batch work |
+| **Data transfer** | Traffic across zones, across regions and to the internet, charged per GB | Keep chatty services in the same zone when availability allows; CDN for static content |
+| **Storage** | Data that only grows: logs, backups, history | Cheaper classes for cold (rarely read) data, minding retrieval fees and minimum storage periods; lifecycle and retention policies |
+| **Pay per use** | Serverless functions and managed services billed per request or token | Compare with fixed capacity at the expected volume; cache repeated calls |
+
+Two compute levers need explaining. With **commitment discounts** (reserved instances, savings plans or committed use), you promise to pay for a quantity of capacity for 1 or 3 years and get a large discount; it fits the baseline load that is always there. **Spot or preemptible instances** use the provider's spare capacity at even larger discounts, but the provider can reclaim them with a few minutes' notice. They suit work that can restart, such as batch processing, CI tests and idempotent workers.
+
+Utilization is the first number to check. A fleet averaging 15% CPU pays for about 85% idle CPU, unless the limit is memory or disk. Some of that is a legitimate safety margin, but rarely all of it.
+
+<Pitfall title="Cross-zone traffic nobody sees">
+Two services that exchange many messages are spread across three zones for high availability and, with the load balancer spreading calls evenly, about two thirds of those calls cross zones. Several providers charge for that transfer per GB, some on both sides, and it shows up on no latency dashboard. Measure cross-zone traffic per service, prefer routing to same-zone replicas where they exist, and weigh the cost against the availability gained.
+</Pitfall>
+
+### The break-even point
+
+Pay per use and fixed capacity have different curves. With hypothetical prices, a function costs US$4 per million requests, execution time included, and two always-on containers cost US$300 a month in total. Break-even is at 75 million requests a month, about 29 req/s on average. Below that, the function is cheaper and pays nothing for idle time. Above it, the containers win, as long as the two of them can handle the peak. When they cannot, fixed capacity climbs in steps, one more container at a time, and the math has to be redone.
+
+The math above uses the average, but fixed capacity is sized for the peak. A system with short peaks and long valleys pays for containers that sit idle most of the day, so it may favor pay per use even with an average above break-even. The decision needs the system's own numbers, not a rule of thumb.
+
+## Cost as a requirement
+
+Treating cost as a quality attribute means giving it the same treatment as latency:
+
+- **Measurable scenario**: "at three times the orders, cost per order stays below US$0.05" can be verified; "it has to be cheap" cannot. See [quality attributes](../quality-attributes/).
+- **Cost in design review**: the decision document estimates each option's monthly cost and how it grows with volume. An option that is cheap today but whose cost grows with the square of the users, like notifying every group member about every message from every other member, loses at scale.
+- **Explicit trade-off**: active-active multi-region can double the infrastructure. Compare it with what the hours of downtime it prevents each year would cost, not with zero.
+- **Anomaly alerts and per-team budgets**: a change that doubles a service's cost needs to be noticed in days, not at month-end close.
+
+What does not become a scenario becomes a surprise. In the store example, a cost limit per view would have stopped the uncached LLM call on every view before it reached production, and an anomaly alert would have caught the debug logs within days.
+
+<Pitfall title="Cutting the bill instead of the unit cost">
+Leadership asks for a 20% cut in the bill. The team turns off replicas, shortens backup retention and moves the database to a smaller instance. The bill drops, but availability and recoverability drop with it, and the first incident costs more than the year's savings. Cost that grows with revenue is healthy; the target is cost per unit, and every cut must say which other attribute it is taking from.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Design decisions get compared with numbers, including how they grow, not just by today\'s cost.',
+    'Cost regressions show up within days, tied to a service and a change, instead of at month-end close.',
+    'Each team sees and owns the cost of what it runs, and cost stops being finance\'s problem alone.',
+  ]}
+  cons={[
+    'Tagging and allocation take ongoing discipline, and allocation never reaches 100% of resources.',
+    'Splitting shared costs is always an approximation and can turn into disputes between teams.',
+    'There is a risk of spending engineering hours to save cents, or of cutting safety margins to improve a number.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'The infrastructure bill is a meaningful fraction of revenue or grows faster than it.',
+    'The system relies on pay-per-use services, such as functions, LLMs or serverless databases, where cost tracks every request.',
+    'A multi-tenant SaaS needs to know what each customer or plan costs to set prices and limits.',
+  ]}
+  avoid={[
+    'The product is still searching for market fit, the bill is small and delivery speed matters more than allocation accuracy.',
+    'The infrastructure is your own, already paid for and idle, and the marginal cost of using more is close to zero.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards cards={[
+  { q: 'What is unit cost?', a: 'Infrastructure cost divided by a business unit, such as orders, active users or customers. It shows what it costs to serve one unit, which the bill total does not.' },
+  { q: 'Why track unit cost instead of the total bill?', a: 'Because the bill rises with the business, which is healthy. A rising unit cost means something grows faster than volume, such as an expensive call per request or cross-zone traffic.' },
+  { q: 'Pay per use or fixed capacity?', a: 'Pay per use wins at low volume or with short peaks, because it pays nothing for idle time; fixed capacity wins above break-even with steady traffic. The decision comes from the math with the system\'s own numbers.' },
+  { q: 'What happens if the only goal is to cut the bill by 20%?', a: 'The team tends to cut what is invisible day to day, such as replicas, backups and capacity headroom, trading cost for availability and recoverability. The first incident may cost more than the savings.' },
+]} />
+
+<Related slugs={['architecture-practice/quality-attributes', 'architecture-practice/tradeoff-analysis', 'performance/scalability', 'reliability/observability']} />
+
+## Further reading
+
+- [FinOps Framework](https://www.finops.org/framework/): principles, personas and capabilities of the practice, maintained by the FinOps Foundation.
+- [Unit economics, FinOps Foundation](https://www.finops.org/framework/capabilities/unit-economics/): how to tie cloud cost to business metrics.
+- [AWS Well-Architected, cost optimization](https://docs.aws.amazon.com/wellarchitected/latest/framework/cost-optimization.html): the cost pillar of AWS's framework, with practices by area.
+- [Azure Well-Architected, cost optimization](https://learn.microsoft.com/en-us/azure/well-architected/cost-optimization/): Microsoft's cost principles and checklists.
+- [Google Cloud Architecture Framework, cost optimization](https://docs.cloud.google.com/architecture/framework/cost-optimization): Google's view of cost as part of the design.

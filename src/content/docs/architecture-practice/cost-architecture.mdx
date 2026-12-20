@@ -1,0 +1,129 @@
+---
+title: Custo como atributo de arquitetura
+description: Como medir custo por unidade de negócio, ver onde as decisões de arquitetura definem a fatura e tratar custo como requisito, não como surpresa.
+level: intermediate
+sidebar:
+  order: 7
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Na nuvem, cada decisão de arquitetura vira uma linha na fatura, e o custo é um atributo de qualidade como latência ou disponibilidade. O número que importa não é o total, e sim o **custo unitário**: quanto custa servir um pedido, um usuário ativo ou um cliente. Comparado com o que a mesma unidade rende (receita ou margem), ele mostra se o negócio fica mais saudável ao crescer (**unit economics**). **FinOps** é a prática que junta engenharia, finanças e negócio para tirar o máximo de valor de cada real gasto em nuvem: cada time vê o custo do que constrói, responde por ele, e o custo entra nas decisões junto com os outros requisitos.
+</TLDR>
+
+## O problema
+
+Uma loja online vê a fatura de nuvem subir 40% em seis meses, enquanto os pedidos sobem 10%. O financeiro pergunta o porquê e ninguém sabe responder: a fatura lista máquinas, bancos e gigabytes, não funcionalidades. Depois de duas semanas de investigação, aparecem três causas. O serviço de recomendações passou a chamar um modelo de linguagem (LLM) a cada visualização de produto. Os logs de depuração ficaram ligados em produção. E uma migração espalhou por zonas diferentes dois serviços que trocam muitas chamadas entre si. Zonas são data centers isolados dentro da mesma região, e o provedor cobra por cada GB que passa de uma zona para outra.
+
+Nenhuma das três quebrou nada nem gerou alerta: foram mudanças feitas sem olhar o custo. Em outras palavras, o custo de servir cada pedido subiu cerca de 27% (1,40 ÷ 1,10), e o total da fatura só mostrou isso meses depois, sem dizer onde estava o problema.
+
+## Como funciona
+
+O caminho vai da fatura bruta até um número que um time consegue acompanhar e mudar:
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Como funciona
+    accDescr: A fatura detalhada recebe etiquetas por serviço, time e ambiente; custos compartilhados são rateados; o custo por serviço é dividido por uma métrica de negócio, gerando o custo unitário que alimenta o painel do time e as decisões de design.
+    FT[("Fatura<br/>detalhada")] --> TG["Etiquetas por<br/>serviço, time e ambiente"]
+    TG --> RT["Rateio dos<br/>compartilhados"]
+    RT --> CS["Custo por serviço"]
+    MN[("Métricas de negócio<br/>pedidos, usuários")] --> CU
+    CS --> CU["Custo unitário"]
+    CU --> PN["Painel do time"]
+    CU --> DD["Decisões de design"]
+```
+
+O ponto de partida é a **fatura detalhada**: um arquivo que o provedor exporta com cada item cobrado, por recurso e por hora.
+
+1. **Etiquetar**: cada recurso leva etiquetas (tags) de serviço, time e ambiente, aplicadas pela infraestrutura como código. Recurso sem etiqueta vira custo de ninguém.
+2. **Ratear o compartilhado**: um cluster Kubernetes ou um banco compartilhado não pertencem a um serviço só. Divida pelo uso, por exemplo pela CPU e memória reservadas por cada serviço, e aceite que o rateio é uma aproximação. O mesmo vale para o que não aceita etiqueta, como o plano de suporte e os descontos de compromisso de uso.
+3. **Dividir pela unidade de negócio**: com US$ 120 mil por mês e 2 milhões de pedidos, o custo é de US$ 0,06 por pedido. Se a margem média de um pedido é de US$ 3, a infraestrutura consome 2% dela.
+4. **Acompanhar a tendência**: o custo unitário deveria cair ou ficar estável com a escala, porque parte do custo é fixa. Se ele sobe, algo cresce mais rápido que o negócio.
+
+Há dois jeitos de devolver o número aos times. No **showback**, cada time vê quanto custa o que opera. No **chargeback**, o custo sai do orçamento do próprio time. O showback é o começo natural: cria a visão sem a disputa contábil.
+
+## Onde a arquitetura decide a fatura
+
+A maior parte do custo é definida no desenho, não na operação. As alavancas mais comuns:
+
+| Alavanca | Onde o custo cresce | Decisão de design que muda o jogo |
+|---|---|---|
+| **Computação** | Máquinas dimensionadas para o pico e ociosas no resto do dia | Escalar pela demanda; compromisso de uso para a base; interrompíveis para lotes |
+| **Transferência de dados** | Tráfego entre zonas, entre regiões e para a internet, cobrado por GB | Manter serviços que conversam muito na mesma zona quando a disponibilidade permite; CDN para conteúdo estático |
+| **Armazenamento** | Dados que só crescem: logs, backups, histórico | Classes mais baratas para dado frio (raramente lido), atentas à taxa de leitura e ao prazo mínimo; políticas de ciclo de vida e retenção |
+| **Cobrança por uso** | Funções sem servidor e serviços gerenciados cobrados por requisição ou token | Comparar com capacidade fixa no volume esperado; cache para chamadas repetidas |
+
+Duas alavancas de computação pedem explicação. No **compromisso de uso** (reservas ou planos de economia), você promete pagar por uma quantidade de capacidade durante 1 ou 3 anos e recebe um desconto grande; vale para a base de carga que existe o tempo todo. As **instâncias interrompíveis** (spot ou preemptíveis) usam capacidade ociosa do provedor com descontos ainda maiores, mas o provedor pode retomá-las com poucos minutos de aviso. Servem para trabalho que pode recomeçar, como processamento em lote, testes de CI e workers idempotentes.
+
+Utilização é o primeiro número a olhar. Uma frota com 15% de CPU média paga por cerca de 85% de CPU ociosa, a menos que o limite seja memória ou disco. Parte disso é margem de segurança legítima, mas raramente tudo.
+
+<Pitfall title="Tráfego entre zonas que ninguém vê">
+Dois serviços que trocam muitas mensagens são distribuídos em três zonas para ter alta disponibilidade e, com o balanceamento espalhando chamadas por igual, cerca de dois terços delas cruzam zonas. Vários provedores cobram essa transferência por GB, alguns dos dois lados, e ela não aparece em nenhum painel de latência. Meça o tráfego entre zonas por serviço, prefira rotear para réplicas da mesma zona quando houver e compare o custo com o ganho de disponibilidade.
+</Pitfall>
+
+### O ponto de equilíbrio
+
+Cobrança por uso e capacidade fixa têm curvas diferentes. Com preços hipotéticos, uma função custa US$ 4 por milhão de requisições, já contando o tempo de execução, e dois containers sempre ligados custam US$ 300 por mês no total. O equilíbrio fica em 75 milhões de requisições por mês, cerca de 29 req/s em média. Abaixo disso, a função é mais barata e não paga ociosidade. Acima, os containers ganham, enquanto os dois derem conta do pico. Quando não derem, a capacidade fixa sobe em degraus, um container a mais por vez, e a conta precisa ser refeita.
+
+A conta acima usa a média, mas a capacidade fixa é dimensionada para o pico. Um sistema com picos curtos e longos vales paga containers que ficam ociosos quase o dia todo, e por isso pode favorecer a cobrança por uso mesmo com média acima do equilíbrio. A decisão precisa de números do próprio sistema, não de regra geral.
+
+## Custo como requisito
+
+Tratar custo como atributo de qualidade é dar a ele o mesmo tratamento que se dá à latência:
+
+- **Cenário mensurável**: "com o triplo de pedidos, o custo por pedido fica abaixo de US$ 0,05" é verificável; "tem que ser barato" não é. Ver [atributos de qualidade](../quality-attributes/).
+- **Custo na revisão de design**: o documento de decisão estima o custo mensal de cada alternativa e como ele cresce com o volume. Uma alternativa barata hoje, mas cujo custo cresce com o quadrado dos usuários, como avisar cada membro de um grupo sobre cada mensagem de cada outro membro, perde na escala.
+- **Trade-off explícito**: multi-região ativo-ativo pode dobrar a infraestrutura. Compare com quanto custam as horas fora do ar que ele evita por ano, e não com zero.
+- **Alertas de anomalia e orçamento por time**: uma mudança que dobra o custo de um serviço precisa ser notada em dias, não no fechamento do mês.
+
+O que não vira cenário vira surpresa. No exemplo da loja, um limite de custo por visualização teria barrado a chamada ao LLM a cada visualização, sem cache, antes de chegar à produção, e um alerta de anomalia teria pegado os logs de depuração em dias.
+
+<Pitfall title="Cortar a fatura em vez do custo unitário">
+A diretoria pede 20% de redução na fatura. O time desliga réplicas, reduz a retenção de backups e troca o banco por uma instância menor. A fatura cai, mas a disponibilidade e a capacidade de recuperação caem junto, e o primeiro incidente custa mais que a economia do ano. Custo que cresce com a receita é saudável; o alvo é o custo por unidade, e cada corte precisa dizer de qual outro atributo ele está tirando.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Decisões de design passam a ser comparadas com números, inclusive no crescimento, e não só pelo custo de hoje.',
+    'Regressões de custo aparecem em dias, ligadas a um serviço e a uma mudança, em vez de no fechamento do mês.',
+    'Cada time vê e responde pelo custo do que opera, e o custo deixa de ser um problema só do financeiro.',
+  ]}
+  cons={[
+    'Etiquetar e ratear exige disciplina contínua, e a alocação nunca chega a 100% dos recursos.',
+    'O rateio de custos compartilhados é sempre uma aproximação, e pode virar disputa entre times.',
+    'Há o risco de gastar horas de engenharia para economizar centavos, ou de cortar margem de segurança para melhorar um número.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'A fatura de infraestrutura é uma fração relevante da receita ou cresce mais rápido que ela.',
+    'O sistema usa serviços cobrados por uso, como funções, LLMs ou bancos sem servidor, em que o custo acompanha cada requisição.',
+    'Um SaaS multi-tenant precisa saber quanto cada cliente ou plano custa para definir preço e limites.',
+  ]}
+  avoid={[
+    'O produto ainda procura encaixe no mercado, a fatura é pequena e a velocidade de entrega vale mais que a precisão da alocação.',
+    'A infraestrutura é própria, já paga e ociosa, e o custo marginal de usar mais é quase zero.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards cards={[
+  { q: 'O que é custo unitário?', a: 'O custo de infraestrutura dividido por uma unidade de negócio, como pedidos, usuários ativos ou clientes. Ele mostra quanto custa servir uma unidade, o que o total da fatura não mostra.' },
+  { q: 'Por que acompanhar o custo unitário em vez da fatura total?', a: 'Porque a fatura sobe junto com o negócio, o que é saudável. O custo unitário subindo indica que algo cresce mais rápido que o volume, como uma chamada cara por requisição ou tráfego entre zonas.' },
+  { q: 'Cobrança por uso ou capacidade fixa?', a: 'Por uso vence com volume baixo ou picos curtos, porque não paga ociosidade; capacidade fixa vence acima do ponto de equilíbrio com tráfego constante. A decisão sai da conta com os números do próprio sistema.' },
+  { q: 'O que acontece se a meta for só reduzir a fatura em 20%?', a: 'O time tende a cortar o que não aparece no dia a dia, como réplicas, backups e margem de capacidade, trocando custo por disponibilidade e recuperação. O primeiro incidente pode custar mais que a economia.' },
+]} />
+
+<Related slugs={['architecture-practice/quality-attributes', 'architecture-practice/tradeoff-analysis', 'performance/scalability', 'reliability/observability']} />
+
+## Para aprofundar
+
+- [FinOps Framework](https://www.finops.org/framework/): princípios, papéis e capacidades da prática, mantidos pela FinOps Foundation.
+- [Unit economics, FinOps Foundation](https://www.finops.org/framework/capabilities/unit-economics/): como ligar o custo de nuvem a métricas de negócio.
+- [AWS Well-Architected, otimização de custo](https://docs.aws.amazon.com/wellarchitected/latest/framework/cost-optimization.html): o pilar de custo do framework da AWS, com práticas por área.
+- [Azure Well-Architected, otimização de custo](https://learn.microsoft.com/en-us/azure/well-architected/cost-optimization/): princípios e listas de verificação de custo da Microsoft.
+- [Google Cloud Architecture Framework, otimização de custo](https://docs.cloud.google.com/architecture/framework/cost-optimization): a visão do Google sobre custo como parte do desenho.
