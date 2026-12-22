@@ -1,0 +1,154 @@
+---
+title: Testing strategy
+description: What to test, at which level and how much, so the suite gives you confidence to change code with fast feedback.
+level: fundamental
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+A **testing strategy** decides what to test, at which level and how much, so the team can change code with confidence and find mistakes in minutes rather than in production. The **test pyramid** sums up the proportion: many unit tests that run in milliseconds, fewer integration and contract tests, and a handful of end-to-end tests. The goal is not high coverage. It is catching the regressions that matter with tests that **check behavior**, and therefore only break when behavior changes.
+</TLDR>
+
+## The problem
+
+A bank's fee service has 2,400 tests and 85% coverage. The suite takes 40 minutes, and almost every test replaces each dependency with a mock (a fake object that records the calls it receives). A developer reorganizes the wire transfer fee calculation without changing the result, and 180 tests break. That same week, a rounding bug charges one cent too much on some transfers. No test caught it, because none of them checked the final amount with real numbers. The suite was large, slow and did not protect what mattered.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Test levels in the pipeline
+    accDescr: A commit goes through unit tests, then integration, contract and end-to-end tests, until deploy. A unit test failure reaches the developer in seconds; an end-to-end failure, in minutes.
+    CM(["Commit"]) --> UN["Unit<br/>~1 ms each"]
+    UN -->|"green"| IT["Integration<br/>real database and queue"]
+    IT -->|"green"| CT["Contract<br/>with other services"]
+    CT -->|"green"| E2["End to end<br/>critical flows"]
+    E2 -->|"green"| DP(["Deploy"])
+    UN -. "fails in seconds" .-> DV(["Developer"])
+    E2 -. "fails in minutes" .-> DV
+```
+
+The pipeline runs the fastest, cheapest tests first. If a business rule broke, the developer finds out in seconds, while the code is still fresh in their head. The slower levels are kept for what only they can catch: a wrong query, a field another service stopped sending, a complete flow that does not add up.
+
+That is where the **test pyramid** comes from: a wide base of unit tests, a middle of integration and contract tests, a narrow top of end-to-end tests. A typical service might have 1,200 unit tests running in ~20 s, including the build, 150 integration tests in ~3 min and around 8 end-to-end flows in ~10 min.
+
+## The levels
+
+| Level | What it checks | Typical time | When it fails, it points to |
+|---|---|---|---|
+| **Unit** | One rule in isolation, no network or disk | ~1 ms | The function or class |
+| **Integration** | The code with one real dependency, such as the database or queue, in a container | 100 ms to a few s | The adapter, query or mapping |
+| **[Contract](../../delivery/contract-testing/)** | Compatibility between the caller and the provider of an API | Seconds | The pair of services |
+| **End to end** | A complete flow with every service running | Minutes | "Something in the flow", without saying what |
+
+The last column matters as much as the time. A failing unit test tells you where the bug is. A failing end-to-end test only tells you that a bug exists, and someone still has to find it.
+
+## Test behavior, not implementation
+
+A test should break when the result changes, not when the code is reorganized. This test from the problem above checks **how** the fee is calculated:
+
+```csharp
+[Fact]
+public void Calculate_fee_calls_percentage_calculator()
+{
+    var table = new Mock<IFeeTable>();
+    var calculator = new Mock<IPercentageCalculator>();
+    table.Setup(t => t.Find("WIRE")).Returns(new Fee(0.005m, 2.00m));
+    var service = new FeeService(table.Object, calculator.Object);
+
+    service.Calculate("WIRE", 1000m);
+
+    calculator.Verify(c => c.Apply(0.005m, 1000m), Times.Once);
+}
+```
+
+If `IPercentageCalculator` disappears in a refactoring, the test breaks even though the fee is right. And it never checks the final amount. This one checks **what** the customer pays, using an in-memory table (a *fake*, explained below):
+
+```csharp
+// Attributes cannot take decimal; xUnit converts the doubles below to decimal.
+[Theory]
+[InlineData(100.00, 2.00)]   // 0.5% is $0.50, below the minimum: charge $2.00
+[InlineData(1000.00, 5.00)]  // 0.5% of $1,000.00
+[InlineData(1000.01, 5.00)]  // $5.00005 rounds to $5.00
+public void Wire_transfer_fee(decimal amount, decimal expected)
+{
+    var service = new FeeService(new InMemoryFeeTable(), new PercentageCalculator());
+
+    Assert.Equal(expected, service.Calculate("WIRE", amount));
+}
+```
+
+It survives any internal reorganization and catches the round-up that charged the extra cent.
+
+## Test doubles
+
+A **test double** replaces a real dependency during a test. The three most common:
+
+- **Stub**: returns a canned answer. "The EUR/USD rate is 1.08."
+- **Mock**: records calls so the test can verify them afterwards. "The gateway was called once with $50.00."
+- **Fake**: a simple implementation that actually works, such as an in-memory repository instead of the database.
+
+The rule of thumb is to use doubles only at the system's **boundaries**: the network, the clock, the payment gateway, another team's service. Between classes of your own domain, use the real ones. That keeps the test checking behavior.
+
+## The shape follows the risk
+
+The pyramid is a starting point, not a law. A service with a lot of business rules, like the fee service, gets the most out of unit tests. A service that is mostly glue between a queue and a database has little logic to test in isolation; the risk is in the integration, and most tests belong there. The deciding question is: **where are the bugs that already happened, and the ones that would be expensive?**
+
+<Pitfall title="Coverage as a target">
+The team is given an 85% coverage target and writes tests that run the code without checking anything. The number goes up, the protection does not. Use coverage to find important code with no tests, never as a grade for the suite.
+</Pitfall>
+
+<Pitfall title="Ignored flaky test">
+A flaky test passes or fails with no change to the code, and the team learns to rerun the pipeline until it goes green. After that, a real failure gets ignored too. The most common causes are the clock, execution order, `sleep` and data shared between tests; pull the test out of the main suite with an owner and a deadline to fix it.
+</Pitfall>
+
+<Pitfall title="Mocking everything">
+Every class is tested with all its dependencies replaced by mocks. The tests end up describing the implementation, and any refactoring breaks dozens of them without any change in behavior. Use doubles only at the boundaries and verify results, not calls.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Feedback in seconds for most bugs, while the code is still fresh in the author\'s head.',
+    'Refactoring becomes safe, because tests check the result and not the internal structure.',
+    'Few end-to-end tests reduce reliance on fragile shared environments.',
+  ]}
+  cons={[
+    'Choosing the right level for each test takes judgment and review; there is no automatic rule.',
+    'Integration tests with real dependencies need container infrastructure in CI.',
+    'Few end-to-end tests let through bugs that only show up with everything integrated.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'When starting a new service, to decide where each kind of test lives.',
+    'When the suite is slow, flaky or breaks on every refactoring.',
+    'When bugs reach production despite high coverage.',
+  ]}
+  avoid={[
+    'Copying another system\'s proportions without looking at where your own risk is.',
+    'Prototypes and few-day experiments whose code will be thrown away.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does the test pyramid say?', a: 'That a suite should have many fast unit tests, fewer integration and contract tests and few end-to-end tests, which are slow and poor at pointing to the cause of a failure.' },
+    { q: 'Why test behavior and not implementation?', a: 'Because a test should break when the result changes, not when the code is reorganized. Tests tied to the implementation block refactoring and often do not even check the result.' },
+    { q: 'Mock or fake: what is the difference?', a: 'A mock records calls so the test can verify them afterwards. A fake is a simple implementation that actually works, such as an in-memory repository, and lets you check the result.' },
+    { q: 'What does it mean when a refactoring with no behavior change breaks 180 tests?', a: 'That the tests are coupled to the implementation, probably through too many mocks. They cost maintenance and do not protect what matters.' },
+  ]}
+/>
+
+<Related slugs={['delivery/contract-testing', 'delivery/ci-cd', 'craft/code-review', 'craft/chestertons-fence']} />
+
+## Further reading
+
+- Mike Cohn, *Succeeding with Agile* (Addison-Wesley, 2009), the book that popularized the test pyramid; in the original, the layers were unit, service and UI.
+- Gerard Meszaros, *xUnit Test Patterns* (Addison-Wesley, 2007), which coined the term *test double* and standardized the vocabulary (dummy, stub, spy, mock, fake).
+- Ham Vocke, *The Practical Test Pyramid* (2018), article published on martinfowler.com.

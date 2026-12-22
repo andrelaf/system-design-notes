@@ -1,0 +1,126 @@
+---
+title: Chesterton's fence
+description: Before removing code, a rule or a process that looks useless, find out why it exists. How to apply this to legacy code.
+level: fundamental
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Chesterton's fence** says: if you find a fence across the road and do not know what it is for, do not tear it down until you find out why someone put it there. In software, the fence is the odd `if`, the 2-second pause, the column nobody seems to read. **Investigating is usually cheap** (git history, a ticket, logs, one question); removing it blindly can reopen an old incident. The fence is not untouchable: once you understand the reason, you remove it safely or **leave the reason written down** for the next person.
+</TLDR>
+
+## The problem
+
+A developer cleans up the job that sends batches of transfers to a partner bank and finds a 2-second pause between each call. No comment, no test; it looks like leftover debugging. They remove it, the job gets 40 times faster and the change is approved. On ordinary days the batch has fewer than 30 transfers and never hits the limit. On payday, the fifth business day of the month, with the payroll batch, the partner starts answering HTTP 429 (too many requests) and blocks our IP for an hour. The pause was the 30-calls-per-minute limit agreed in a contract four years earlier. Nobody had written it down anywhere except in the code.
+
+## How it works
+
+```mermaid
+flowchart TB
+    accTitle: Diagram: Deciding what to do with code of unknown purpose
+    accDescr: When you find odd code, ask whether you know why it exists. If not, investigate. With the reason in hand, ask whether it still holds. If it does, record the reason. If it does not, remove the code reversibly and watch.
+    EN(["Odd code"]) --> SB{"Do you know<br/>why it exists?"}
+    SB -->|"no"| IV["Investigate: git, ticket,<br/>logs, people"]
+    IV --> MV{"Does the reason<br/>still hold?"}
+    SB -->|"yes"| MV
+    MV -->|"yes"| RG["Record the reason:<br/>comment, test, ADR"]
+    MV -->|"no"| RM["Remove reversibly<br/>and watch"]
+```
+
+The principle comes from the writer G. K. Chesterton, who used it in a 1929 essay about reform: anyone who wants to abolish an institution should first understand what it was for. The version for code is practical. The question is not "does this look useful?" but "**why did someone write this?**". Almost every odd piece of code was someone's answer to a real problem: an incident, a regulatory requirement, a partner's limitation.
+
+The cost asymmetry justifies stopping to investigate. Investigating takes anywhere from minutes to an afternoon. Getting it wrong can mean a production incident that someone had already solved once.
+
+## Where to look for the reason
+
+- **Code history**: `git log -S` finds the commit that introduced the code; its message, pull request and linked ticket usually explain why.
+- **Recorded decisions**: ADRs (architecture decision records), incident tickets and post-mortems mention rules created after a problem.
+- **Production usage**: logs and metrics show whether the path runs, how often and on which dates.
+- **Existing tests**: a test that exercises the code shows which behavior someone wanted to guarantee.
+- **People**: whoever wrote it, whoever operates the system, or the partner's team. A two-line message can save days.
+
+For the transfer job, two commands would have been enough:
+
+```text
+git log -S "Task.Delay(TimeSpan.FromSeconds(2))" --oneline --reverse -- src/Transfers/
+git show <commit>    # message: "Respect partner's 30 req/min limit (2022 contract)"
+```
+
+## When the reason does not turn up
+
+Sometimes the history was lost in a migration and whoever wrote the code has left. In that case, trade certainty for safety:
+
+- **Characterization tests**: before changing anything, write tests that capture the current behavior, odd parts included. They do not say whether the behavior is right; they tell you when you changed it.
+- **Instrument before removing**: add a log line or a metric to the suspicious code and see whether it runs.
+- **Reversible removal**: switch the code off behind a [feature flag](../../delivery/feature-flags/) instead of deleting it, and keep the flag until you are sure.
+- **Watch a full cycle**: a rule may exist for month-end closing, the turn of the year or the Black Friday peak. A week without errors proves nothing about those events.
+
+## Leave the reason written down
+
+Once you understand the fence, put a sign on it. A comment that explains **why**, not what:
+
+```csharp
+// The partner accepts at most 30 calls per minute (2022 contract, clause 4.2).
+// Above that, it blocks our IP for 1 hour. See ADR-014.
+await Task.Delay(TimeSpan.FromSeconds(2));
+```
+
+Better still is a test that fails if someone breaks the rule, because a comment can be deleted along with the code. If the fence is removed, the reason for removing it goes in the commit message. A fence sometimes protects a consumer you cannot see; [Hyrum's Law](../hyrums-law/) explains why that is common.
+
+<Pitfall title="The fence as an excuse not to touch anything">
+The team removes nothing because "there must be a reason", and odd code piles up forever. The principle asks for investigation, not preservation. Set a time limit for the investigation and, if nothing turns up, use the safe removal steps.
+</Pitfall>
+
+<Pitfall title="Watching for too short a time">
+The code is switched off and, after a week with no errors, deleted. At month-end closing, the rule it enforced is missed. Watch for a full business cycle, or use logs to learn whether the path has ever run on the critical dates.
+</Pitfall>
+
+<Pitfall title="Understanding without recording">
+Someone spends an afternoon finding out why the pause exists and writes it down nowhere. A year later, someone else finds the same fence and repeats the investigation, or does not and tears it down. Every reason you uncover becomes a comment, a test or an ADR.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Avoids reopening incidents that someone already solved once.',
+    'Forces you to understand the system before changing it, which improves the change itself.',
+    'Each investigation leaves documentation where there was none.',
+  ]}
+  cons={[
+    'Investigating takes time and sometimes ends with no answer.',
+    'Applied badly, it becomes a reason never to simplify anything.',
+    'It depends on history and people that may no longer exist.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Before removing code, a validation, a setting or a process step whose reason is unclear.',
+    'In legacy code with no tests and no documentation.',
+    'When inheriting a system from another team or a vendor.',
+  ]}
+  avoid={[
+    'In code you wrote recently yourself and whose reason you know.',
+    'When being wrong costs less than investigating: a prototype, a throwaway script, a change reverted in seconds that affects nobody.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does Chesterton\'s fence say?', a: 'That you should not remove something whose purpose you do not know before finding out why someone put it there.' },
+    { q: 'Why investigate before removing odd code?', a: 'Because investigating usually takes minutes or hours, while removing it blindly can reopen a production incident that someone had already solved.' },
+    { q: 'Remove the odd code or keep it forever: what does the principle recommend?', a: 'Neither by reflex. First understand the reason; then remove it safely if it no longer holds, or record it if it still does.' },
+    { q: 'What can happen if you switch off a suspicious validation and watch for only a week?', a: 'The validation may protect a rare event, such as month-end closing or the turn of the year, and its absence only shows up later. You need to watch a full business cycle.' },
+  ]}
+/>
+
+<Related slugs={['architecture/legacy-migration', 'architecture-practice/technical-debt', 'craft/hyrums-law', 'craft/testing-strategy']} />
+
+## Further reading
+
+- G. K. Chesterton, *The Thing* (1929), essay *The Drift from Domesticity*, where the fence parable appears.
+- Michael Feathers, *Working Effectively with Legacy Code* (Prentice Hall, 2004), on characterization tests.

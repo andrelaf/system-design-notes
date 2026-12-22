@@ -1,0 +1,154 @@
+---
+title: Estratégia de testes
+description: O que testar, em qual nível e quanto, para que a suíte dê confiança para mudar o código com feedback rápido.
+level: fundamental
+sidebar:
+  order: 5
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Uma **estratégia de testes** decide o que testar, em qual nível e quanto, para que o time mude o código com confiança e descubra o erro em minutos, não em produção. A **pirâmide de testes** resume a proporção: muitos testes de unidade, que rodam em milissegundos, menos testes de integração e contrato, e poucos ponta a ponta. O objetivo não é cobertura alta. É pegar as regressões que importam com testes que **verificam comportamento**, e por isso só quebram quando o comportamento muda.
+</TLDR>
+
+## O problema
+
+O serviço de tarifas de um banco tem 2.400 testes e 85% de cobertura. A suíte leva 40 minutos, e quase todo teste troca cada dependência por um mock (um objeto falso que registra as chamadas recebidas). Um desenvolvedor reorganiza o cálculo da tarifa de TED sem mudar o resultado, e 180 testes quebram. Na mesma semana, um erro de arredondamento faz a tarifa sair com um centavo a mais em parte das transferências. Nenhum teste pegou, porque nenhum conferia o valor final com números reais. A suíte era grande, lenta e não protegia o que importava.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Níveis de teste no pipeline
+    accDescr: O commit passa pelos testes de unidade, depois integração, contrato e ponta a ponta, até o deploy. Uma falha nos testes de unidade volta ao desenvolvedor em segundos; uma falha no ponta a ponta, em minutos.
+    CM(["Commit"]) --> UN["Unidade<br/>~1 ms cada"]
+    UN -->|"verde"| IT["Integração<br/>banco e fila reais"]
+    IT -->|"verde"| CT["Contrato<br/>com outros serviços"]
+    CT -->|"verde"| E2["Ponta a ponta<br/>fluxos críticos"]
+    E2 -->|"verde"| DP(["Deploy"])
+    UN -. "falha em segundos" .-> DV(["Desenvolvedor"])
+    E2 -. "falha em minutos" .-> DV
+```
+
+O pipeline roda primeiro os testes mais rápidos e baratos. Se uma regra de negócio quebrou, o desenvolvedor descobre em segundos, ainda com o código na cabeça. Os níveis mais lentos ficam para o que só eles conseguem pegar: uma query errada, um campo que outro serviço deixou de mandar, um fluxo completo que não fecha.
+
+Daí vem a **pirâmide de testes**: a base larga de testes de unidade, o meio com integração e contrato, o topo estreito com ponta a ponta. Um serviço típico teria 1.200 testes de unidade rodando em ~20 s, contando a compilação, 150 de integração em ~3 min e uns 8 fluxos ponta a ponta em ~10 min.
+
+## Os níveis
+
+| Nível | O que verifica | Tempo típico | Quando falha, aponta para |
+|---|---|---|---|
+| **Unidade** | Uma regra isolada, sem rede nem disco | ~1 ms | A função ou a classe |
+| **Integração** | O código com uma dependência real, como o banco ou a fila, em contêiner | 100 ms a alguns s | O adaptador, a query, o mapeamento |
+| **[Contrato](../../delivery/contract-testing/)** | A compatibilidade entre quem chama e quem responde uma API | Segundos | O par de serviços |
+| **Ponta a ponta** | Um fluxo completo com todos os serviços no ar | Minutos | "Algo no fluxo", sem dizer o quê |
+
+A última coluna pesa tanto quanto o tempo. Um teste de unidade que falha diz onde está o erro. Um ponta a ponta que falha só diz que existe um erro, e alguém ainda precisa achá-lo.
+
+## Testar comportamento, não implementação
+
+Um teste deve quebrar quando o resultado muda, não quando o código é reorganizado. Este teste do problema acima verifica **como** a tarifa é calculada:
+
+```csharp
+[Fact]
+public void Calcula_tarifa_chama_calculadora_percentual()
+{
+    var tabela = new Mock<ITabelaTarifas>();
+    var calculadora = new Mock<ICalculadoraPercentual>();
+    tabela.Setup(t => t.Buscar("TED")).Returns(new Tarifa(0.005m, 2.00m));
+    var servico = new ServicoTarifa(tabela.Object, calculadora.Object);
+
+    servico.Calcular("TED", 1000m);
+
+    calculadora.Verify(c => c.Aplicar(0.005m, 1000m), Times.Once);
+}
+```
+
+Se `ICalculadoraPercentual` deixar de existir numa refatoração, o teste quebra, mesmo com a tarifa certa. E ele nunca confere o valor final. Este outro verifica **o quê** o cliente paga, usando uma tabela em memória (um *fake*, explicado abaixo):
+
+```csharp
+// Atributos não aceitam decimal; o xUnit converte os double abaixo para decimal.
+[Theory]
+[InlineData(100.00, 2.00)]   // 0,5% dá R$ 0,50, abaixo do mínimo: cobra R$ 2,00
+[InlineData(1000.00, 5.00)]  // 0,5% de R$ 1.000,00
+[InlineData(1000.01, 5.00)]  // R$ 5,00005 arredonda para R$ 5,00
+public void Tarifa_de_TED(decimal valor, decimal esperado)
+{
+    var servico = new ServicoTarifa(new TabelaTarifasEmMemoria(), new CalculadoraPercentual());
+
+    Assert.Equal(esperado, servico.Calcular("TED", valor));
+}
+```
+
+Ele sobrevive a qualquer reorganização interna e pega o arredondamento para cima que cobrava o centavo a mais.
+
+## Dublês de teste
+
+Um **dublê de teste** substitui uma dependência real durante o teste. Os três mais comuns:
+
+- **Stub**: devolve uma resposta pronta. "A cotação do dólar é R$ 5,40."
+- **Mock**: registra as chamadas para o teste verificar depois. "O gateway foi chamado uma vez com R$ 50,00."
+- **Fake**: uma implementação simples que funciona de verdade, como um repositório em memória no lugar do banco.
+
+A regra prática é usar dublês só nas **fronteiras** do sistema: a rede, o relógio, o gateway de pagamento, o serviço de outro time. Entre classes do próprio domínio, use as classes reais. Assim o teste continua verificando comportamento.
+
+## O formato segue o risco
+
+A pirâmide é um ponto de partida, não uma lei. Um serviço com muita regra de negócio, como o de tarifas, ganha mais com testes de unidade. Um serviço que é quase só cola entre uma fila e um banco tem pouca lógica para testar isolada; o risco está na integração, e a maior parte dos testes deve estar lá. A pergunta que decide é: **onde estão os erros que já aconteceram e os que custariam caro?**
+
+<Pitfall title="Cobertura como meta">
+O time recebe a meta de 85% de cobertura e escreve testes que executam o código sem verificar nada. O número sobe, a proteção não. Use a cobertura para achar código importante sem teste, nunca como nota da suíte.
+</Pitfall>
+
+<Pitfall title="Teste instável ignorado">
+Um teste instável (*flaky*) passa ou falha sem nenhuma mudança no código, e o time aprende a rodar o pipeline de novo até ficar verde. Depois disso, uma falha real também é ignorada. As causas mais comuns são relógio, ordem de execução, `sleep` e dados compartilhados entre testes; tire o teste da suíte principal com dono e prazo para corrigir.
+</Pitfall>
+
+<Pitfall title="Mock de tudo">
+Cada classe é testada com todas as dependências trocadas por mocks. Os testes passam a descrever a implementação, e qualquer refatoração quebra dezenas deles sem que o comportamento tenha mudado. Use dublês só nas fronteiras e verifique resultados, não chamadas.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Feedback em segundos para a maioria dos erros, ainda com o código na cabeça de quem escreveu.',
+    'Refatorar fica seguro, porque os testes verificam o resultado e não a estrutura interna.',
+    'Poucos testes ponta a ponta reduzem a dependência de ambientes compartilhados e frágeis.',
+  ]}
+  cons={[
+    'Decidir o nível certo de cada teste exige julgamento e revisão, não há regra automática.',
+    'Testes de integração com dependências reais pedem infraestrutura de contêineres no CI.',
+    'Poucos testes ponta a ponta deixam passar erros que só aparecem com tudo integrado.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Ao começar um serviço novo, para decidir onde cada tipo de teste fica.',
+    'Quando a suíte está lenta, instável ou quebra a cada refatoração.',
+    'Quando erros chegam a produção apesar de uma cobertura alta.',
+  ]}
+  avoid={[
+    'Copiar a proporção de outro sistema sem olhar onde está o risco do seu.',
+    'Protótipos e experimentos de poucos dias cujo código vai ser descartado.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que diz a pirâmide de testes?', a: 'Que a suíte deve ter muitos testes de unidade rápidos, menos testes de integração e contrato e poucos testes ponta a ponta, que são lentos e apontam mal a causa da falha.' },
+    { q: 'Por que testar comportamento e não implementação?', a: 'Porque o teste deve quebrar quando o resultado muda, não quando o código é reorganizado. Testes presos à implementação travam a refatoração e muitas vezes nem conferem o resultado.' },
+    { q: 'Mock ou fake: qual a diferença?', a: 'O mock registra as chamadas para o teste verificar depois. O fake é uma implementação simples que funciona de verdade, como um repositório em memória, e permite verificar o resultado.' },
+    { q: 'O que significa uma refatoração sem mudança de comportamento quebrar 180 testes?', a: 'Que os testes estão acoplados à implementação, provavelmente com mocks em excesso. Eles custam manutenção e não protegem o que importa.' },
+  ]}
+/>
+
+<Related slugs={['delivery/contract-testing', 'delivery/ci-cd', 'craft/code-review', 'craft/chestertons-fence']} />
+
+## Para aprofundar
+
+- Mike Cohn, *Succeeding with Agile* (Addison-Wesley, 2009), livro que popularizou a pirâmide de testes; na versão original, as camadas eram unidade, serviço e interface.
+- Gerard Meszaros, *xUnit Test Patterns* (Addison-Wesley, 2007), que cunhou o termo *test double* e padronizou o vocabulário dos dublês (dummy, stub, spy, mock, fake).
+- Ham Vocke, *The Practical Test Pyramid* (2018), artigo publicado em martinfowler.com.

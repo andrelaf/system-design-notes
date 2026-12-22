@@ -1,0 +1,126 @@
+---
+title: Cerca de Chesterton
+description: Antes de remover um código, uma regra ou um processo que parece inútil, descubra por que ele existe. Como aplicar isso em código legado.
+level: fundamental
+sidebar:
+  order: 6
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+A **Cerca de Chesterton** diz: se você encontra uma cerca no meio do caminho e não sabe para que ela serve, não a derrube antes de descobrir por que alguém a colocou ali. Em software, a cerca é o `if` estranho, a pausa de 2 segundos, a coluna que ninguém parece ler. **Investigar costuma custar pouco** (histórico do git, ticket, logs, uma pergunta); remover sem saber pode reabrir um incidente antigo. A cerca não fica intocável: depois de entender o motivo, você a remove com segurança ou **deixa o motivo registrado** para o próximo.
+</TLDR>
+
+## O problema
+
+Um desenvolvedor limpa o job que envia lotes de transferências a um banco parceiro e encontra uma pausa de 2 segundos entre cada chamada. Sem comentário, sem teste, parece resto de depuração. Ele remove, o job fica 40 vezes mais rápido e a mudança é aprovada. Nos dias comuns o lote tem menos de 30 transferências e nunca passa do limite. No quinto dia útil, com o lote dos salários, o parceiro começa a responder HTTP 429 (muitas requisições) e bloqueia o nosso IP por uma hora. A pausa era o limite de 30 chamadas por minuto combinado em contrato quatro anos antes. Ninguém tinha escrito isso em lugar nenhum além do código.
+
+## Como funciona
+
+```mermaid
+flowchart TB
+    accTitle: Diagrama: Decidir o que fazer com código de motivo desconhecido
+    accDescr: Diante de um código estranho, pergunte se sabe por que ele existe. Se não sabe, investigue. Com o motivo em mãos, pergunte se ele ainda vale. Se vale, registre o motivo. Se não vale, remova de forma reversível e observe.
+    EN(["Código estranho"]) --> SB{"Sabe por que<br/>ele existe?"}
+    SB -->|"não"| IV["Investigar: git, ticket,<br/>logs, pessoas"]
+    IV --> MV{"O motivo<br/>ainda vale?"}
+    SB -->|"sim"| MV
+    MV -->|"sim"| RG["Registrar o motivo:<br/>comentário, teste, ADR"]
+    MV -->|"não"| RM["Remover de forma<br/>reversível e observar"]
+```
+
+O princípio vem do escritor G. K. Chesterton, que o usou num ensaio de 1929 sobre reformas: quem quer derrubar uma instituição deve primeiro entender para que ela servia. A versão para código é prática. A pergunta não é "isso parece útil?", é "**por que alguém escreveu isso?**". Quase todo trecho estranho foi a resposta de alguém a um problema real: um incidente, uma exigência regulatória, uma limitação de um parceiro.
+
+A assimetria de custo justifica parar para investigar. Investigar leva de minutos a uma tarde. Errar pode significar um incidente em produção que alguém já tinha resolvido uma vez.
+
+## Onde procurar o motivo
+
+- **Histórico do código**: `git log -S` acha o commit que introduziu o trecho; a mensagem, o pull request e o ticket ligados a ele costumam explicar o porquê.
+- **Decisões registradas**: ADRs (registros de decisão de arquitetura), tickets de incidente e post-mortems mencionam regras criadas depois de um problema.
+- **Uso em produção**: logs e métricas mostram se o caminho é executado, com que frequência e em quais datas.
+- **Testes existentes**: um teste que exercita o trecho mostra qual comportamento alguém quis garantir.
+- **Pessoas**: quem escreveu, quem opera o sistema ou o time do parceiro. Uma mensagem de duas linhas pode economizar dias.
+
+Para o caso do job de transferências, dois comandos já teriam bastado:
+
+```text
+git log -S "Task.Delay(TimeSpan.FromSeconds(2))" --oneline --reverse -- src/Transferencias/
+git show <commit>    # mensagem: "Respeita limite de 30 req/min do parceiro (contrato 2022)"
+```
+
+## Quando o motivo não aparece
+
+Às vezes o histórico foi perdido numa migração e quem escreveu já saiu. Nesse caso, troque a certeza pela segurança:
+
+- **Testes de caracterização**: antes de mudar, escreva testes que registram o comportamento atual, mesmo o estranho. Eles não dizem se o comportamento está certo; dizem quando você o mudou.
+- **Instrumentar antes de remover**: adicione um log ou uma métrica no trecho suspeito e veja se ele é executado.
+- **Remoção reversível**: desligue o trecho atrás de uma [feature flag](../../delivery/feature-flags/), em vez de apagá-lo, e mantenha a flag até ter certeza.
+- **Observar um ciclo completo**: uma regra pode existir para o fechamento do mês, a virada do ano ou o pico da Black Friday. Uma semana sem erro não prova nada sobre esses eventos.
+
+## Deixe o motivo registrado
+
+Depois de entender a cerca, coloque uma placa nela. Um comentário que explica o **porquê**, não o quê:
+
+```csharp
+// O parceiro aceita no máximo 30 chamadas por minuto (contrato de 2022, cláusula 4.2).
+// Acima disso, bloqueia o nosso IP por 1 hora. Ver ADR-014.
+await Task.Delay(TimeSpan.FromSeconds(2));
+```
+
+Melhor ainda é um teste que falhe se alguém quebrar a regra, porque o comentário pode ser apagado junto com o código. Se a cerca for removida, o motivo da remoção vai na mensagem do commit. A cerca às vezes protege um consumidor que você não vê; a [Lei de Hyrum](../hyrums-law/) explica por que isso é comum.
+
+<Pitfall title="A cerca como desculpa para não mexer">
+O time não remove nada porque "deve haver um motivo", e o código estranho se acumula para sempre. O princípio pede investigação, não preservação. Defina um prazo para investigar e, se nada aparecer, use os passos seguros de remoção.
+</Pitfall>
+
+<Pitfall title="Observar por pouco tempo">
+O trecho é desligado e, depois de uma semana sem erro, apagado. No fechamento do mês, a regra que ele aplicava faz falta. Observe por um ciclo completo do negócio ou use logs para saber se o caminho já foi executado nas datas críticas.
+</Pitfall>
+
+<Pitfall title="Entender e não registrar">
+Alguém passa uma tarde descobrindo por que a pausa existe e não escreve isso em lugar nenhum. Um ano depois, outra pessoa encontra a mesma cerca e repete a investigação, ou não repete e derruba. Todo motivo descoberto vira comentário, teste ou ADR.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Evita reabrir incidentes que alguém já resolveu uma vez.',
+    'Obriga a entender o sistema antes de mudá-lo, o que melhora a própria mudança.',
+    'Cada investigação deixa documentação onde antes não havia nenhuma.',
+  ]}
+  cons={[
+    'Investigar custa tempo e às vezes termina sem resposta.',
+    'Mal aplicado, vira motivo para nunca simplificar nada.',
+    'Depende de histórico e de pessoas que podem não existir mais.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Antes de remover código, validação, configuração ou etapa de processo cujo motivo não está claro.',
+    'Em código legado sem testes e sem documentação.',
+    'Ao herdar um sistema de outro time ou de um fornecedor.',
+  ]}
+  avoid={[
+    'Em código que você mesmo escreveu há pouco e cujo motivo conhece.',
+    'Quando errar custa menos que investigar: um protótipo, um script descartável, uma mudança revertida em segundos sem efeito em ninguém.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que diz a Cerca de Chesterton?', a: 'Que não se deve remover algo cujo propósito você não conhece antes de descobrir por que alguém o colocou ali.' },
+    { q: 'Por que investigar antes de remover um código estranho?', a: 'Porque investigar costuma levar minutos ou horas, enquanto remover sem saber pode reabrir um incidente em produção que alguém já tinha resolvido.' },
+    { q: 'Remover o código estranho ou mantê-lo para sempre: o que o princípio recomenda?', a: 'Nenhum dos dois por reflexo. Primeiro entender o motivo; depois remover com segurança se ele não vale mais, ou registrá-lo se ainda vale.' },
+    { q: 'O que pode acontecer se você desliga uma validação suspeita e observa só por uma semana?', a: 'A validação pode proteger um evento raro, como o fechamento do mês ou a virada do ano, e a falta dela só aparece depois. É preciso observar um ciclo completo do negócio.' },
+  ]}
+/>
+
+<Related slugs={['architecture/legacy-migration', 'architecture-practice/technical-debt', 'craft/hyrums-law', 'craft/testing-strategy']} />
+
+## Para aprofundar
+
+- G. K. Chesterton, *The Thing* (1929), ensaio *The Drift from Domesticity*, onde aparece a parábola da cerca.
+- Michael Feathers, *Working Effectively with Legacy Code* (Prentice Hall, 2004), sobre testes de caracterização.
