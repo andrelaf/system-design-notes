@@ -1,0 +1,123 @@
+---
+title: Revisão de código
+description: Para que serve a revisão de código, o que olhar em cada mudança e como manter o fluxo rápido sem virar carimbo nem gargalo.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+A revisão de código é a leitura de uma mudança por outra pessoa antes do merge. O ganho principal não é achar bugs, é **espalhar conhecimento** e manter o código legível para quem vem depois. Funciona quando as mudanças são **pequenas**, o revisor responde **no mesmo dia** e cada comentário diz se **bloqueia** o merge ou é só sugestão. O que um robô consegue checar (formato, lint, testes) fica com o CI, não com a pessoa.
+</TLDR>
+
+## O problema
+
+Um pull request de 1.800 linhas troca o cálculo de frete, renomeia três pacotes e atualiza uma biblioteca. Fica aberto quatro dias. O primeiro revisor comenta só a indentação; o segundo aprova com "LGTM" ("looks good to me", parece bom) depois de rolar a tela. Duas semanas depois, o frete grátis some para parte dos pedidos acima de R$ 199 e ninguém sabe em qual parte da mudança isso entrou. A revisão aconteceu, mas não serviu para nada.
+
+## Para que serve
+
+- **Conhecimento compartilhado**: pelo menos duas pessoas entendem cada parte do sistema, o que reduz a dependência de um único especialista.
+- **Legibilidade**: o revisor é o primeiro leitor que não escreveu o código. Se ele não entende, o próximo também não vai entender.
+- **Consistência de design**: a mudança segue os padrões do time (nomes, camadas, tratamento de erro) ou explica por que diverge.
+- **Defeitos**: alguns bugs aparecem na leitura, principalmente em regra de negócio e casos de borda. Mas testes e o CI pegam a maioria; a revisão é a última rede, não a primeira.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Fluxo de uma revisão de código
+    accDescr: O autor abre uma mudança pequena, o CI roda as checagens automáticas, o revisor lê e comenta, o autor ajusta e a mudança entra na linha principal.
+    AU(["Autor"]) --> PR["Mudança pequena<br/>com descrição"]
+    PR --> CI["CI: formato, lint,<br/>testes, segurança"]
+    CI -->|"verde"| RV["Revisor lê<br/>e comenta"]
+    CI -. "vermelho" .-> AU
+    RV -->|"bloqueante"| AJ["Autor ajusta"]
+    AJ --> RV
+    RV -->|"aprovado"| MG["Merge na<br/>linha principal"]
+```
+
+1. O autor abre uma mudança com **descrição**: o que muda, por quê e como testou. Um link para o ticket não basta, porque o revisor não deveria precisar de outra aba para entender.
+2. O CI roda tudo o que é mecânico. O revisor só começa quando está verde.
+3. O revisor lê primeiro a descrição e os testes, depois o código. Os testes contam o que o autor achou que precisava garantir.
+4. Cada comentário deixa claro o peso: **bloqueante** (precisa mudar antes do merge) ou **sugestão** (o autor decide). Um prefixo simples, como `bloqueante:` e `sugestão:`, evita que todo comentário pareça uma exigência.
+5. O autor responde ou ajusta, e o ciclo se repete até a aprovação.
+
+## O que olhar, em ordem
+
+| Pergunta | Exemplo de problema |
+|---|---|
+| **A mudança resolve o problema certo?** | O ticket pede frete grátis acima de R$ 199, o código compara com `>= 200` e deixa de fora pedidos de R$ 199,01 a R$ 199,99 |
+| **O design cabe no sistema?** | Regra de desconto escrita direto no controller, fora do domínio |
+| **Está correto nos casos de borda?** | Carrinho vazio, cupom expirado, valor com centavos |
+| **Quem ler daqui a um ano entende?** | Variável `x2`, função de 150 linhas, comentário que repete o código |
+| **Os testes cobrem o que importa?** | Só o caminho feliz testado; nenhum teste para cupom inválido |
+| **Há risco operacional?** | Migração que trava a tabela de pedidos; log com CPF em texto claro |
+
+Estilo e formatação não entram na lista: um formatador automático no CI resolve isso sem discussão.
+
+## Tamanho e tempo de resposta
+
+Duas métricas simples dizem se a revisão está saudável:
+
+- **Tamanho da mudança**: até umas 400 linhas, a pessoa consegue ler com atenção. Acima disso, a qualidade da leitura cai. Divida por etapas: primeiro a refatoração sem mudar comportamento, depois a regra nova.
+- **Tempo até a primeira resposta**: horas, não dias. Uma mudança parada bloqueia o autor, que abre outra coisa e acumula trabalho em andamento. Muitos times combinam responder no mesmo dia útil.
+
+Mudança pequena e resposta rápida se reforçam: quem sabe que vai ser revisado em duas horas não junta uma semana de trabalho num pull request só.
+
+<Pitfall title="LGTM de carimbo">
+O revisor aprova sem ler porque a mudança é grande demais ou porque confia no autor. O sistema passa a ter uma revisão no processo e nenhuma na prática. Quebre mudanças grandes e trate a aprovação como "eu entendi e assino junto".
+</Pitfall>
+
+<Pitfall title="Revisão como gargalo de uma pessoa só">
+Toda mudança espera o mesmo sênior aprovar. O time inteiro fica com a velocidade de uma pessoa, e ela não tem tempo para mais nada. Distribua a revisão, use donos de código (`CODEOWNERS`) só onde há risco real e deixe pessoas menos experientes revisarem também.
+</Pitfall>
+
+<Pitfall title="Discussão de gosto no lugar de critério">
+Dez comentários sobre nome de variável e nenhum sobre o caso de cupom expirado. Discussão de estilo cansa o autor e esconde o que importa. Se a preferência não está no guia do time nem no linter, marque como sugestão ou não comente.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Espalha conhecimento do sistema e reduz a dependência de especialistas únicos.',
+    'Mantém o código legível e consistente com os padrões do time.',
+    'Pega erros de regra de negócio que testes automatizados não cobriram.',
+  ]}
+  cons={[
+    'Adiciona espera ao fluxo, e a espera cresce com o tamanho da mudança.',
+    'Consome tempo de quem revisa, que compete com o próprio trabalho.',
+    'Sem combinados claros, vira discussão de gosto ou aprovação automática.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Em todo código que vai para produção, com mudanças pequenas e descrição clara.',
+    'Em mudanças de alto risco (segurança, dinheiro, dados pessoais), com um revisor que conhece a área.',
+    'Como forma de integrar pessoas novas, revisando e sendo revisadas.',
+  ]}
+  avoid={[
+    'Como substituto de testes automatizados e de checagens do CI.',
+    'Com mudanças de milhares de linhas, que ninguém consegue ler com atenção.',
+    'Como porta de aprovação hierárquica, onde só o sênior pode aprovar.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'Qual é o principal ganho da revisão de código?', a: 'Espalhar conhecimento e manter o código legível para quem vem depois. Achar defeitos é um ganho real, mas testes e CI pegam a maioria deles.' },
+    { q: 'Por que mudanças pequenas melhoram a revisão?', a: 'Porque cabem na atenção do revisor. Acima de algumas centenas de linhas a leitura vira rolagem de tela, e a aprovação perde o valor.' },
+    { q: 'Formatação deve ser comentada na revisão ou checada no CI?', a: 'No CI. Um formatador automático resolve sem discussão e libera o revisor para olhar design, regra de negócio e testes.' },
+    { q: 'O que acontece se toda mudança precisar da aprovação do mesmo sênior?', a: 'O time passa a andar na velocidade de uma pessoa e o conhecimento continua concentrado nela. A revisão deve ser distribuída, com donos só nas áreas de risco.' },
+  ]}
+/>
+
+<Related slugs={['craft/broken-windows', 'delivery/ci-cd', 'architecture-practice/technical-debt', 'security/threat-modeling']} />
+
+## Para aprofundar
+
+- Google, *Engineering Practices Documentation*, seção *Code Review Developer Guide* (google.github.io/eng-practices).
+- Alberto Bacchelli e Christian Bird, *Expectations, Outcomes, and Challenges of Modern Code Review* (ICSE 2013).

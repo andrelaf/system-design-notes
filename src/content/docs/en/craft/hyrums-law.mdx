@@ -1,0 +1,107 @@
+---
+title: Hyrum's Law
+description: With enough users, every observable behavior of an API becomes someone's dependency. How this affects change and how to protect yourself.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+**Hyrum's Law** says that with enough consumers, it does not matter what the contract promises: **every observable behavior** of the system will be relied on by somebody. Field order, error message text, response time, a field that always happens to be filled in. The real contract is larger than the documented one, and changing "internal" behavior breaks clients. The defense is to expose less, deliberately vary what is not guaranteed and measure usage before changing anything.
+</TLDR>
+
+## The problem
+
+A bank's statement API returns transactions from oldest to newest. The documentation promises no order at all; it is just how the database returns them. An optimization swaps the index and the order starts to vary. The next day, a partner's app shows the wrong balance: it displayed the balance after "the last transaction in the list", assuming it was the newest. On paper, the bank broke nothing. In practice, it did.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Documented contract and real contract
+    accDescr: The documented contract is one part of the observable behavior. Consumers depend on the whole observable behavior, so any change to it can break someone.
+    subgraph OB["Observable behavior"]
+        DC["Documented contract"]
+        OR["Item order"]
+        ER["Error text"]
+        TP["Response time"]
+    end
+    C1(["Consumer A"]) --> DC
+    C2(["Consumer B"]) --> OR
+    C3(["Consumer C"]) --> ER
+    C4(["Consumer D"]) --> TP
+```
+
+The law is named after Hyrum Wright, a Google engineer who stated it after watching migrations across large codebases. The reasoning is statistical: each consumer tests the system against what it sees, not against what is written. With ten consumers, maybe none relies on an accidental detail. With ten thousand, almost every detail has at least one consumer relying on it.
+
+## What becomes contract without anyone deciding
+
+| Behavior | Typical dependency |
+|---|---|
+| **Item order** in a list | Client takes the first or last item as "most recent" |
+| **Error message text** | Client runs `contains("insufficient funds")` to choose a path |
+| **ID format** | Client extracts the date from inside the ID or checks its length |
+| **Optional field always filled** | Client does not handle it coming back null |
+| **Latency** | Client timeout tuned to today's average |
+| **Side effects** | A job depends on an event the API emits by accident |
+
+## How to protect yourself
+
+- **Expose the minimum**: every published field, header or format detail is a commitment. Do not return the whole internal object just because it is easier.
+- **Errors with a stable code**: the client decides by the code (`insufficient_funds`), never by the text, which can change and be translated. The [Problem Details](../../open-specs/problem-details/) standard helps here.
+- **Deliberately vary what is not guaranteed**: if order is not part of the contract, shuffle it in test environments. If the ID is opaque, do not let its structure show. Accidental dependencies surface early, while they are still cheap. Go does this: map iteration order is deliberately randomized on each run.
+- **Measure before changing**: per-client logs and metrics show who still uses a field or endpoint. [Consumer-driven contract tests](../../delivery/contract-testing/) show what each one depends on.
+- **Gradual change**: a new version in parallel, a deprecation notice with a date and tracking of the old version's usage, as described in [API versioning](../../communication/api-versioning/).
+
+<Pitfall title="'It is not in the documentation' as a defense">
+The team changes an undocumented behavior and tells broken clients they relied on something not guaranteed. The argument is right and solves nothing: the partner is still down and the incident belongs to the product. Treat observable behavior with many consumers as contract until you measure that nobody depends on it.
+</Pitfall>
+
+<Pitfall title="Error messages as business logic">
+The client picks its path by searching for a phrase inside the error message. A typo fix or a translation breaks the client. Publish stable error codes and state explicitly that the text is for humans only.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Explains why "internal" changes break clients and helps plan migrations.',
+    'Leads to smaller, more explicit APIs that are easier to evolve.',
+    'Varying what is not guaranteed reveals accidental dependencies early.',
+  ]}
+  cons={[
+    'Exposing the minimum takes more design work than returning the internal object.',
+    'Measuring usage per client requires instrumentation and consumer identification.',
+    'Gradual migrations take longer and keep two versions alive for a while.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'When designing a public API or one used by many internal teams.',
+    'Before changing the order, format, message or latency of an API with many consumers.',
+    'When assessing the risk of a migration or of swapping a shared library.',
+  ]}
+  avoid={[
+    'As a reason to never change anything; the answer is to measure and migrate, not to freeze.',
+    'In APIs with a single consumer on the same team, where you just change both together.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What does Hyrum\'s Law say?', a: 'With enough consumers, every observable behavior of a system will be relied on by somebody, whether or not it is in the contract.' },
+    { q: 'Why should a client not decide based on the error message text?', a: 'Because the text can be corrected or translated at any time. A stable error code is the contract; the text is only for humans.' },
+    { q: 'Better documentation or exposing less: which protects more against Hyrum\'s Law?', a: 'Exposing less. Documentation does not stop anyone from depending on what they see; what is not observable cannot become a dependency.' },
+    { q: 'What happens when you swap the index behind a query that returns lists with no guaranteed order?', a: 'The order may change and break clients that took the first or last item as a reference. Shuffling the order in tests reveals that dependency earlier.' },
+  ]}
+/>
+
+<Related slugs={['communication/api-versioning', 'delivery/contract-testing', 'open-specs/problem-details', 'open-specs/schema-evolution']} />
+
+## Further reading
+
+- Hyrum Wright, *Hyrum's Law* (hyrumslaw.com), the author's page.
+- Titus Winters, Tom Manshreck and Hyrum Wright, *Software Engineering at Google* (O'Reilly, 2020), chapter 1, *What Is Software Engineering?*.

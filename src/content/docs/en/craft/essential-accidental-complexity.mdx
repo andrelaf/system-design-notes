@@ -1,0 +1,110 @@
+---
+title: Essential and accidental complexity
+description: The difference between complexity that comes from the problem and complexity the team creates, and practices to keep the second kind small.
+level: fundamental
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Every system carries two kinds of complexity. **Essential** complexity comes from the problem: tax rules, the states of a payment, regulatory deadlines. **Accidental** complexity comes from the team's choices: extra layers, too many tools, abstractions for cases that never arrived. Essential complexity can only be organized; accidental complexity can be removed. Architecture work is keeping the accidental part as small as possible, and the practical rule is to **spend innovation only where the business sets itself apart**.
+</TLDR>
+
+## The problem
+
+A team of four needs a service that records refund requests and sends them for approval. Six months later, the service has Kafka, Redis, three microservices, a workflow framework and a generic "configurable rules" layer that nobody configures. The business rule fits on two pages. What keeps the team up at night is everything else: upgrading versions, figuring out why the Kafka consumer stopped and explaining the design to every new hire.
+
+## Telling them apart
+
+The distinction comes from a 1986 essay by Fred Brooks: part of the difficulty of building software lives in the problem itself and no tool can remove it. The other part is created along the way, by tools and technical choices; this note focuses on the part the team itself creates.
+
+| | Essential | Accidental |
+|---|---|---|
+| **Source** | The domain and its requirements | The team's technical decisions |
+| **Example** | Partial refund, 90-day window to request a refund, tax rule that varies by state | Three services for one flow, a cache with no measured need |
+| **Quick test** | The business expert recognizes the rule | Only the programmers know it exists |
+| **What to do** | Model it well, isolate it, test it | Avoid it, simplify it, delete it |
+
+A technical decision is not accidental just because it is technical. Replicating the database across regions is essential if the requirement says the system must survive losing a region. It becomes accidental when nobody can point to the requirement that asked for it.
+
+## Where accidental complexity comes from
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Sources of accidental complexity
+    accDescr: Premature generality, technology out of curiosity, copied architecture and nothing getting deleted feed accidental complexity, which makes every change more expensive.
+    FU["Premature<br/>generality"] --> CA["Accidental<br/>complexity"]
+    TE["Technology out<br/>of curiosity"] --> CA
+    CP["Copied<br/>architecture"] --> CA
+    NA["Nothing gets<br/>deleted"] --> CA
+    CA --> MC["Every change<br/>costs more"]
+```
+
+- **Premature generality**: an interface with five possible implementations when one exists. The **YAGNI** principle ("you aren't gonna need it") is a reminder that the cost of building now is certain and the future benefit is a bet.
+- **Technology out of curiosity**: each new tool brings failure modes, upgrades and knowledge the team has to keep.
+- **Copied architecture**: the design of a company with 2,000 engineers solves coordination problems that a team of four does not have.
+- **Nothing gets deleted**: old feature flags, unused endpoints and jobs nobody remembers keep costing time to read and operate.
+
+## An innovation budget
+
+A practical way to keep accidental complexity in check is to treat innovation as a small budget. The team picks a few places to use something new, ideally where the business sets itself apart, and uses well-known, boring technology everywhere else. At a digital bank, that might mean investing in an in-house credit scoring engine while the customer registry stays on a plain PostgreSQL, with the same deployment as every other service.
+
+Before adding a piece, three questions help:
+
+- **Which requirement asks for this?** If the answer is "it might, one day", wait.
+- **Who will run it at 3 a.m.?** A piece only one person understands is a risk, not an advantage.
+- **What is the simplest version that works?** Sometimes it is a table and a scheduled job instead of an orchestrated workflow.
+
+<Pitfall title="An abstraction for the second case that never comes">
+The team builds a "generic rules engine" because other refund types might show up. They never do, and the one real case now goes through three layers of indirection. Write the concrete case first and extract the abstraction when the second real case arrives.
+</Pitfall>
+
+<Pitfall title="Calling a preference essential">
+"We need microservices to scale" at 50 requests per minute. The decision is framed as a requirement, so nobody questions it. Ask for the number or the requirement behind the choice; if there is none, it is accidental.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Smaller systems are faster to understand, change and operate.',
+    'The team spends its attention on the business problem, not on infrastructure.',
+    'New people become productive in days, not months.',
+  ]}
+  cons={[
+    'The simple version may need rework if scale really arrives.',
+    'It takes discipline to delete code and say no to attractive tools.',
+    'It is not always obvious what is essential, and the discussion takes time.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'When reviewing an architecture proposal: ask for the requirement behind each piece.',
+    'When inheriting a system: list what can be deleted before adding anything.',
+    'When choosing technology for a part that does not set the business apart.',
+  ]}
+  avoid={[
+    'As an excuse to ignore real scale, security or regulatory requirements.',
+    'To block every new technology; the budget exists to be spent somewhere.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is essential complexity?', a: 'Complexity that comes from the problem itself, such as business rules and regulatory requirements. It can be organized, but not eliminated.' },
+    { q: 'Why does YAGNI reduce accidental complexity?', a: 'Because the cost of building something now is certain, while the future benefit is a bet. Waiting for the real case avoids abstractions nobody uses.' },
+    { q: 'Is cross-region replication essential or accidental complexity?', a: 'It depends on the requirement. It is essential if the system must survive losing a region; it is accidental if nobody can point to the requirement that asked for it.' },
+    { q: 'What happens when the team adopts a new tool in every service?', a: 'Each tool brings upgrades, failure modes and knowledge to maintain. The cost of operating grows faster than the value delivered.' },
+  ]}
+/>
+
+<Related slugs={['craft/broken-windows', 'architecture-practice/tradeoff-analysis', 'architecture-practice/technical-debt', 'architecture/monolith-microservices']} />
+
+## Further reading
+
+- Frederick P. Brooks Jr., *No Silver Bullet: Essence and Accident in Software Engineering* (1986).
+- Ben Moseley and Peter Marks, *Out of the Tar Pit* (2006).
+- Dan McKinley, *Choose Boring Technology* (2015), essay on the author's site.

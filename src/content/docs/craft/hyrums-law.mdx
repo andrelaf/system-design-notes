@@ -1,0 +1,107 @@
+---
+title: Lei de Hyrum
+description: Com usuários suficientes, todo comportamento observável de uma API vira dependência de alguém. Como isso afeta mudanças e como se proteger.
+level: intermediate
+sidebar:
+  order: 4
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+A **Lei de Hyrum** diz que, com consumidores suficientes, não importa o que o contrato promete: **todo comportamento observável** do sistema será usado por alguém. Ordem dos campos, texto de mensagens de erro, tempo de resposta, um campo que vem sempre preenchido. O contrato real é maior que o documentado, e mudar o comportamento "interno" quebra clientes. A defesa é expor menos, variar de propósito o que não é garantido e medir o uso antes de mudar.
+</TLDR>
+
+## O problema
+
+A API de extrato de um banco devolve as transações da mais antiga para a mais recente. A documentação não promete ordem nenhuma; é só como o banco de dados devolve. Uma otimização troca o índice e a ordem passa a variar. No dia seguinte, o app de um parceiro mostra o saldo errado: ele exibia o saldo após "a última transação da lista", supondo que fosse a mais recente. Pela documentação, o banco não quebrou nada. Na prática, quebrou.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Contrato documentado e contrato real
+    accDescr: O contrato documentado é uma parte do comportamento observável. Os consumidores dependem do comportamento observável inteiro, então qualquer mudança nele pode quebrar alguém.
+    subgraph OB["Comportamento observável"]
+        DC["Contrato documentado"]
+        OR["Ordem dos itens"]
+        ER["Texto do erro"]
+        TP["Tempo de resposta"]
+    end
+    C1(["Consumidor A"]) --> DC
+    C2(["Consumidor B"]) --> OR
+    C3(["Consumidor C"]) --> ER
+    C4(["Consumidor D"]) --> TP
+```
+
+A lei leva o nome de Hyrum Wright, engenheiro do Google, que a formulou ao observar migrações em grandes bases de código. O raciocínio é estatístico: cada consumidor testa o sistema contra o que vê, não contra o que está escrito. Com dez consumidores, talvez nenhum dependa de um detalhe acidental. Com dez mil, quase todo detalhe tem pelo menos um consumidor que depende dele.
+
+## O que vira contrato sem ninguém decidir
+
+| Comportamento | Dependência típica |
+|---|---|
+| **Ordem dos itens** numa lista | Cliente pega o primeiro ou o último como "mais recente" |
+| **Texto da mensagem de erro** | Cliente faz `contains("saldo insuficiente")` para decidir o fluxo |
+| **Formato de um ID** | Cliente extrai a data de dentro do ID ou valida o tamanho |
+| **Campo opcional sempre preenchido** | Cliente não trata o caso de ele vir nulo |
+| **Latência** | Timeout do cliente calibrado para a média de hoje |
+| **Efeitos colaterais** | Um job depende de um evento que a API emite por acaso |
+
+## Como se proteger
+
+- **Expor o mínimo**: cada campo, header ou detalhe de formato publicado é um compromisso. Não devolva o objeto interno inteiro só porque é mais fácil.
+- **Erros com código estável**: o cliente decide pelo código (`saldo_insuficiente`), nunca pelo texto, que pode mudar e ser traduzido. O padrão [Problem Details](../../open-specs/problem-details/) ajuda nisso.
+- **Variar de propósito o que não é garantido**: se a ordem não é contrato, embaralhe em ambiente de teste. Se o ID é opaco, não deixe a estrutura dele visível. A dependência acidental aparece cedo, quando ainda é barata. O Go faz isso: a ordem de iteração de um map muda de propósito a cada execução.
+- **Medir antes de mudar**: logs e métricas por cliente mostram quem ainda usa um campo ou um endpoint. Testes de [contrato dirigidos pelo consumidor](../../delivery/contract-testing/) mostram do que cada um depende.
+- **Mudança gradual**: versão nova em paralelo, aviso de depreciação com data e acompanhamento do uso da versão antiga, como descrito em [versionamento de API](../../communication/api-versioning/).
+
+<Pitfall title="'Não está na documentação' como defesa">
+O time muda um comportamento não documentado e responde aos clientes quebrados que eles usaram algo não garantido. O argumento está certo e não resolve nada: o parceiro continua fora do ar e o incidente é do produto. Trate comportamento observável com muitos consumidores como contrato até medir que ninguém depende dele.
+</Pitfall>
+
+<Pitfall title="Mensagem de erro como lógica de negócio">
+O cliente decide o fluxo procurando uma frase dentro da mensagem de erro. Uma correção de português ou uma tradução quebra o cliente. Publique códigos de erro estáveis e diga explicitamente que o texto é só para humanos.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Explica por que mudanças "internas" quebram clientes e ajuda a planejar migrações.',
+    'Leva a APIs menores e mais explícitas, mais fáceis de evoluir.',
+    'Variar o que não é garantido revela dependências acidentais cedo.',
+  ]}
+  cons={[
+    'Expor o mínimo exige mais trabalho de desenho do que devolver o objeto interno.',
+    'Medir o uso por cliente pede instrumentação e identificação de consumidores.',
+    'Migrações graduais demoram mais e mantêm duas versões vivas por um tempo.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Ao desenhar uma API pública ou usada por muitos times internos.',
+    'Antes de mudar ordem, formato, mensagem ou latência de uma API com muitos consumidores.',
+    'Ao avaliar o risco de uma migração ou da troca de uma biblioteca compartilhada.',
+  ]}
+  avoid={[
+    'Como motivo para nunca mudar nada; a resposta é medir e migrar, não congelar.',
+    'Em APIs com um único consumidor do mesmo time, onde basta mudar os dois juntos.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que diz a Lei de Hyrum?', a: 'Com consumidores suficientes, todo comportamento observável de um sistema será usado por alguém, esteja ele no contrato ou não.' },
+    { q: 'Por que o cliente não deve decidir pelo texto da mensagem de erro?', a: 'Porque o texto pode ser corrigido ou traduzido a qualquer momento. Um código de erro estável é o contrato; o texto é só para humanos.' },
+    { q: 'Documentar melhor ou expor menos: o que protege mais contra a Lei de Hyrum?', a: 'Expor menos. A documentação não impede que alguém dependa do que vê; o que não é observável não pode virar dependência.' },
+    { q: 'O que acontece ao trocar o índice de uma consulta que devolve listas sem ordem garantida?', a: 'A ordem pode mudar e quebrar clientes que pegavam o primeiro ou o último item como referência. Embaralhar a ordem em testes revela essa dependência antes.' },
+  ]}
+/>
+
+<Related slugs={['communication/api-versioning', 'delivery/contract-testing', 'open-specs/problem-details', 'open-specs/schema-evolution']} />
+
+## Para aprofundar
+
+- Hyrum Wright, *Hyrum's Law* (hyrumslaw.com), página do autor.
+- Titus Winters, Tom Manshreck e Hyrum Wright, *Software Engineering at Google* (O'Reilly, 2020), capítulo 1, *What Is Software Engineering?*.

@@ -1,0 +1,110 @@
+---
+title: Complexidade essencial e acidental
+description: A diferença entre a complexidade que vem do problema e a que o time cria, e práticas para manter a segunda pequena.
+level: fundamental
+sidebar:
+  order: 3
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../components';
+
+<TLDR>
+Todo sistema tem dois tipos de complexidade. A **essencial** vem do problema: regras fiscais, estados de um pagamento, prazos regulatórios. A **acidental** vem das escolhas do time: camadas a mais, ferramentas demais, abstrações para casos que nunca chegaram. A essencial só se organiza; a acidental se remove. O trabalho de arquitetura é deixar a acidental tão pequena quanto possível, e a regra prática é **gastar inovação só onde o negócio se diferencia**.
+</TLDR>
+
+## O problema
+
+Um time de quatro pessoas precisa de um serviço que registra pedidos de reembolso e os manda para aprovação. Seis meses depois, o serviço tem Kafka, Redis, três microsserviços, um framework de workflow e uma camada genérica de "regras configuráveis" que ninguém configura. A regra de negócio cabe em duas páginas. O que tira o sono do time é o resto: atualizar versões, entender por que o consumidor do Kafka parou e explicar o desenho para cada pessoa nova.
+
+## Como separar as duas
+
+A distinção vem de um ensaio de Fred Brooks de 1986: parte da dificuldade de construir software está no próprio problema e não pode ser eliminada por nenhuma ferramenta. A outra parte é criada no caminho, por ferramentas e escolhas técnicas; esta nota foca a parte que o próprio time cria.
+
+| | Essencial | Acidental |
+|---|---|---|
+| **Origem** | O domínio e seus requisitos | Decisões técnicas do time |
+| **Exemplo** | Reembolso parcial, prazo de 90 dias para pedir reembolso, regra fiscal que muda por UF | Três serviços para um fluxo, cache sem necessidade medida |
+| **Teste rápido** | O especialista do negócio reconhece a regra | Só quem programa sabe que ela existe |
+| **O que fazer** | Modelar bem, isolar, testar | Evitar, simplificar, apagar |
+
+Uma decisão técnica não é acidental só por ser técnica. Replicar o banco entre regiões é essencial se o requisito diz que o sistema precisa sobreviver à perda de uma região. Vira acidental quando ninguém consegue apontar o requisito que pediu aquilo.
+
+## De onde vem a complexidade acidental
+
+```mermaid
+flowchart LR
+    accTitle: Diagrama: Fontes de complexidade acidental
+    accDescr: Generalidade antecipada, tecnologia por curiosidade, arquitetura copiada e nada ser apagado alimentam a complexidade acidental, que torna cada mudança mais cara.
+    FU["Generalidade<br/>antecipada"] --> CA["Complexidade<br/>acidental"]
+    TE["Tecnologia por<br/>curiosidade"] --> CA
+    CP["Arquitetura<br/>copiada"] --> CA
+    NA["Nada é<br/>apagado"] --> CA
+    CA --> MC["Cada mudança<br/>fica mais cara"]
+```
+
+- **Generalidade antecipada**: uma interface com cinco implementações possíveis quando existe uma. O princípio **YAGNI** ("você não vai precisar disso") lembra que o custo de construir agora é certo e o benefício futuro é uma aposta.
+- **Tecnologia por curiosidade**: cada ferramenta nova traz modos de falha, atualizações e conhecimento que o time precisa manter.
+- **Arquitetura copiada**: o desenho de uma empresa com 2 mil engenheiros resolve problemas de coordenação que um time de quatro não tem.
+- **Nada é apagado**: feature flags antigas, endpoints sem uso e jobs que ninguém lembra continuam custando leitura e operação.
+
+## Orçamento de inovação
+
+Uma forma prática de controlar a complexidade acidental é tratar a inovação como um orçamento pequeno. O time escolhe poucos lugares para usar algo novo, de preferência onde o negócio se diferencia, e usa tecnologia conhecida e entediante no resto. Num banco digital, isso pode significar investir num motor de análise de crédito próprio e manter o cadastro de clientes num PostgreSQL comum, com o mesmo deploy de todos os outros serviços.
+
+Antes de adicionar uma peça, três perguntas ajudam:
+
+- **Qual requisito pede isso?** Se a resposta é "pode ser que um dia", espere.
+- **Quem vai operar às 3 da manhã?** Uma peça que só uma pessoa entende é um risco, não uma vantagem.
+- **Como seria a versão mais simples que funciona?** Às vezes é uma tabela e um job agendado no lugar de um fluxo orquestrado.
+
+<Pitfall title="Abstração para o segundo caso que nunca chega">
+O time cria um "motor genérico de regras" porque talvez apareçam outros tipos de reembolso. Os outros tipos não aparecem, e o caso único agora passa por três camadas de indireção. Escreva o caso concreto primeiro e extraia a abstração quando o segundo caso real chegar.
+</Pitfall>
+
+<Pitfall title="Chamar de essencial o que é preferência">
+"Precisamos de microsserviços para escalar" com 50 requisições por minuto. A decisão é apresentada como requisito, e por isso ninguém a questiona. Peça o número ou o requisito que sustenta a escolha; se não houver, ela é acidental.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Sistemas menores são mais rápidos de entender, mudar e operar.',
+    'O time gasta atenção no problema do negócio, não na infraestrutura.',
+    'Pessoas novas ficam produtivas em dias, não em meses.',
+  ]}
+  cons={[
+    'A versão simples pode precisar ser refeita se a escala realmente chegar.',
+    'Exige disciplina para apagar código e dizer não a ferramentas atraentes.',
+    'Nem sempre é óbvio o que é essencial; a discussão leva tempo.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'Ao revisar uma proposta de arquitetura: peça o requisito por trás de cada peça.',
+    'Ao herdar um sistema: liste o que pode ser apagado antes de adicionar algo.',
+    'Ao escolher tecnologia para uma parte que não diferencia o negócio.',
+  ]}
+  avoid={[
+    'Como desculpa para ignorar requisitos reais de escala, segurança ou regulação.',
+    'Para barrar qualquer tecnologia nova; o orçamento existe para ser usado em algum lugar.',
+  ]}
+/>
+
+## Perguntas para treinar
+
+<Flashcards
+  cards={[
+    { q: 'O que é complexidade essencial?', a: 'A que vem do próprio problema, como regras de negócio e requisitos regulatórios. Ela pode ser organizada, mas não eliminada.' },
+    { q: 'Por que o YAGNI reduz complexidade acidental?', a: 'Porque o custo de construir algo agora é certo, enquanto o benefício futuro é uma aposta. Esperar o caso real evita abstrações que ninguém usa.' },
+    { q: 'Replicação entre regiões é complexidade essencial ou acidental?', a: 'Depende do requisito. É essencial se o sistema precisa sobreviver à perda de uma região; é acidental se ninguém consegue apontar o requisito que pediu.' },
+    { q: 'O que acontece quando o time adota uma ferramenta nova em cada serviço?', a: 'Cada ferramenta traz atualizações, modos de falha e conhecimento a manter. O custo de operar cresce mais rápido que o valor entregue.' },
+  ]}
+/>
+
+<Related slugs={['craft/broken-windows', 'architecture-practice/tradeoff-analysis', 'architecture-practice/technical-debt', 'architecture/monolith-microservices']} />
+
+## Para aprofundar
+
+- Frederick P. Brooks Jr., *No Silver Bullet: Essence and Accident in Software Engineering* (1986).
+- Ben Moseley e Peter Marks, *Out of the Tar Pit* (2006).
+- Dan McKinley, *Choose Boring Technology* (2015), ensaio no site do autor.

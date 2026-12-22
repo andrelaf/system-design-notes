@@ -1,0 +1,123 @@
+---
+title: Code review
+description: What code review is for, what to look at in each change, and how to keep the flow fast without rubber-stamping or bottlenecks.
+level: fundamental
+sidebar:
+  order: 2
+---
+
+import { TLDR, Tradeoffs, WhenToUse, Pitfall, Flashcards, Related } from '../../../../components';
+
+<TLDR>
+Code review is another person reading a change before it is merged. Its main payoff is not finding bugs but **spreading knowledge** and keeping the code readable for whoever comes next. It works when changes are **small**, the reviewer answers **the same day** and every comment says whether it **blocks** the merge or is just a suggestion. Whatever a robot can check (formatting, lint, tests) belongs in CI, not with the person.
+</TLDR>
+
+## The problem
+
+A 1,800-line pull request changes the shipping calculation, renames three packages and bumps a library. It stays open for four days. The first reviewer only comments on indentation; the second approves with "LGTM" ("looks good to me") after scrolling to the bottom. Two weeks later, free shipping disappears for some orders above $40 and nobody knows which part of the change caused it. The review happened, but it did nothing.
+
+## What it is for
+
+- **Shared knowledge**: at least two people understand each part of the system, which reduces reliance on a single expert.
+- **Readability**: the reviewer is the first reader who did not write the code. If they do not understand it, the next person will not either.
+- **Design consistency**: the change follows the team's conventions (naming, layers, error handling) or explains why it departs from them.
+- **Defects**: some bugs show up on reading, especially in business rules and edge cases. But tests and CI catch most of them; review is the last net, not the first.
+
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: Diagram: Flow of a code review
+    accDescr: The author opens a small change, CI runs the automated checks, the reviewer reads and comments, the author adjusts and the change is merged into the main line.
+    AU(["Author"]) --> PR["Small change<br/>with description"]
+    PR --> CI["CI: format, lint,<br/>tests, security"]
+    CI -->|"green"| RV["Reviewer reads<br/>and comments"]
+    CI -. "red" .-> AU
+    RV -->|"blocking"| AJ["Author adjusts"]
+    AJ --> RV
+    RV -->|"approved"| MG["Merge into<br/>main line"]
+```
+
+1. The author opens a change with a **description**: what changes, why and how it was tested. A ticket link is not enough, because the reviewer should not need another tab to understand it.
+2. CI runs everything mechanical. The reviewer only starts once it is green.
+3. The reviewer reads the description and the tests first, then the code. The tests tell what the author thought needed guaranteeing.
+4. Every comment makes its weight clear: **blocking** (must change before merge) or **suggestion** (the author decides). A simple prefix such as `blocking:` and `suggestion:` keeps every comment from reading like a demand.
+5. The author replies or adjusts, and the loop repeats until approval.
+
+## What to look at, in order
+
+| Question | Example of a problem |
+|---|---|
+| **Does the change solve the right problem?** | The ticket asks for free shipping above $40, the code compares with `>= 41`, leaving out orders from $40.01 to $40.99 |
+| **Does the design fit the system?** | Discount rule written straight into the controller, outside the domain |
+| **Is it correct at the edges?** | Empty cart, expired coupon, amounts with cents |
+| **Will someone reading it in a year understand it?** | Variable `x2`, 150-line function, comment that repeats the code |
+| **Do the tests cover what matters?** | Only the happy path tested; no test for an invalid coupon |
+| **Is there operational risk?** | Migration that locks the orders table; log with a tax ID in plain text |
+
+Style and formatting are not on the list: an automatic formatter in CI settles them with no discussion.
+
+## Size and response time
+
+Two simple metrics tell whether review is healthy:
+
+- **Change size**: up to about 400 lines, a person can read carefully. Beyond that, reading quality drops. Split it into steps: first the refactoring that keeps behavior, then the new rule.
+- **Time to first response**: hours, not days. A stalled change blocks the author, who starts something else and piles up work in progress. Many teams agree to respond within the same working day.
+
+Small changes and fast responses reinforce each other: someone who knows they will be reviewed in two hours does not bundle a week of work into one pull request.
+
+<Pitfall title="Rubber-stamp LGTM">
+The reviewer approves without reading because the change is too big or because they trust the author. The system now has review in the process and none in practice. Split large changes and treat approval as "I understood it and I co-sign it".
+</Pitfall>
+
+<Pitfall title="Review as a single-person bottleneck">
+Every change waits for the same senior engineer to approve. The whole team moves at one person's speed, and that person has no time for anything else. Spread reviews around, use code owners (`CODEOWNERS`) only where the risk is real and let less experienced people review too.
+</Pitfall>
+
+<Pitfall title="Taste debates instead of criteria">
+Ten comments about a variable name and none about the expired-coupon case. Style debates wear the author down and hide what matters. If a preference is not in the team guide or the linter, mark it as a suggestion or leave it out.
+</Pitfall>
+
+<Tradeoffs
+  pros={[
+    'Spreads knowledge of the system and reduces reliance on single experts.',
+    'Keeps the code readable and consistent with team conventions.',
+    'Catches business-rule mistakes that automated tests missed.',
+  ]}
+  cons={[
+    'Adds waiting to the flow, and the wait grows with the size of the change.',
+    'Takes reviewer time, which competes with their own work.',
+    'Without clear agreements, it turns into taste debates or automatic approval.',
+  ]}
+/>
+
+<WhenToUse
+  use={[
+    'On all code going to production, with small changes and a clear description.',
+    'On high-risk changes (security, money, personal data), with a reviewer who knows the area.',
+    'As a way to onboard new people, reviewing and being reviewed.',
+  ]}
+  avoid={[
+    'As a substitute for automated tests and CI checks.',
+    'With changes of thousands of lines, which nobody can read carefully.',
+    'As a hierarchical approval gate where only the senior engineer can approve.',
+  ]}
+/>
+
+## Practice questions
+
+<Flashcards
+  cards={[
+    { q: 'What is the main payoff of code review?', a: 'Spreading knowledge and keeping the code readable for whoever comes next. Finding defects is a real benefit, but tests and CI catch most of them.' },
+    { q: 'Why do small changes make review better?', a: 'Because they fit in the reviewer\'s attention. Past a few hundred lines, reading turns into scrolling and approval loses its value.' },
+    { q: 'Should formatting be commented on in review or checked in CI?', a: 'In CI. An automatic formatter settles it with no discussion and frees the reviewer to look at design, business rules and tests.' },
+    { q: 'What happens if every change needs approval from the same senior engineer?', a: 'The team moves at one person\'s speed and knowledge stays concentrated in them. Review should be spread around, with owners only in risky areas.' },
+  ]}
+/>
+
+<Related slugs={['craft/broken-windows', 'delivery/ci-cd', 'architecture-practice/technical-debt', 'security/threat-modeling']} />
+
+## Further reading
+
+- Google, *Engineering Practices Documentation*, *Code Review Developer Guide* section (google.github.io/eng-practices).
+- Alberto Bacchelli and Christian Bird, *Expectations, Outcomes, and Challenges of Modern Code Review* (ICSE 2013).
